@@ -1789,15 +1789,10 @@ fn table_inplace_edits(
 
     for (bi, block) in sec.blocks.iter().enumerate() {
         let Block::Table(outer) = block else { continue };
-        // Frame-transparent (issue 060): resolve a 1×1 wrapper (자가진단표) to its INNER table — the
-        // edit op marks the inner table/cell dirty, never the outer wrapper, so we splice the inner
-        // table's own `<hp:tc>` spans in place (assigned by parse for nested tables too) and leave
-        // the outer wrapper + untouched siblings byte-verbatim. A normal table is its own edit
-        // target, so the 057 path is behavior-identical.
-        let t = outer.edit_target();
-        if !(t.dirty.is_dirty() || t.cells.iter().any(|c| c.dirty.is_dirty())) {
+        if !block.any_dirty() {
             continue;
         }
+        let t = inplace_target(outer);
         let Some((s0, e0)) = t.src_span else { continue };
         // Stale/foreign span guard: the span must address a `<hp:tbl>…</hp:tbl>` in THIS XML
         // (char-boundary checks first — a stale span must degrade to append, never panic).
@@ -1831,6 +1826,51 @@ fn table_inplace_edits(
         handled.insert(bi);
     }
     (edits, handled)
+}
+
+/// The table whose own `<hp:tc>` spans the in-place lane patches for a dirty top-level table.
+///
+/// Chosen by WHERE the edit landed, never by the content-derived [`Table::frame_inner`] /
+/// [`Table::edit_target`] classification — that predicate looks at the cell's text, and an edit can
+/// flip it. Emptying the text beside a box cell's nested table (`SetTableCellRuns` with an empty
+/// run) turns a normal 1×1 box into a "frame"; `edit_target()` then named the CLEAN inner table, the
+/// lane skipped the block, and the append lane wrote the whole edited box again at the section end
+/// while the stale original stayed in place (nested table duplicated, edit invisible). The reverse
+/// flip (a frame's inner table shrunk to one row) dropped the edit the same way.
+///
+/// 1. the outer table's OWN cells are dirty → the outer table (its cell is rebuilt);
+/// 2. else a 1×1 table whose cell holds exactly one nested table that carries the dirt → that
+///    nested table (issue 060: only the inner `<hp:tc>`s are spliced, the wrapper stays verbatim);
+/// 3. else the outer table — a dirty table with a valid span is always re-emitted AT its span,
+///    never appended (appending a span-carrying table is what duplicates it).
+fn inplace_target(outer: &Table) -> &Table {
+    if outer.cells.iter().any(|c| c.dirty.is_dirty()) {
+        return outer;
+    }
+    match sole_nested_table(outer) {
+        Some(inner) if inner.dirty.is_dirty() || inner.cells.iter().any(|c| c.dirty.is_dirty()) => {
+            inner
+        }
+        _ => outer,
+    }
+}
+
+/// The single nested table inside a 1×1 table's only cell — structurally, with no judgement on
+/// the paragraphs beside it (unlike [`Table::frame_inner`], which an edit can flip).
+fn sole_nested_table(t: &Table) -> Option<&Table> {
+    if t.rows != 1 || t.cols != 1 {
+        return None;
+    }
+    let cell = t
+        .cells
+        .iter()
+        .find(|c| c.active && c.row == 0 && c.col == 0)?;
+    let mut tables = cell.blocks.iter().filter_map(|b| match b {
+        Block::Table(nt) => Some(nt),
+        Block::Paragraph(_) => None,
+    });
+    let first = tables.next()?;
+    tables.next().is_none().then_some(first)
 }
 
 /// Decide + build the in-place patch for ONE dirty table whose original span checks out.
@@ -1903,6 +1943,7 @@ fn build_table_patch(
             let (cs, ce) = cell.src_span.expect("checked by cell_spans_ok");
             match patch_cell_xml(
                 &original[cs..ce],
+                cs,
                 cell,
                 plan,
                 bf,
@@ -2170,6 +2211,7 @@ fn structural_table_xml(
                         .is_none_or(|tpl| tpl.shade_color != cell.shade_color);
                 patch_cell_xml(
                     &original[cs..ce],
+                    cs,
                     cell,
                     plan,
                     bf,
@@ -2266,6 +2308,7 @@ fn cell_content_dirty(blocks: &[Block]) -> bool {
 #[allow(clippy::too_many_arguments)]
 fn patch_cell_xml(
     cell_orig: &str,
+    cell_at: usize,
     cell: &Cell,
     plan: &SynthPlan,
     bf: &str,
@@ -2307,9 +2350,37 @@ fn patch_cell_xml(
             bf,
             bf_ref: &plan.bf_ref,
         };
-        let blocks: Vec<EmitBlock> = cell.blocks.iter().map(project_block).collect();
+        // An UNTOUCHED nested table inside this cell's own original bytes rides byte-verbatim (round-
+        // trip moat): re-synthesizing it from the AST would re-point its borderFills and drop what
+        // the model does not carry. Only for the cell's OWN span — a cloned row's cell (#457) points at
+        // its template's bytes, and copying those would duplicate element ids.
+        let own_span = cell.src_span == Some((cell_at, cell_at + cell_orig.len()));
+        let verbatim = |b: &Block| -> Option<(String, String)> {
+            let Block::Table(nt) = b else { return None };
+            if !own_span || b.any_dirty() {
+                return None;
+            }
+            verbatim_nested_table(cell_orig, cell_at, open_end, close, nt)
+        };
         let mut body = String::new();
-        emit_cell_content(&mut body, &blocks, &ctx, next_id);
+        let mut pending: Vec<EmitBlock> = Vec::new();
+        for b in &cell.blocks {
+            match verbatim(b) {
+                Some((holder, tbl)) => {
+                    if !pending.is_empty() {
+                        emit_cell_content(&mut body, &pending, &ctx, next_id);
+                        pending.clear();
+                    }
+                    body.push_str(&holder);
+                    body.push_str(&tbl);
+                    body.push_str("<hp:t></hp:t></hp:run></hp:p>");
+                }
+                None => pending.push(project_block(b)),
+            }
+        }
+        if !pending.is_empty() || body.is_empty() {
+            emit_cell_content(&mut body, &pending, &ctx, next_id);
+        }
 
         out = String::with_capacity(cell_orig.len() + body.len());
         out.push_str(&cell_orig[..open_end]);
@@ -2338,6 +2409,47 @@ fn patch_cell_xml(
         out = format!("{patched}{}", &out[tc_open_end..]);
     }
     Some(out)
+}
+
+/// The original bytes of an untouched nested table inside a cell being rebuilt: `(holder, tbl)` —
+/// `holder` is the open `<hp:p …><hp:run …>` pair that carried the table (byte-verbatim; the caller
+/// closes it), `tbl` is the whole `<hp:tbl>…</hp:tbl>`. `None` when the table's span is not a
+/// `<hp:tbl>` inside the cell's subList (`[open_end, close)`, cell-relative) or no open holder
+/// `<hp:p>`/`<hp:run>` sits right before it — the caller then re-emits the table from the AST.
+fn verbatim_nested_table(
+    cell_orig: &str,
+    cell_at: usize,
+    open_end: usize,
+    close: usize,
+    nt: &Table,
+) -> Option<(String, String)> {
+    let (a, z) = nt.src_span?;
+    let (a, z) = (a.checked_sub(cell_at)?, z.checked_sub(cell_at)?);
+    if a < open_end || z > close || a >= z {
+        return None;
+    }
+    let tbl = cell_orig.get(a..z)?;
+    if !tbl.starts_with("<hp:tbl") || !tbl.ends_with("</hp:tbl>") {
+        return None;
+    }
+    let before = cell_orig.get(open_end..a)?;
+    let p_open = before.rfind("<hp:p ")?;
+    let run_open = before.rfind("<hp:run")?;
+    if run_open < p_open
+        || before[p_open..].contains("</hp:p>")
+        || before[run_open..].contains("</hp:run>")
+    {
+        return None;
+    }
+    let p_end = p_open + before[p_open..].find('>')? + 1;
+    let run_end = run_open + before[run_open..].find('>')? + 1;
+    if before[run_end..].trim() != "" || p_end > run_open {
+        return None; // something else rides in the holder before the table — keep the AST path
+    }
+    Some((
+        format!("{}{}", &before[p_open..p_end], &before[run_open..run_end]),
+        tbl.to_string(),
+    ))
 }
 
 /// Splice the first emitted block's `<hp:p>` BODY into the section's stub paragraph (the Skeleton's
