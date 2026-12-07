@@ -163,7 +163,7 @@ auto-hwp를 쓰려고 React 앱을 새로 만들어야 한다는 뜻이 아닙�
 
 패키지는 4층입니다 — `@auto-hwp/engine`(wasm 엔진) · `@auto-hwp/editor-core`(헤드리스 상태) · `@auto-hwp/ai-protocol`(AI
 프로토콜, 네트워크·키 0) · `@auto-hwp/react`(선택 UI). 엔진만 쓰면 `HwpDoc.open` → `renderPageSvgSanitized` → `applyIntent`
-→ `exportPdf`가 전부이고, 좌표 질의까지 포함한 **34개 메서드**가 [`EngineAdapter`
+→ `exportPdf`가 전부이고, 좌표 질의까지 포함한 **42개 메서드**가 [`EngineAdapter`
 계약](./packages/editor-core/src/adapter.ts)에 정의돼 있어 자체 에디터를 지을 수 있습니다.
 
 ## 오토한글로 가능한 작업
