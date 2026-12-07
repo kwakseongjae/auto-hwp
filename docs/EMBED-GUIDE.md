@@ -27,7 +27,7 @@ npm i @auto-hwp/react @auto-hwp/engine @auto-hwp/editor-core @auto-hwp/ai-protoc
 | `@auto-hwp/ai-protocol` | L2' (isomorphic) | EditRequest/Response·buildDocContext(R5 펜스)·validate\*. fetch·키 0. 서버·클라 공유. |
 | `@auto-hwp/react` | L3 (UI) | `<HwpWorkspace/>` + 오버레이·채팅. 전부 교체 가능. `peerDependencies`: react/react-dom ≥18. |
 
-`@auto-hwp/react` 는 `@auto-hwp/engine`·`@auto-hwp/editor-core` 를 실버전(`^0.0.5`)으로 의존한다(모노레포
+`@auto-hwp/react` 는 `@auto-hwp/engine`·`@auto-hwp/editor-core` 를 실버전(`^0.0.23`)으로 의존한다(모노레포
 `file:` 아님 — 발행본은 레지스트리에서 정상 해석된다). `@auto-hwp/ai-protocol` 은 서버 프록시에서도 쓰므로
 독립 설치한다.
 
@@ -35,7 +35,7 @@ npm i @auto-hwp/react @auto-hwp/engine @auto-hwp/editor-core @auto-hwp/ai-protoc
 
 ## 2. wasm / 워커 로딩 — 기본값은 CDN, 자기 호스팅은 오버라이드
 
-> 현재 공개 stable `0.0.5`에는 이 절의 **CDN 기본값·`onProgress`·`prefetch()`**가 모두 포함돼 있다.
+> 현재 공개 stable `0.0.23`에는 이 절의 **CDN 기본값·`onProgress`·`prefetch()`**가 모두 포함돼 있다.
 > `examples/vite-embed`는 CDN에 기대지 않는 자기호스팅 경로도 계속 검증하기 위해 명시 URL을 사용한다.
 
 ### 2.1 기본값 — 아무것도 복사하지 않는다
@@ -60,14 +60,15 @@ const adapter = new WasmAdapter(undefined, { worker: {} });  // 워커 엔진 + 
   같은 출처의 **blob 심**(`import "<cdn>/worker.js"`)으로 감싼다. 엄격 CSP 라면 `worker-src blob:` 필요(§4).
 - 오프라인/내부망·CDN 차단 환경은 §2.2 로 간다. **CDN 은 기본값일 뿐, 요구사항이 아니다.**
 
-역사적 전송 기준 실측(2026-07-30, `@auto-hwp/engine@0.0.2`; 현재 stable의 기능 기준은 `0.0.5`):
+현재 `0.0.23`의 비압축 wasm 크기(`packages/engine/cdn.js`의 `WASM_BYTES`)와 역사적 전송 기준 실측(2026-07-30, `@auto-hwp/engine@0.0.2`):
 
 | 항목 | 값 |
 |---|---|
-| jsDelivr `content-type` / CORS | `application/wasm` / `access-control-allow-origin: *`, `expose-headers: *` |
-| 전송 크기 (brotli) | **2,962,776 B** (≈2.96 MB) |
-| 비압축 크기 | **7,718,539 B** (≈7.72 MB) |
-| GitHub Pages 자기 호스팅 (gzip) | 3,145,131 B / Vite 빌드 리포트 gzip 3,151,674 B |
+| `0.0.23` 비압축 크기 (`WASM_BYTES`) | **8,838,791 B** (≈8.84 MB) |
+| jsDelivr `content-type` / CORS (`0.0.2` 실측) | `application/wasm` / `access-control-allow-origin: *`, `expose-headers: *` |
+| 전송 크기 (brotli, `0.0.2` 실측) | **2,962,776 B** (≈2.96 MB) |
+| 비압축 크기 (`0.0.2` 실측) | **7,718,539 B** (≈7.72 MB) |
+| GitHub Pages 자기 호스팅 (gzip, `0.0.2` 실측) | 3,145,131 B / Vite 빌드 리포트 gzip 3,151,674 B |
 
 ### 2.2 오버라이드 — 자기 호스팅(정적 파일 복사)
 
@@ -92,7 +93,7 @@ public/hwp/pkg/hwp_wasm.js       ← node_modules/@auto-hwp/engine/pkg/hwp_wasm.
 >
 > **Vite 프로덕션 빌드 사본 주의(무해):** `vite build` 는 엔진 글루의 기본 wasm 참조
 > (`new URL('..._bg.wasm', import.meta.url)`)를 정적 에셋으로 **한 번 더** 방출한다
-> (`dist/assets/hwp_wasm_bg-*.wasm`, ~8.1MB). 런타임엔 `WasmAdapter` 가 넘긴 `public/hwp` 의 명시적 URL 만
+> (`dist/assets/hwp_wasm_bg-*.wasm`, ~8.84MB). 런타임엔 `WasmAdapter` 가 넘긴 `public/hwp` 의 명시적 URL 만
 > fetch 되므로 이 사본은 **로드되지 않는다**(정상 동작). 배포 크기를 줄이려면 빌드 후 `dist/assets/*.wasm`
 > 를 삭제하거나, 글루의 `import.meta.url` 자산화를 끄는 rollup 플러그인을 붙이면 된다(선택 — 게이트 아님).
 
@@ -110,9 +111,9 @@ import wasmUrl from "@auto-hwp/engine/pkg/hwp_wasm_bg.wasm?url";
 const adapter = new WasmAdapter(wasmUrl);   // 워커를 쓰려면 worker.js 는 여전히 정적 서빙 필요
 ```
 
-### 2.3 진행률 + 프리페치 (stable 0.0.5)
+### 2.3 진행률 + 프리페치 (stable 0.0.23)
 
-wasm 은 비압축 ~7.7MB(압축 전송 ~3.0MB)라 첫 로드가 눈에 띈다. 어댑터가 두 가지를 준다:
+wasm 은 비압축 약 8.84MB(`WASM_BYTES = 8,838,791 B`, `0.0.23` 기준)라 첫 로드가 눈에 띈다. 어댑터가 두 가지를 준다:
 
 ```tsx
 const adapter = new WasmAdapter(undefined, {
@@ -147,7 +148,7 @@ useEffect(() => { requestIdleCallback(() => void adapter.prefetch()); }, [adapte
 import { HwpWorkspace, WasmAdapter } from "@auto-hwp/react";
 import "@auto-hwp/react/styles.css";               // ← 스타일은 수동 import (사이드이펙트 CSS)
 
-// stable 0.0.5: 인자 없이 = CDN 기본값(§2.1). 자기 호스팅이면 아래처럼 명시 URL 을 준다(§2.2).
+// stable 0.0.23: 인자 없이 = CDN 기본값(§2.1). 자기 호스팅이면 아래처럼 명시 URL 을 준다(§2.2).
 const adapter = new WasmAdapter(
   new URL("/hwp/hwp_wasm_bg.wasm", window.location.origin),
   { worker: { url: new URL("/hwp/worker.js", window.location.origin) } },
@@ -366,6 +367,41 @@ function Editor(props: HwpWorkspaceProps) {
 - `handleRef` 와 `onReady` 는 같은 핸들을 준다 — 명령만 보내는 호스트는 `handleRef`, 값을 그리는 호스트는 `onReady` + 훅.
 - 핸들은 마운트 범위다. 작업 공간이 사라지는 것을 알아야 하면 콜백 `handleRef`(언마운트 때 `null`)를 쓴다.
 
+### 3.3 `HwpWorkspaceProps` 전체 속성 (`0.0.23`)
+
+정의: [`packages/react/src/components/HwpWorkspace.tsx`](../packages/react/src/components/HwpWorkspace.tsx) 의 `HwpWorkspaceProps`(필수 2 · 선택 26, 총 28개).
+
+| 속성 | 필수 | 타입 요약 | 설명 |
+|---|---|---|---|
+| `adapter` | 예 | `EngineAdapter` | 백엔드 어댑터(`WasmAdapter` · `TauriAdapter` · 커스텀) |
+| `onAiRequest` | 예 | `OnAiRequest` | 호스트 AI 브리지(R6). `sidePanel`에 전달하며 워크스페이스 자체는 직접 호출하지 않음 |
+| `document` | 아니오 | `{ bytes: Uint8Array; name?: string } \| null` | 열 문서 바이트와 이름(`bytes` 참조 변경 시 재오픈, 생략 시 빈 상태) |
+| `brand` | 아니오 | `string` | 상단 전역 툴바 제품 라벨(생략 시 SDK 기본 이름) |
+| `sidePanel` | 아니오 | `(api: WorkspaceSidePanel) => React.ReactNode` | 오른쪽 패널 슬롯(§3.1). 생략 시 패널 없음 |
+| `requestFont` | 아니오 | `() => Promise<{ family: string; bytes: Uint8Array } \| null>` | 폰트 미등록 상태에서 PDF 요청 시 온디맨드 TTF/OTF 공급 |
+| `fontCatalog` | 아니오 | `readonly FontCatalogEntry[]` | 큐레이션 OFL 폰트 카탈로그(제공 시 툴바 `FontPicker` 노출) |
+| `defaultFont` | 아니오 | `{ family: string; bytes: Uint8Array } \| null` | 문서 열기 직후 자동 등록할 기본 폰트(화면·조판·PDF 공통) |
+| `fontUrlBase` | 아니오 | `string` | 카탈로그 폰트 서빙 기본 URL(기본 `/fonts`) |
+| `injectSerifSubstitute` | 아니오 | `boolean` | 옵트인(기본 끔): `fontCatalog`에서 OFL 명조 대체 폰트를 받아 PDF 명조 런에 적용 |
+| `pdfPreview` | 아니오 | `boolean` | 옵트인(기본 끔): PDF 버튼 클릭 시 즉시 다운로드 대신 브라우저 `<iframe>` 미리보기 모달 표시 |
+| `enableEditing` | 아니오 | `boolean` | 옵트인(기본 끔): 수동 편집 크롬(룰러·열너비·서식 리본·제자리 편집 등) 활성화 |
+| `editable` | 아니오 | `(target: PolicyTarget) => boolean` | **#368** 호스트 편집 정책. `false` 대상은 읽기 전용(캐럿·인라인 편집·구조 핸들·Intent 차단). 동적 변경 시 `core.invalidateEditability()` 호출 |
+| `onBeforeApply` | 아니오 | `(intents: Intent[]) => boolean \| Intent[]` | **#368** 최종 거부/치환 훅(`editable` 통과 후 실행). `false` 거부 · `true` 통과 · `Intent[]` 교체 후 재검사 |
+| `preferEngineCaretEditing` | 아니오 | `boolean` | 더블클릭·Enter·컨텍스트 메뉴 텍스트 편집에 엔진 글리프 캐럿 우선 사용(기본 `false`) |
+| `formatSurface` | 아니오 | `"ribbon" \| "inspector"` | 수동 문자/셀 서식 위치(`"ribbon"` = 2행 서식 리본, `"inspector"` = 오른쪽 디자인 패널로 위임) |
+| `toolbarItems` | 아니오 | `readonly WorkspaceToolbarItem[]` | 상단 전역 툴바 표시 항목 allowlist(생략 시 전체 표시; 숨겨도 기능·단축키는 유지) |
+| `onExport` | 아니오 | `(data: Uint8Array \| string, filename: string, mime: string) => void \| Promise<void>` | HTML/PDF 내보내기 가로채기(생략 시 브라우저 `<a download>`) |
+| `onOpenFile` | 아니오 | `(bytes: Uint8Array, name: string) => void \| Promise<void>` | 페이지 영역에 `.hwp`/`.hwpx` 파일 드롭 시 호스트에 바이트 전달(이미지 드롭은 항상 인플레이스 삽입) |
+| `messages` | 아니오 | `DeepPartial<WorkspaceMessages>` | 사용자 표시 문구 부분 오버라이드(`koKR`에 깊은 병합; 참조 안정 유지 권장) |
+| `showEditableRegions` | 아니오 | `ShowEditableRegions` | **#511** `editable`이 참인 영역을 `.hw-region` 오버레이로 표시(기본 끔). `true`(칸+빈 문단) · `"cells"` · `"emptyParagraphs"` · `"all"` 또는 배열. `enableEditing` + 편집 가능 문서일 때만 표시 |
+| `regionClass` | 아니오 | `RegionClass` | **#511** 영역별 추가 CSS 클래스(`string`) 반환 또는 표시 생략(`null`). 참조 변경 시 재측정하므로 `useCallback` 권장 |
+| `tabNavigation` | 아니오 | `boolean` | **#507** 옵트인(기본 끔): 글리프 캐럿 입력 중 Tab/Shift+Tab으로 다음/이전 편집 가능 자리 이동(IME 조합 중 비간섭) |
+| `onTabNavigate` | 아니오 | `(info: { direction: 1 \| -1; current: FocusTarget \| null }) => FocusTarget \| null` | **#507** Tab 이동 순서 커스텀(`null` 반환 시 이동 중단, 기본 순서 폴백 없음) |
+| `handleRef` | 아니오 | `React.Ref<WorkspaceHandle>` | **#482** 안정 참조 `WorkspaceHandle` 수신(언마운트 시 `null`) |
+| `onReady` | 아니오 | `(handle: WorkspaceHandle) => void` | **#482** 마운트당 1회 `WorkspaceHandle` 전달(`useWorkspaceState`와 조합) |
+| `chrome` | 아니오 | `{ toolbar?: boolean; outline?: boolean; statusBar?: boolean }` | **#482** 내장 크롬 개별 숨김(생략 시 모두 표시; 단축키·캔버스·슬롯은 유지) |
+| `className` | 아니오 | `string` | 워크스페이스 루트 요소에 추가할 CSS 클래스 |
+
 ### `styles.css` 는 수동 import
 
 `@auto-hwp/react` 는 CSS-in-JS 가 아니다. `import "@auto-hwp/react/styles.css"` 를 **한 번** 넣어야 페이지/
@@ -464,7 +500,7 @@ bypass: 등록된 이름과 일치하는 명시 지정은 명조/고딕 대체�
 
 ```bash
 cd examples/vite-embed
-npm install              # 레지스트리 @auto-hwp/* ^0.0.5 (fresh clone 경로)
+npm install              # 레지스트리 @auto-hwp/* 설치 (현행 0.0.23; 예제 package.json 선언은 ^0.0.5)
 npm run dev              # predev 훅이 wasm/워커/폰트를 public/ 로 복사(자기호스팅 경로)
 npm run test:e2e         # Playwright: 업로드 → 8쪽 SVG → 셀 마킹 → mock 편집 → undo
 

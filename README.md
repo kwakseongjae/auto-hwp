@@ -163,7 +163,7 @@ auto-hwp를 쓰려고 React 앱을 새로 만들어야 한다는 뜻이 아닙�
 
 패키지는 4층입니다 — `@auto-hwp/engine`(wasm 엔진) · `@auto-hwp/editor-core`(헤드리스 상태) · `@auto-hwp/ai-protocol`(AI
 프로토콜, 네트워크·키 0) · `@auto-hwp/react`(선택 UI). 엔진만 쓰면 `HwpDoc.open` → `renderPageSvgSanitized` → `applyIntent`
-→ `exportPdf`가 전부이고, 좌표 질의까지 포함한 **34개 메서드**가 [`EngineAdapter`
+→ `exportPdf`가 전부이고, 좌표 질의까지 포함한 **42개 메서드**가 [`EngineAdapter`
 계약](./packages/editor-core/src/adapter.ts)에 정의돼 있어 자체 에디터를 지을 수 있습니다.
 
 ## 오토한글로 가능한 작업
@@ -216,14 +216,14 @@ AI가 읽은 것(평문)과 사람이 보는 것(조판된 지면)이 서로 다
 | | **auto-hwp** | rhwp | hwp.js |
 |---|---|---|---|
 | **라이선스** | Apache-2.0 — 상용 임베드 무료, 동시접속 제한 없음 | MIT | Apache-2.0 |
-| React 네이티브 SDK | `@auto-hwp/react`의 `<HwpWorkspace/>` + 헤드리스 코어 | iframe 임베드 웹 컴포넌트(`@rhwp/editor`) | 뷰어·파서 라이브러리(`hwp.js`) |
-| 양식 일괄 작성 완제품 | 웹 + CLI (양식 1개 + 명단 N행 → 완성본 N부 zip) | MCP `hwp_fill_fields`로 누름틀 채우기, 명단 일괄은 확인되지 않음 | 확인되지 않음 |
+| React 네이티브 SDK | `@auto-hwp/react`의 `<HwpWorkspace/>` + 헤드리스 코어 | iframe 임베드 웹 컴포넌트(`@rhwp/editor`) · WASM 파서/렌더러 API(`@rhwp/core`) | 뷰어·파서 라이브러리(`hwp.js`) |
+| 양식 일괄 작성 완제품 | 웹 + CLI (양식 1개 + 명단 N행 → 완성본 N부 zip) | MCP `hwp_fill_fields` · CLI `edit fill-fields`/`batch`로 채우기·조회, 명단→N부 일괄 완제품은 확인되지 않음 | 확인되지 않음 |
 | 바이브(자연어) 편집 | 타입드 편집 명령 19종 · 적용 전 카드 미리보기 · 카드별 되돌리기 | MCP 호스트가 읽기·검색·채우기·변환, 적용 전 미리보기는 확인되지 않음 | 확인되지 않음 |
-| 충실도 자동 게이트 | 쪽수·줄바꿈 일치율을 커밋마다 검사 ([정확도](#정확도와-한계)) | 확인되지 않음 | 확인되지 않음 |
-| 배포 표면 | npm · CLI · MCP 서버 · Claude Code 스킬 · 웹 데모 | 브라우저 확장 · VS Code 확장 · npm · CLI · MCP 서버 · 웹 데모 | npm |
-| 최근 npm 릴리스 | `@auto-hwp/engine` 0.0.23 (2026-11) | `@rhwp/core` 0.8.7 (2026-10) | `hwp.js` 0.0.3 (2020-10) |
+| 충실도 자동 게이트 | 쪽수·줄바꿈 일치율을 커밋마다 검사 ([정확도](#정확도와-한계)) | 3,400+ Rust 테스트 · studio 단위/e2e/시각 회귀 CI · selected direct/compatibility PDF 2% hard gate (상류 README 기준) | 확인되지 않음 |
+| 배포 표면 | npm · CLI · MCP 서버 · Claude Code 스킬 · 웹 데모 | 브라우저 확장 · VS Code 확장 · npm(`@rhwp/core`·`@rhwp/editor`) · crates.io · CLI · MCP 서버 · 웹 데모 | npm |
+| 최근 npm 릴리스 | `@auto-hwp/engine` 0.0.23 (2026-11) | `@rhwp/core`·`@rhwp/editor` 0.9.2 (2026-12) | `hwp.js` 0.0.3 (2020-10) |
 
-<sub>2026-11 기준, 각 프로젝트의 공개 저장소와 npm 레지스트리 메타데이터에서 확인한 것만 적었습니다. "확인되지 않음"은 공개
+<sub>2026-12-08 기준, 각 프로젝트의 공개 저장소와 릴리스 기록·배포 메타데이터에서 확인한 것만 적었습니다. "확인되지 않음"은 공개
 자료에서 찾지 못했다는 뜻이지 불가능하다는 뜻이 아닙니다. rhwp는 auto-hwp가 `.hwp` 파싱 부트스트랩으로 쓰는 상류이기도
 합니다([크레딧](#라이선스--크레딧)).</sub>
 
@@ -250,7 +250,7 @@ AI가 읽은 것(평문)과 사람이 보는 것(조판된 지면)이 서로 다
 방향이라 처음부터 접어 두었습니다.
 
 **알려진 제약**
-- **PDF의 수식·차트**: 화면·HTML에서는 실제로 그려지지만 PDF는 아직 **자리표시 상자**입니다(내보내기 전 경고).
+- **PDF의 수식·차트**: `PaintOp::Image.svg`가 채워진 수식·차트는 PDF 벡터로 내보냅니다. 지원하지 않는 SVG 요소일 때만 자리표시 상자로 대체하고 진단(`diagnostics`)을 남깁니다.
 - **암호 걸린 `.hwp`**: 지원하지 않고 정직하게 거부합니다(배포용 DRM 문서 복호는 지원).
 - **`.hwp` 입력의 산출물은 변환본**: HWPX 입력은 고치지 않은 영역이 바이트 그대로 보존되지만, `.hwp`에서 온 문서는
   쪽 나눔·표 너비가 달라질 수 있습니다. (한컴 "다른 이름으로 저장"이 뭉갠 손실 `.hwpx`는 **레이아웃 정리** 모드가

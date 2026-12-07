@@ -4,8 +4,9 @@
 > 받은 코딩 에이전트(Claude Code·Codex·Cursor·Copilot Workspace 등)가, 추측 없이 **한 번에 맞는 코드**를
 > 쓰도록 만든 문서다. 진입점 인덱스는 루트 [`llms.txt`](../llms.txt).
 >
-> 이 문서의 모든 API·수치는 **npm 발행본 `0.0.5`에 대고 실행해 확인**했다(§5 실측표). 코드가 정본이며,
-> 어긋나면 `node_modules/@auto-hwp/engine/index.d.ts`가 이긴다.
+> 이 문서의 API 표면·속성·wasm 크기는 **`0.0.23` 소스·`package.json`·`cdn.js` 기준으로 갱신**했다
+> (§5 실행 시간·RSS 기준선은 `0.0.5` 실측 유지). 코드가 정본이며, 어긋나면
+> `node_modules/@auto-hwp/engine/index.d.ts`가 이긴다.
 
 ---
 
@@ -22,7 +23,9 @@ auto-hwp는 한글(HWP/HWPX) **문서 엔진**이다. 한컴 오피스도, 이 �
 | **네이티브** | CLI `auto-hwp` · MCP `hwp-mcp` · Docker 서비스 | 터미널·AI 도구·컨테이너 API. → [CLI](CLI-GUIDE.md)·[MCP](MCP-GUIDE.md)·[SELF-HOST](SELF-HOST.md) |
 
 패키지 4종의 레이어(L1 엔진 / L2 헤드리스 / L2' AI 프로토콜 / L3 React)는 [`llms.txt`](../llms.txt)와
-[SDK-LAYERS](SDK-LAYERS.md)에 있다. **키·LLM·폰트는 어느 패키지에도 없다** — 호스트가 주입한다.
+[SDK-LAYERS](SDK-LAYERS.md)에 있다. 백엔드 계약인 `EngineAdapter`는 **42개 메서드**(필수 14 · 선택 28,
+[`packages/editor-core/src/adapter.ts`](../packages/editor-core/src/adapter.ts))다.
+**키·LLM·폰트는 어느 패키지에도 없다** — 호스트가 주입한다.
 
 ### 사용자에게 먼저 되물어야 하는 것 3가지
 
@@ -83,10 +86,12 @@ export default function Editor() {
 }
 ```
 
-`HwpWorkspaceProps`의 전체 필드(실제 시그니처):
-`adapter`(필수) · `document` · `onAiRequest`(필수) · `sidePanel` · `enableEditing` · `defaultFont` ·
-`fontCatalog` · `fontUrlBase` · `requestFont` · `injectSerifSubstitute` · `preferEngineCaretEditing` ·
-`formatSurface`(`"ribbon"|"inspector"`) · `onExport` · `onOpenFile` · `messages` · `brand` · `className`.
+`HwpWorkspaceProps`의 전체 필드(실제 시그니처, `0.0.23` 기준 28개 — 필수 2 · 선택 26):
+`adapter`(필수) · `brand` · `document` · `onAiRequest`(필수) · `sidePanel` · `requestFont` · `fontCatalog` ·
+`defaultFont` · `fontUrlBase` · `injectSerifSubstitute` · `pdfPreview` · `enableEditing` · `editable`(#368) ·
+`onBeforeApply`(#368) · `preferEngineCaretEditing` · `formatSurface`(`"ribbon"|"inspector"`) · `toolbarItems` ·
+`onExport` · `onOpenFile` · `messages` · `showEditableRegions`(#511) · `tabNavigation`(#507) ·
+`onTabNavigate`(#507) · `regionClass`(#511) · `handleRef`(#482) · `onReady`(#482) · `chrome`(#482) · `className`.
 정의: [`packages/react/src/components/HwpWorkspace.tsx`](../packages/react/src/components/HwpWorkspace.tsx).
 
 **④ 검증**
@@ -262,7 +267,7 @@ claude mcp add auto-hwp -- hwp-mcp
 
 ## 2. 함정 목록 — 에이전트가 실제로 틀리는 것들
 
-기존 문서·코드에서 추출했고, 번호 옆 ✔은 이번에 0.0.5로 **재현 확인**한 항목이다.
+기존 문서·코드에서 추출했고, 번호 옆 ✔은 `0.0.5` 실측으로 **재현 확인**한 항목이다.
 
 1. **버전 pin은 협상 대상이 아니다 — `@latest` 금지.** wasm-bindgen 글루(JS)와 `.wasm` 바이너리는 함께
    컴파일된 **한 벌**이다. 버전이 어긋나면 링크 실패하거나, 더 나쁘게는 링크된 뒤 신규 Intent를
@@ -329,11 +334,12 @@ claude mcp add auto-hwp -- hwp-mcp
     `worker_dead`도 같은 취급, `worker_terminated`(의도적 종료)는 아니다.
 17. **저장 포맷은 HWPX다.** `.hwp`로 되돌려 저장하는 경로는 없다. `.hwp`를 입력하면 산출물은 변환본이라
     쪽 나눔·표 너비가 원본과 달라질 수 있다(HWPX 입력은 고치지 않은 영역이 바이트 그대로 보존된다).
-    암호(password) `.hwp`는 **열지 못한다**(정직 거부). PDF의 수식·차트는 자리표시 상자다.
+    암호(password) `.hwp`는 **열지 못한다**(정직 거부). PDF의 수식·차트는 `PaintOp::Image.svg`가 채워진
+    경우 PDF 벡터로 내보내며, 지원하지 않는 SVG일 때만 자리표시 상자와 진단(`diagnostics`)을 남긴다.
 18. **`file:` 의존을 그대로 복사하지 마라.** 이 레포 안의 `packages/*`·`examples/*`는 모노레포라
     `"@auto-hwp/engine": "file:../engine"` 같은 로컬 경로 의존이 섞여 있다. 외부 프로젝트로 옮길 때는
-    **레지스트리 버전(`^0.0.5`)** 으로 바꿔야 한다(발행본 `@auto-hwp/react`는 이미
-    `@auto-hwp/engine ^0.0.5` / `@auto-hwp/editor-core ^0.0.5`를 의존한다 — 확인함).
+    **레지스트리 버전(`^0.0.23`)** 으로 바꿔야 한다(발행 시 `@auto-hwp/react`는 형제 패키지 버전을 읽어
+    `@auto-hwp/engine ^0.0.23` / `@auto-hwp/editor-core ^0.0.23`으로 치환한다).
 
 ---
 
@@ -370,14 +376,14 @@ try { doc.exportPdf(); } catch (e) { console.log("no-font guard →", e.code); }
 doc.free();
 ```
 
-기대 출력: `engine 0.0.5` / `pages` ≥ 1 / `svg0 bytes` > 0 / `no-font guard → font_missing`.
+기대 출력: `engine 0.0.23` / `pages` ≥ 1 / `svg0 bytes` > 0 / `no-font guard → font_missing`.
 어느 한 줄이라도 다르면 **배선이 틀린 것이지 문서가 틀린 게 아니다** — §2 함정 1·2·12를 다시 보라.
 
 ### 4.2 브라우저 (콘솔/스크래치 페이지)
 
 ```html
 <script type="module">
-  import { initEngine, HwpDoc, sanitizeSvg } from "https://cdn.jsdelivr.net/npm/@auto-hwp/engine@0.0.5/index.js";
+  import { initEngine, HwpDoc, sanitizeSvg } from "https://cdn.jsdelivr.net/npm/@auto-hwp/engine@0.0.23/index.js";
   await initEngine();                       // 인자 없음 = 같은 버전의 wasm을 자동으로
   const bytes = new Uint8Array(await (await fetch("./sample.hwpx")).arrayBuffer());
   const doc = HwpDoc.open(bytes, "sample.hwpx");
@@ -392,14 +398,16 @@ doc.free();
 
 ---
 
-## 5. 실측 기준선 (2026-08-13, npm `0.0.5`, macOS arm64 / Node v24.14.0)
+## 5. 실측 기준선 (`0.0.23` wasm 크기 + `0.0.5` 실행 시간·RSS 실측)
 
 에이전트가 "이 정도면 정상인가"를 판단할 기준. 재현 방법은 §4.1 + 반복 루프.
+(`0.0.23`의 실행 시간·RSS는 아직 재측정하지 않아 2026-08-13 `0.0.5` macOS arm64 / Node v24.14.0 기준선을 유지한다.)
 
 | 항목 | 실측값 |
 |---|---|
+| `0.0.23` `pkg/hwp_wasm_bg.wasm` 비압축 (`WASM_BYTES`) | 8,838,791 B (`packages/engine/cdn.js`) |
 | `@auto-hwp/engine@0.0.5` 언팩 크기 / 파일 수 | 8,381,619 B / 14개 |
-| `pkg/hwp_wasm_bg.wasm` (비압축) | 7,725,936 B |
+| `0.0.5` `pkg/hwp_wasm_bg.wasm` (비압축) | 7,725,936 B |
 | `initEngine(bytes)` (로컬 바이트, 캐시 없음) | 23 ms |
 | `benchmark.hwp` (67 KB) → open / 8쪽 SVG / PDF | 14 ms / 1 ms(465 KB) / 61 ms(92 KB) |
 | `benchmark1.hwp` (280 KB) → open / 19쪽 SVG / PDF | 10 ms / 3 ms(2.4 MB) / 164 ms(365 KB) |

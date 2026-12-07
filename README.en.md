@@ -146,7 +146,7 @@ today; what we have not finished for them is the **ready-made UI, which exists f
 
 There are four packages — `@auto-hwp/engine` (the wasm engine) · `@auto-hwp/editor-core` (headless state) ·
 `@auto-hwp/ai-protocol` (AI protocol, no network, no keys) · `@auto-hwp/react` (optional UI). With the engine alone it is
-`HwpDoc.open` → `renderPageSvgSanitized` → `applyIntent` → `exportPdf`, and the **34 methods** including geometry queries
+`HwpDoc.open` → `renderPageSvgSanitized` → `applyIntent` → `exportPdf`, and the **42 methods** including geometry queries
 are specified as the [`EngineAdapter` contract](./packages/editor-core/src/adapter.ts) — enough to build a custom editor.
 
 ## What you can do with auto-hwp
@@ -200,14 +200,14 @@ The longer version is in [WHY](./docs/WHY.md#english).
 | | **auto-hwp** | rhwp | hwp.js |
 |---|---|---|---|
 | **License** | Apache-2.0 — free for commercial embedding, no seat or concurrency limits | MIT | Apache-2.0 |
-| React-native SDK | `<HwpWorkspace/>` in `@auto-hwp/react` + a headless core | iframe-embedded web component (`@rhwp/editor`) | viewer/parser library (`hwp.js`) |
-| Bulk form filling, finished | web + CLI (1 form + an N-row roster → N documents as a zip) | form-field filling via MCP `hwp_fill_fields`; roster batches not found | not found |
+| React-native SDK | `<HwpWorkspace/>` in `@auto-hwp/react` + a headless core | iframe-embedded web component (`@rhwp/editor`) · WASM parser/renderer API (`@rhwp/core`) | viewer/parser library (`hwp.js`) |
+| Bulk form filling, finished | web + CLI (1 form + an N-row roster → N documents as a zip) | field filling & queries via MCP `hwp_fill_fields` and CLI `edit fill-fields`/`batch`; roster-to-N-files batch product not found | not found |
 | Chat-driven ("vibe") editing | 19 typed edit commands · preview cards before apply · per-card revert | MCP hosts can read, search, fill and convert; preview before apply not found | not found |
-| Automated fidelity gate | page count + line-break match rate checked on every commit ([accuracy](#accuracy-and-limits)) | not found | not found |
-| Distribution surface | npm · CLI · MCP server · Claude Code skill · web demo | browser extensions · VS Code extension · npm · CLI · MCP server · web demo | npm |
-| Latest npm release | `@auto-hwp/engine` 0.0.23 (2026-11) | `@rhwp/core` 0.8.7 (2026-10) | `hwp.js` 0.0.3 (2020-10) |
+| Automated fidelity gate | page count + line-break match rate checked on every commit ([accuracy](#accuracy-and-limits)) | 3,400+ Rust tests · studio unit/e2e/visual-regression CI · 2% hard gate on selected direct/compatibility PDF rasters (per upstream README) | not found |
+| Distribution surface | npm · CLI · MCP server · Claude Code skill · web demo | browser extensions · VS Code extension · npm (`@rhwp/core` · `@rhwp/editor`) · crates.io · CLI · MCP server · web demo | npm |
+| Latest npm release | `@auto-hwp/engine` 0.0.23 (2026-11) | `@rhwp/core` · `@rhwp/editor` 0.9.2 (2026-12) | `hwp.js` 0.0.3 (2020-10) |
 
-<sub>As of 2026-11, from each project's public repository and npm registry metadata only. "Not found" means we could not
+<sub>As of 2026-12-08, from each project's public repository, release notes, and package metadata only. "Not found" means we could not
 find it in public material — not that it is impossible. rhwp is also the upstream auto-hwp bootstraps its `.hwp` parsing
 from ([credits](#license--credits)).</sub>
 
@@ -234,7 +234,7 @@ everything from open to export has to sit on one document model, and writing tha
 that verification holds up worst — so we left it out from the start.
 
 **Known limitations**
-- **Equations & charts in PDF**: drawn for real on screen and in HTML, but exported as **placeholder boxes** (you are warned before exporting).
+- **Equations & charts in PDF**: equations and charts with a populated `PaintOp::Image.svg` are exported as PDF vectors; only unsupported SVG falls back to a placeholder box with a diagnostic (`diagnostics`).
 - **Password-protected `.hwp`**: not supported — refused honestly (distribution-DRM decryption IS supported).
 - **Output from `.hwp` input is a conversion**: with HWPX input, untouched regions stay byte-identical; a document that came
   from `.hwp` can differ in pagination and table widths. (For lossy `.hwpx` — Hancom's own "save as" collapses line spacing
