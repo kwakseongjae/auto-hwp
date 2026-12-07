@@ -5209,6 +5209,7 @@ fn place_page_number(
         family: String::new(),
         bold: false,
         italic: false,
+        substituted: true,
     };
     // (글자, 나아갈 폭). 줄표와 번호 사이는 한컴처럼 띄운다 — 한컴 PDF 11문서(한컴독스 · 데스크톱 · Mac 인쇄)
     // 모두 「- N -」이고 줄표와 숫자 사이가 4.9~5.1pt(10pt 글자의 반 칸)였다. 공백 글자를 실어 텍스트

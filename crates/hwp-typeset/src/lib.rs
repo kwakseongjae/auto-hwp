@@ -18,6 +18,10 @@ pub mod shaper;
 #[cfg(feature = "shaper")]
 pub use shaper::RealFontMetrics;
 
+/// 한컴 PDF 실측 기반 근사 글자 전진 폭 표 (이슈 #610).
+pub mod advance_table;
+pub use advance_table::approx_advance_em;
+
 /// Hanyang-PUA 옛한글 → 첫가끝 자모 매핑 (이슈 062-2, KTUG Public Domain 표). 텍스트 처리 지점
 /// (`subst_glyph` 측정 프록시 + `place::paragraph_glyphs` 그리기 확장)에서 소비된다.
 mod old_hangul;
@@ -39,10 +43,6 @@ pub use place::{
     PlacedRect, PlacedTable, PlacedUndrawnShape, UndrawnShape,
 };
 
-/// Half the EM for half-width glyphs.
-const HALF: f64 = 0.5;
-/// Space advance as a fraction of the EM.
-const SPACE: f64 = 0.3;
 /// Default line advance as a fraction of the line's max glyph size (≈ 160% line spacing) when a
 /// paragraph carries no explicit percent line spacing.
 const DEFAULT_LINESPACE: f64 = 1.6;
@@ -333,12 +333,13 @@ pub(crate) fn hoist_to_owned_table(sec: &Section, i: usize, p: &Paragraph) -> us
     first
 }
 
-/// A plain (no family/style) font key — metrics here are per-script, family-independent.
+/// A plain (no family/style) font key — no host-registered family (`substituted: true`).
 fn plain_font() -> FontKey {
     FontKey {
         family: String::new(),
         bold: false,
         italic: false,
+        substituted: true,
     }
 }
 
@@ -488,21 +489,15 @@ fn kinsoku_adjust(chars: &[(char, i32)], start: usize, line_end: usize, n: usize
     line_end
 }
 
-/// Per-script APPROXIMATE metrics so we can break lines + paginate before a real shaper lands:
-/// full-width glyph ≈ 1 EM, half-width (Latin/digit/punct) ≈ 0.5 EM, space ≈ 0.3 EM. Never fidelity.
+/// Measured approximate metrics ([`advance_table::approx_advance_em`]): space/tab 0.5 EM,
+/// ASCII and measured punctuation/symbols from the table, full-width glyphs 1.0 EM, others 0.5 EM.
 #[derive(Default)]
 pub struct ApproxFontMetrics;
 
 impl FontMetricsProvider for ApproxFontMetrics {
     fn advance_width(&self, _font: &FontKey, ch: char, size_hwpunit: i32) -> f64 {
         let em = size_hwpunit.max(1) as f64;
-        if ch == ' ' || ch == '\t' {
-            em * SPACE
-        } else if is_full_width(ch) {
-            em
-        } else {
-            em * HALF
-        }
+        em * approx_advance_em(ch)
     }
 }
 
@@ -2255,8 +2250,9 @@ pub(crate) fn script_slot(ch: char) -> ScriptClass {
 }
 
 /// Resolve one glyph to the same display family/style that the placer and PDF exporter use. An
-/// explicitly registered document family wins; otherwise the deterministic OFL substitute name is
-/// carried in the key so a matching injected serif/sans face can drive both metrics and realization.
+/// explicitly registered document family wins (`substituted: false`); otherwise the deterministic
+/// OFL substitute name (or empty string) is carried with `substituted: true` so metric lookup
+/// knows the declared face is not host-registered.
 pub(crate) fn resolved_font_key(
     cs: Option<&CharShape>,
     ch: char,
@@ -2271,21 +2267,22 @@ pub(crate) fn resolved_font_key(
         .or(cs.font_family.as_deref())
         .map(str::trim)
         .filter(|name| !name.is_empty());
-    let family = requested
-        .and_then(|name| {
-            if fonts.has_family(name) {
-                Some(name.to_string())
-            } else {
-                let panose = cs.font_panose.get(slot as usize).and_then(Option::as_ref);
-                hwp_model::font_class::substitute_family_with_panose(name, panose)
-                    .map(str::to_string)
-            }
-        })
-        .unwrap_or_default();
+    let (family, substituted) = match requested {
+        Some(name) if fonts.has_family(name) => (name.to_string(), false),
+        Some(name) => {
+            let panose = cs.font_panose.get(slot as usize).and_then(Option::as_ref);
+            let family = hwp_model::font_class::substitute_family_with_panose(name, panose)
+                .map(str::to_string)
+                .unwrap_or_default();
+            (family, true)
+        }
+        None => (String::new(), true),
+    };
     FontKey {
         family,
         bold: cs.bold,
         italic: cs.italic,
+        substituted,
     }
 }
 
@@ -2938,8 +2935,96 @@ mod tests {
         let m = ApproxFontMetrics;
         let f = plain_font();
         assert_eq!(m.advance_width(&f, '가', 1000), 1000.0); // full EM
-        assert_eq!(m.advance_width(&f, 'a', 1000), 500.0); // half EM
-        assert_eq!(m.advance_width(&f, ' ', 1000), 300.0); // space
+        assert_eq!(m.advance_width(&f, 'a', 1000), 520.0); // measured table (0.520 EM)
+        assert_eq!(m.advance_width(&f, ' ', 1000), 500.0); // space (0.500 EM)
+    }
+
+    #[test]
+    fn advance_table_values() {
+        assert_eq!(approx_advance_em(' '), 0.5);
+        assert_eq!(approx_advance_em('\t'), 0.5);
+        assert_eq!(approx_advance_em('.'), 0.22);
+        assert_eq!(approx_advance_em(','), 0.217);
+        assert_eq!(approx_advance_em('\u{00B7}'), 0.22); // 가운뎃점 ·
+        assert_eq!(approx_advance_em('('), 0.304);
+        assert_eq!(approx_advance_em(')'), 0.301);
+        assert_eq!(approx_advance_em('0'), 0.55);
+        assert_eq!(approx_advance_em('4'), 0.554);
+        assert_eq!(approx_advance_em('7'), 0.544);
+        assert_eq!(approx_advance_em('9'), 0.55);
+        assert_eq!(approx_advance_em('가'), 1.0);
+        assert_eq!(approx_advance_em('한'), 1.0);
+        assert_eq!(approx_advance_em('漢'), 1.0);
+        assert_eq!(approx_advance_em('\u{25CB}'), 1.0); // 전각 ○
+        assert_eq!(approx_advance_em('\u{318D}'), 1.0); // 전각 ㆍ
+        assert_eq!(approx_advance_em('\u{300C}'), 0.55); // 반각 꼴 「
+
+        // Table-absent non-full-width characters fall back to 0.5 EM.
+        assert_eq!(approx_advance_em('\u{03B1}'), 0.5); // α
+        assert_eq!(approx_advance_em('\u{20AC}'), 0.5); // €
+    }
+
+    #[test]
+    fn resolved_font_key_tracks_substituted_status() {
+        struct RegisteredOne(&'static str);
+        impl FontMetricsProvider for RegisteredOne {
+            fn advance_width(&self, _font: &FontKey, ch: char, size: i32) -> f64 {
+                ApproxFontMetrics.advance_width(_font, ch, size)
+            }
+            fn has_family(&self, family: &str) -> bool {
+                family == self.0
+            }
+        }
+
+        assert!(FontKey::default().substituted);
+
+        let reg = RegisteredOne("NanumGothic");
+        assert!(resolved_font_key(None, '가', &reg).substituted);
+
+        let unnamed = CharShape::default();
+        assert!(resolved_font_key(Some(&unnamed), '가', &reg).substituted);
+
+        let declared_registered = CharShape {
+            font_family: Some("NanumGothic".into()),
+            ..Default::default()
+        };
+        let key_real = resolved_font_key(Some(&declared_registered), '가', &reg);
+        assert_eq!(key_real.family, "NanumGothic");
+        assert!(!key_real.substituted);
+
+        let declared_unregistered = CharShape {
+            font_family: Some("함초롬바탕".into()),
+            ..Default::default()
+        };
+        let key_sub = resolved_font_key(Some(&declared_unregistered), '가', &reg);
+        assert_eq!(key_sub.family, "Nanum Myeongjo");
+        assert!(key_sub.substituted);
+
+        // No registered faces at all → substituted even if family is set.
+        assert!(
+            resolved_font_key(Some(&declared_registered), '가', &ApproxFontMetrics).substituted
+        );
+    }
+
+    #[test]
+    fn scaled_advance_applies_ratio_and_spacing_to_space_and_period() {
+        let f = plain_font();
+        let mut cs = CharShape::default();
+        assert_eq!(
+            scaled_advance(' ', 1000, Some(&cs), &f, &ApproxFontMetrics),
+            500.0
+        );
+        assert_eq!(
+            scaled_advance('.', 1000, Some(&cs), &f, &ApproxFontMetrics),
+            220.0
+        );
+
+        cs.ratio = PerScript::uniform(150);
+        cs.spacing = PerScript::uniform(-10);
+        let space = scaled_advance(' ', 1000, Some(&cs), &f, &ApproxFontMetrics);
+        let dot = scaled_advance('.', 1000, Some(&cs), &f, &ApproxFontMetrics);
+        assert!((space - (500.0 * 1.5 - 100.0)).abs() < 1e-9, "got {space}");
+        assert!((dot - (220.0 * 1.5 - 100.0)).abs() < 1e-9, "got {dot}");
     }
 
     #[test]
@@ -3092,10 +3177,10 @@ mod tests {
     fn latin_breaks_at_word_boundary() {
         let mut doc = SemanticDoc::default();
         doc.char_shapes.push(CharShape::default());
-        // "aaaa bbbb cccc": each letter 500, space 300.
+        // "aaaa bbbb cccc": measured table widths a 520 · b 518 · space 500 (per 1000).
         let p = para("aaaa bbbb cccc");
-        // width 5000: "aaaa "(2300) + "bbbb "(2300) = 4600 fits; "cccc"(2000)→6600 > 5000 → wrap.
-        let lines = layout_paragraph(&p, &doc, 5000.0, &ApproxFontMetrics);
+        // width 5400: "aaaa "(≈2580) + "bbbb "(≈2572) = ≈5152 fits; "cccc" would pass 5400 → wrap.
+        let lines = layout_paragraph(&p, &doc, 5400.0, &ApproxFontMetrics);
         assert_eq!(lines.len(), 2, "wraps at a space, not mid-word");
         assert_eq!(
             lines[1].text_pos, 10,
@@ -3607,7 +3692,7 @@ mod tests {
             ..Default::default()
         };
 
-        let lines = layout_paragraph(&paragraph, &doc, 2000.0, &ApproxFontMetrics);
+        let lines = layout_paragraph(&paragraph, &doc, 2300.0, &ApproxFontMetrics);
         assert_eq!(
             lines.len(),
             3,
@@ -3649,9 +3734,10 @@ mod tests {
             }],
             ..Default::default()
         };
-        let lines = layout_paragraph(&paragraph, &doc, 1100.0, &ApproxFontMetrics);
+        // "A" + "B" = measured 663 + 575 per 1000 = 1238 — width leaves room so the float adds nothing.
+        let lines = layout_paragraph(&paragraph, &doc, 1400.0, &ApproxFontMetrics);
         assert_eq!(lines.len(), 1);
-        assert_eq!(lines[0].horz_size, 1000.0);
+        assert_eq!(lines[0].horz_size, 1238.0);
         assert_eq!(lines[0].vert_size, 1000.0);
     }
 

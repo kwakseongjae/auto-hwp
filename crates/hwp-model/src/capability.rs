@@ -38,6 +38,20 @@ pub struct FontKey {
     pub family: String,
     pub bold: bool,
     pub italic: bool,
+    /// True when `family` is not an exact host-registered face (substituted or approximate
+    /// fallback). Defaults to `true`.
+    pub substituted: bool,
+}
+
+impl Default for FontKey {
+    fn default() -> Self {
+        Self {
+            family: String::new(),
+            bold: false,
+            italic: false,
+            substituted: true,
+        }
+    }
 }
 
 pub trait FontMetricsProvider {

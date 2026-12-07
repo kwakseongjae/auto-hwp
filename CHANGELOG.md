@@ -40,6 +40,26 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 아직 릴리스되지 않은 사용자 가시 변경은 여기에 기록한다.
 
+### 파괴 변경 (Breaking)
+
+- **`FontKey.substituted` 필드가 늘었다 (#610).** 이 키의 글꼴 이름이 호스트가 등록한 실제 글꼴이 아닌지(대체 · 근사)를 나타낸다
+  (기본 `true`). 마이그레이션: `FontKey` 를 직접 만드는 코드는 `substituted` 를 명시한다(호스트 등록 글꼴이면 `false`, 대체 · 근사면
+  `true`). Rust 크레이트 전용.
+  *(EN — Breaking: new public field `FontKey.substituted` (default `true`), marking whether the family is a substitute/fallback
+  rather than an exact host-registered face; code constructing `FontKey` sets `substituted` explicitly. Rust only.)*
+
+### 바뀜 (Changed)
+
+- **근사 글자 폭이 한컴 PDF 실측 표로 바뀌어 쪽 수 · 줄바꿈이 달라질 수 있다 (#610).** 전에는 공백을 0.3em, 한글 · 전각 밖 글자를
+  일괄 0.5em 으로 잡아 한컴과 줄당 글자 수가 어긋났다(공백은 좁고 마침표 · 쉼표 · 괄호는 넓음). 이제 호스트가 실제 글꼴을 등록하지
+  않은 대체 · 근사 경로(`ApproxFontMetrics` 와 `RealFontMetrics` 의 `substituted: true`)는 한컴이 만든 PDF 27쌍 실측 표(공백 · 탭
+  0.5em, 마침표 0.22em, 괄호 약 0.30em, 숫자 약 0.55em 등; 한글 · 한자 · 전각 기호는 1.0em)를 쓴다. 호스트가 실제 글꼴을 등록한
+  경우(`substituted: false`)는 기존처럼 글꼴 파일의 메트릭을 따른다.
+  *(EN — Changed: approximate glyph advance widths now use a table measured from 27 Hancom-produced PDFs (0.5em space/tab, 0.22em
+  period, ~0.30em parentheses, ~0.55em digits; 1.0em Hangul/Hanja/full-width) instead of flat 0.3em/0.5em constants, so page counts
+  and line breaks may change when no exact host font is registered. Exact host-registered faces (`substituted: false`) continue to
+  use real font metrics.)*
+
 ### 고침 (Fixed)
 
 - **표 칸 안 문단 사이에 앞 문단의 줄 간격을 남긴다 (#596).** 칸 안에서는 문단마다 마지막 줄의 줄 간격을 깎아, 문단 사이 간격이
