@@ -18,11 +18,11 @@
 
 ## 바로 써보기
 
-| 영상 | 무엇을 하는 장면인가 |
-|---|---|
-| <img src="./docs/assets/guide-engine.gif" alt="한글 파일을 열어 화면에 그리고 PDF로 내보내는 장면" width="380"> | **엔진** — 한글 파일을 열고, 원본 그대로 화면에 그리고, PDF·HTML·HWPX로 내보냅니다. AI가 전혀 개입하지 않는 기본 경로입니다. |
+| 영상                                                                                                                       | 무엇을 하는 장면인가                                                                                                               |
+| -------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| <img src="./docs/assets/guide-engine.gif" alt="한글 파일을 열어 화면에 그리고 PDF로 내보내는 장면" width="380">            | **엔진** — 한글 파일을 열고, 원본 그대로 화면에 그리고, PDF·HTML·HWPX로 내보냅니다. AI가 전혀 개입하지 않는 기본 경로입니다.       |
 | <img src="./docs/assets/guide-vibe.gif" alt="표를 지정하고 말로 편집을 지시해 카드로 확인한 뒤 적용하는 장면" width="380"> | **바이브 편집** — 고칠 자리를 지정하고 말로 지시하면 제안이 카드로 먼저 뜹니다. 승인한 카드만 문서에 닿고, 카드 단위로 되돌립니다. |
-| <img src="./docs/assets/guide-bulk.gif" alt="양식과 명단을 넣어 완성본 여러 부를 한 번에 만드는 장면" width="380"> | **양식 일괄 작성** — 양식 1개와 명단 N행을 넣으면 완성본 N부가 zip으로 나옵니다. 규칙 기반이라 AI 없이 돕니다. |
+| <img src="./docs/assets/guide-bulk.gif" alt="양식과 명단을 넣어 완성본 여러 부를 한 번에 만드는 장면" width="380">         | **양식 일괄 작성** — 양식 1개와 명단 N행을 넣으면 완성본 N부가 zip으로 나옵니다. 규칙 기반이라 AI 없이 돕니다.                     |
 
 ### 체험 — 우리가 배포한 데모 (autohwp.com)
 
@@ -69,16 +69,25 @@ npm i @auto-hwp/react@0.0.23 @auto-hwp/ai-protocol@0.0.23
 ```
 
 ```tsx
-import { useMemo, useState } from 'react';
-import { HwpWorkspace, WasmAdapter, workspacePanel, type HwpWorkspaceProps } from '@auto-hwp/react';
-import { buildDocContext } from '@auto-hwp/ai-protocol';
-import '@auto-hwp/react/styles.css';
+import { useMemo, useState } from "react";
+import {
+  HwpWorkspace,
+  WasmAdapter,
+  workspacePanel,
+  type HwpWorkspaceProps,
+} from "@auto-hwp/react";
+import { buildDocContext } from "@auto-hwp/ai-protocol";
+import "@auto-hwp/react/styles.css";
 
 // LLM 호출은 당신 서버에서 — 이 저장소의 어떤 패키지도 API 키를 보지 않습니다(BYOK).
-const askAi: HwpWorkspaceProps['onAiRequest'] = async (instruction, anchors, context) => {
-  const res = await fetch('/api/hwp-edit', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
+const askAi: HwpWorkspaceProps["onAiRequest"] = async (
+  instruction,
+  anchors,
+  context,
+) => {
+  const res = await fetch("/api/hwp-edit", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
     body: JSON.stringify({
       instruction,
       anchors,
@@ -86,20 +95,30 @@ const askAi: HwpWorkspaceProps['onAiRequest'] = async (instruction, anchors, con
     }),
   });
   const data = await res.json();
-  return data.intents ?? [];             // HwpWorkspace 계약은 반드시 Intent[]
+  return data.intents ?? []; // HwpWorkspace 계약은 반드시 Intent[]
 };
 
 export function Editor() {
   // 인자 없음 = wasm을 jsDelivr에서 자기 버전으로 pin해 받습니다 (복사할 파일 0).
   const adapter = useMemo(() => new WasmAdapter(), []);
-  const [doc, setDoc] = useState<{ bytes: Uint8Array; name: string } | null>(null);
+  const [doc, setDoc] = useState<{ bytes: Uint8Array; name: string } | null>(
+    null,
+  );
 
   return (
-    <div style={{ height: '100vh' }}>
-      <input type="file" accept=".hwp,.hwpx" onChange={async (e) => {
-        const f = e.currentTarget.files?.[0];
-        if (f) setDoc({ bytes: new Uint8Array(await f.arrayBuffer()), name: f.name });
-      }} />
+    <div style={{ height: "100vh" }}>
+      <input
+        type="file"
+        accept=".hwp,.hwpx"
+        onChange={async (e) => {
+          const f = e.currentTarget.files?.[0];
+          if (f)
+            setDoc({
+              bytes: new Uint8Array(await f.arrayBuffer()),
+              name: f.name,
+            });
+        }}
+      />
       <HwpWorkspace
         adapter={adapter}
         document={doc}
@@ -155,11 +174,11 @@ cargo install --git https://github.com/kwakseongjae/auto-hwp auto-hwp-cli --feat
 auto-hwp를 쓰려고 React 앱을 새로 만들어야 한다는 뜻이 아닙니다. 다른 프레임워크는 엔진+코어로 오늘 바로 붙일 수 있고,
 다만 **완성된 UI를 우리가 제공하는 건 아직 React 하나뿐**입니다.
 
-| 스택 | 오늘 되는 것 | 시작점 |
-|---|---|---|
-| **React** | 완성 UI `<HwpWorkspace/>` — 페이지·선택·오버레이·수동 편집·패널 슬롯 | `@auto-hwp/react` → 위 quickstart |
-| **바닐라 · Svelte · Vue** | 엔진 + 헤드리스 코어로 전 기능 사용 가능 — 화면만 직접 조립합니다 | [`editor-core/examples/vanilla.ts`](./packages/editor-core/examples/vanilla.ts) (열기→선택→편집→undo→export, React 없이) |
-| **웹 컴포넌트 래퍼** | 아직 없습니다 (로드맵) | — |
+| 스택                      | 오늘 되는 것                                                         | 시작점                                                                                                                   |
+| ------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| **React**                 | 완성 UI `<HwpWorkspace/>` — 페이지·선택·오버레이·수동 편집·패널 슬롯 | `@auto-hwp/react` → 위 quickstart                                                                                        |
+| **바닐라 · Svelte · Vue** | 엔진 + 헤드리스 코어로 전 기능 사용 가능 — 화면만 직접 조립합니다    | [`editor-core/examples/vanilla.ts`](./packages/editor-core/examples/vanilla.ts) (열기→선택→편집→undo→export, React 없이) |
+| **웹 컴포넌트 래퍼**      | 아직 없습니다 (로드맵)                                               | —                                                                                                                        |
 
 패키지는 4층입니다 — `@auto-hwp/engine`(wasm 엔진) · `@auto-hwp/editor-core`(헤드리스 상태) · `@auto-hwp/ai-protocol`(AI
 프로토콜, 네트워크·키 0) · `@auto-hwp/react`(선택 UI). 엔진만 쓰면 `HwpDoc.open` → `renderPageSvgSanitized` → `applyIntent`
@@ -168,16 +187,16 @@ auto-hwp를 쓰려고 React 앱을 새로 만들어야 한다는 뜻이 아닙�
 
 ## 오토한글로 가능한 작업
 
-| 작업 | 무엇을 주나 | API · CLI |
-|---|---|---|
-| **열기** | `.hwp`(HWP5)와 `.hwpx`를 자동으로 가려내 편집 가능한 문서 모델로 만듭니다. 배포용(DRM) 문서도 풉니다 | `HwpDoc.open` · `auto-hwp info` |
-| **조판** | 한글의 조판 규칙을 다시 구현했습니다 — 금칙 처리, 장평·자간, 옛한글. 쪽이 넘어가면 표를 행 단위로 잘라 이어 그립니다 | `pageCount` · `auto-hwp layout-check` |
-| **렌더** | 쪽마다 SVG 한 장을 돌려주고, 화면의 한 점이 어느 블록·표·셀·글자인지 되짚어 줍니다(커서 사각형 포함) | `renderPageSvgSanitized` · `hitTest` · `tableCellAt` |
-| **편집** | 셀·문단 채우기, 표·문단·차트·이미지 삽입, 행 추가, 블록 이동과 삭제, 찾아바꾸기, 글자 서식, 표 열폭, 쪽 여백까지 — 모두 타입이 붙은 편집 명령(Intent)이고 하나가 되돌리기 한 단위입니다 | `applyIntent` · `undo`/`redo` |
-| **문서&nbsp;프로필** | 제목·목차·표 인벤토리·본문 발췌를 LLM 호출 없이 결정론으로 뽑아냅니다. AI가 읽는 문맥의 정본입니다 | `docProfile` · `auto-hwp ai-context` |
-| **내보내기** | PDF는 레이아웃을 지키고 한글 서체를 임베드하며, HTML은 의미 구조로 리플로하고, HWPX는 고치지 않은 영역을 바이트 그대로 둡니다 | `exportPdf`·`exportHtml`·`toHwpx` |
-| **서체** | TTF/OTF를 등록하면 조판·화면·PDF가 동시에 그 서체로 바뀝니다. 카탈로그 8종은 전부 OFL이라 재배포와 PDF 임베딩이 적법합니다 | `registerFont` · [폰트 카탈로그](./docs/FONT-CATALOG.md) |
-| **일괄&nbsp;작성** | 양식과 채울 자리 정의에 명단을 얹으면 완성본 N부와 행별 검증 리포트가 나옵니다 | `auto-hwp inspect`/`fill` · [가이드](./docs/BULK-GUIDE.md) |
+| 작업                 | 무엇을 주나                                                                                                                                                                             | API · CLI                                                  |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| **열기**             | `.hwp`(HWP5)와 `.hwpx`를 자동으로 가려내 편집 가능한 문서 모델로 만듭니다. 배포용(DRM) 문서도 풉니다                                                                                    | `HwpDoc.open` · `auto-hwp info`                            |
+| **조판**             | 한글의 조판 규칙을 다시 구현했습니다 — 금칙 처리, 장평·자간, 옛한글. 쪽이 넘어가면 표를 행 단위로 잘라 이어 그립니다                                                                    | `pageCount` · `auto-hwp layout-check`                      |
+| **렌더**             | 쪽마다 SVG 한 장을 돌려주고, 화면의 한 점이 어느 블록·표·셀·글자인지 되짚어 줍니다(커서 사각형 포함)                                                                                    | `renderPageSvgSanitized` · `hitTest` · `tableCellAt`       |
+| **편집**             | 셀·문단 채우기, 표·문단·차트·이미지 삽입, 행 추가, 블록 이동과 삭제, 찾아바꾸기, 글자 서식, 표 열폭, 쪽 여백까지 — 모두 타입이 붙은 편집 명령(Intent)이고 하나가 되돌리기 한 단위입니다 | `applyIntent` · `undo`/`redo`                              |
+| **문서&nbsp;프로필** | 제목·목차·표 인벤토리·본문 발췌를 LLM 호출 없이 결정론으로 뽑아냅니다. AI가 읽는 문맥의 정본입니다                                                                                      | `docProfile` · `auto-hwp ai-context`                       |
+| **내보내기**         | PDF는 레이아웃을 지키고 한글 서체를 임베드하며, HTML은 의미 구조로 리플로하고, HWPX는 고치지 않은 영역을 바이트 그대로 둡니다                                                           | `exportPdf`·`exportHtml`·`toHwpx`                          |
+| **서체**             | TTF/OTF를 등록하면 조판·화면·PDF가 동시에 그 서체로 바뀝니다. 카탈로그 8종은 전부 OFL이라 재배포와 PDF 임베딩이 적법합니다                                                              | `registerFont` · [폰트 카탈로그](./docs/FONT-CATALOG.md)   |
+| **일괄&nbsp;작성**   | 양식과 채울 자리 정의에 명단을 얹으면 완성본 N부와 행별 검증 리포트가 나옵니다                                                                                                          | `auto-hwp inspect`/`fill` · [가이드](./docs/BULK-GUIDE.md) |
 
 AI에게 열려 있는 건 위 편집 명령 중 **19종**뿐이고, 스키마 검증을 통과한 것만 문서에 닿습니다 — 제안은 카드로 미리 보고
 "위치 보기"로 확인한 뒤 승인하며 카드별로 되돌립니다(에이전틱 모드는 웹 검색→근거 인용까지). 프로토콜은 `@auto-hwp/ai-protocol`,
@@ -213,19 +232,19 @@ AI가 읽은 것(평문)과 사람이 보는 것(조판된 지면)이 서로 다
 
 ## 다른 오픈소스와의 차이
 
-| | **auto-hwp** | rhwp | hwp.js |
-|---|---|---|---|
-| **라이선스** | Apache-2.0 — 상용 임베드 무료, 동시접속 제한 없음 | MIT | Apache-2.0 |
-| React 네이티브 SDK | `@auto-hwp/react`의 `<HwpWorkspace/>` + 헤드리스 코어 | iframe 임베드 웹 컴포넌트(`@rhwp/editor`) · WASM 파서/렌더러 API(`@rhwp/core`) | 뷰어·파서 라이브러리(`hwp.js`) |
-| 양식 일괄 작성 완제품 | 웹 + CLI (양식 1개 + 명단 N행 → 완성본 N부 zip) | MCP `hwp_fill_fields` · CLI `edit fill-fields`/`batch`로 채우기·조회, 명단→N부 일괄 완제품은 확인되지 않음 | 확인되지 않음 |
-| 바이브(자연어) 편집 | 타입드 편집 명령 19종 · 적용 전 카드 미리보기 · 카드별 되돌리기 | MCP 호스트가 읽기·검색·채우기·변환, 적용 전 미리보기는 확인되지 않음 | 확인되지 않음 |
-| 충실도 자동 게이트 | 쪽수·줄바꿈 일치율을 커밋마다 검사 ([정확도](#정확도와-한계)) | 3,400+ Rust 테스트 · studio 단위/e2e/시각 회귀 CI · selected direct/compatibility PDF 2% hard gate (상류 README 기준) | 확인되지 않음 |
-| 배포 표면 | npm · CLI · MCP 서버 · Claude Code 스킬 · 웹 데모 | 브라우저 확장 · VS Code 확장 · npm(`@rhwp/core`·`@rhwp/editor`) · crates.io · CLI · MCP 서버 · 웹 데모 | npm |
-| 최근 npm 릴리스 | `@auto-hwp/engine` 0.0.23 (2026-11) | `@rhwp/core`·`@rhwp/editor` 0.9.2 (2026-12) | `hwp.js` 0.0.3 (2020-10) |
+|                       | **auto-hwp**                                                    | rhwp                                                                                                                  | hwp.js                         |
+| --------------------- | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| **라이선스**          | Apache-2.0 — 상용 임베드 무료, 동시접속 제한 없음               | MIT                                                                                                                   | Apache-2.0                     |
+| React 네이티브 SDK    | `@auto-hwp/react`의 `<HwpWorkspace/>` + 헤드리스 코어           | iframe 임베드 웹 컴포넌트(`@rhwp/editor`) · WASM 파서/렌더러 API(`@rhwp/core`)                                        | 뷰어·파서 라이브러리(`hwp.js`) |
+| 양식 일괄 작성 완제품 | 웹 + CLI (양식 1개 + 명단 N행 → 완성본 N부 zip)                 | MCP `hwp_fill_fields` · CLI `edit fill-fields`/`batch`로 채우기·조회, 명단→N부 일괄 완제품은 확인되지 않음            | 확인되지 않음                  |
+| 바이브(자연어) 편집   | 타입드 편집 명령 19종 · 적용 전 카드 미리보기 · 카드별 되돌리기 | MCP 호스트가 읽기·검색·채우기·변환, 적용 전 미리보기는 확인되지 않음                                                  | 확인되지 않음                  |
+| 충실도 자동 게이트    | 쪽수·줄바꿈 일치율을 커밋마다 검사 ([정확도](#정확도와-한계))   | 3,400+ Rust 테스트 · studio 단위/e2e/시각 회귀 CI · selected direct/compatibility PDF 2% hard gate (상류 README 기준) | 확인되지 않음                  |
+| 배포 표면             | npm · CLI · MCP 서버 · Claude Code 스킬 · 웹 데모               | 브라우저 확장 · VS Code 확장 · npm(`@rhwp/core`·`@rhwp/editor`) · crates.io · CLI · MCP 서버 · 웹 데모                | npm                            |
+| 최근 npm 릴리스       | `@auto-hwp/engine` 0.0.23 (2026-11)                             | `@rhwp/core`·`@rhwp/editor` 0.9.2 (2026-12)                                                                           | `hwp.js` 0.0.3 (2020-10)       |
 
 <sub>2026-12-08 기준, 각 프로젝트의 공개 저장소와 릴리스 기록·배포 메타데이터에서 확인한 것만 적었습니다. "확인되지 않음"은 공개
 자료에서 찾지 못했다는 뜻이지 불가능하다는 뜻이 아닙니다. rhwp는 auto-hwp가 `.hwp` 파싱 부트스트랩으로 쓰는 상류이기도
-합니다([크레딧](#라이선스--크레딧)).</sub>
+합니다([크레딧](#라이선스--크레딧)). rhwp 에서 독립하는 계획은 [독립 로드맵](docs/INDEPENDENCE-ROADMAP.md)에 있습니다.</sub>
 
 2026년 5월 18일부터 지방정부 온나라시스템에도 개방형 포맷(HWPX) 첨부 의무가 확대됐습니다(중앙부처는 2022년부터,
 [ZDNet](https://zdnet.co.kr/view/?no=20260512173412)). auto-hwp는 `.hwp`와 `.hwpx`를 같은 문서 모델로 열고 HWPX로
@@ -233,12 +252,12 @@ AI가 읽은 것(평문)과 사람이 보는 것(조판된 지면)이 서로 다
 
 ## 정확도와 한계
 
-| 게이트 | 한컴 렌더 | auto-hwp |
-|---|---|---|
-| benchmark.hwp (정부 양식) | 8쪽 | 8쪽 |
-| benchmark1.hwp (신청서) | 18쪽 | 18쪽 |
-| 줄바꿈 위치 일치율 | — | 98.9%+ |
-| 공공기관 실물 49종 ([출처](./corpus/GOV-SOURCES.md)) | — | 열기→렌더→PDF→텍스트 전 구간 통과 |
+| 게이트                                               | 한컴 렌더 | auto-hwp                          |
+| ---------------------------------------------------- | --------- | --------------------------------- |
+| benchmark.hwp (정부 양식)                            | 8쪽       | 8쪽                               |
+| benchmark1.hwp (신청서)                              | 18쪽      | 18쪽                              |
+| 줄바꿈 위치 일치율                                   | —         | 98.9%+                            |
+| 공공기관 실물 49종 ([출처](./corpus/GOV-SOURCES.md)) | —         | 열기→렌더→PDF→텍스트 전 구간 통과 |
 
 `scripts/verify-local.sh`가 매 커밋 이 게이트를 강제하고, 수치 전체와 각각을 직접 재현하는 명령은 **[벤치마크
 페이지](https://autohwp.com/bench)** 에 공개돼 있습니다. 130쪽 문서에서 편집 → 화면 반영 136ms(워커
@@ -250,6 +269,7 @@ AI가 읽은 것(평문)과 사람이 보는 것(조판된 지면)이 서로 다
 방향이라 처음부터 접어 두었습니다.
 
 **알려진 제약**
+
 - **PDF의 수식·차트**: `PaintOp::Image.svg`가 채워진 수식·차트는 PDF 벡터로 내보냅니다. 지원하지 않는 SVG 요소일 때만 자리표시 상자로 대체하고 진단(`diagnostics`)을 남깁니다.
 - **암호 걸린 `.hwp`**: 지원하지 않고 정직하게 거부합니다(배포용 DRM 문서 복호는 지원).
 - **`.hwp` 입력의 산출물은 변환본**: HWPX 입력은 고치지 않은 영역이 바이트 그대로 보존되지만, `.hwp`에서 온 문서는
@@ -259,15 +279,15 @@ AI가 읽은 것(평문)과 사람이 보는 것(조판된 지면)이 서로 다
 
 ## 문서
 
-| 문서 | 내용 |
-|---|---|
-| [EMBED-GUIDE](./docs/EMBED-GUIDE.md) · [SELF-HOST](./docs/SELF-HOST.md) | 번들러별 wasm/워커 서빙·CSP·폰트·패널 슬롯 API 전체 · 엔진을 당신 인프라에 올리기(Docker · Node/Bun) |
-| [CLI-GUIDE](./docs/CLI-GUIDE.md) · [MCP-GUIDE](./docs/MCP-GUIDE.md) | 터미널 실행 · 에디터 상시 장착 |
-| [BULK-GUIDE](./docs/BULK-GUIDE.md) · [INTENT-SCHEMA](./docs/INTENT-SCHEMA.md) | 양식 일괄 작성(웹·CLI) · 편집 명령 스펙 전문 |
-| [LLM-GUIDE](./docs/LLM-GUIDE.md) · [llms.txt](./llms.txt) | 이 저장소를 LLM/코딩 에이전트에게 맡길 때 먼저 읽힐 것 |
-| [BENCHMARK](./docs/BENCHMARK.md) · [FONT-CATALOG](./docs/FONT-CATALOG.md) | 게이트 수치와 재현 명령 · 번들 서체 8종과 라이선스 |
-| [WHY](./docs/WHY.md) | 왜 엔진을 직접 만들었나 · 파이프라인 · 설계 노트 · 크레이트 지도 · 로컬 빌드 |
-| [SDK-LAYERS](./docs/SDK-LAYERS.md) · [CONTRIBUTING](./CONTRIBUTING.md) | 레이어 계약 · 검증 스위트와 불변식 · 로컬 벤치 돌려 결과 기여하기 |
+| 문서                                                                          | 내용                                                                                                 |
+| ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| [EMBED-GUIDE](./docs/EMBED-GUIDE.md) · [SELF-HOST](./docs/SELF-HOST.md)       | 번들러별 wasm/워커 서빙·CSP·폰트·패널 슬롯 API 전체 · 엔진을 당신 인프라에 올리기(Docker · Node/Bun) |
+| [CLI-GUIDE](./docs/CLI-GUIDE.md) · [MCP-GUIDE](./docs/MCP-GUIDE.md)           | 터미널 실행 · 에디터 상시 장착                                                                       |
+| [BULK-GUIDE](./docs/BULK-GUIDE.md) · [INTENT-SCHEMA](./docs/INTENT-SCHEMA.md) | 양식 일괄 작성(웹·CLI) · 편집 명령 스펙 전문                                                         |
+| [LLM-GUIDE](./docs/LLM-GUIDE.md) · [llms.txt](./llms.txt)                     | 이 저장소를 LLM/코딩 에이전트에게 맡길 때 먼저 읽힐 것                                               |
+| [BENCHMARK](./docs/BENCHMARK.md) · [FONT-CATALOG](./docs/FONT-CATALOG.md)     | 게이트 수치와 재현 명령 · 번들 서체 8종과 라이선스                                                   |
+| [WHY](./docs/WHY.md)                                                          | 왜 엔진을 직접 만들었나 · 파이프라인 · 설계 노트 · 크레이트 지도 · 로컬 빌드                         |
+| [SDK-LAYERS](./docs/SDK-LAYERS.md) · [CONTRIBUTING](./CONTRIBUTING.md)        | 레이어 계약 · 검증 스위트와 불변식 · 로컬 벤치 돌려 결과 기여하기                                    |
 
 ## 라이선스 · 크레딧
 

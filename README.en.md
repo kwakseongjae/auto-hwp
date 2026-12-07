@@ -18,11 +18,11 @@ as wasm in the browser or on your own server (a laptop, an intranet box).
 
 ## Try it
 
-| Video | What you are watching |
-|---|---|
-| <img src="./docs/assets/guide-engine.gif" alt="Opening a Korean document, rendering it and exporting to PDF" width="380"> | **Engine** — open a Korean file, draw it faithfully on screen, export to PDF/HTML/HWPX. This path involves no AI at all. |
+| Video                                                                                                                                     | What you are watching                                                                                                                                                             |
+| ----------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| <img src="./docs/assets/guide-engine.gif" alt="Opening a Korean document, rendering it and exporting to PDF" width="380">                 | **Engine** — open a Korean file, draw it faithfully on screen, export to PDF/HTML/HWPX. This path involves no AI at all.                                                          |
 | <img src="./docs/assets/guide-vibe.gif" alt="Marking a table, editing it in plain language, reviewing the card and applying" width="380"> | **Vibe editing** — mark what to change, say it in plain language, and the proposal shows up as a card first. Only approved cards touch the document, and each reverts on its own. |
-| <img src="./docs/assets/guide-bulk.gif" alt="Feeding one form and a roster to produce many finished documents at once" width="380"> | **Bulk form filling** — one form plus an N-row roster produces N finished documents as a zip. It is rule-based, so it works with no AI. |
+| <img src="./docs/assets/guide-bulk.gif" alt="Feeding one form and a roster to produce many finished documents at once" width="380">       | **Bulk form filling** — one form plus an N-row roster produces N finished documents as a zip. It is rule-based, so it works with no AI.                                           |
 
 ### Our hosted demo — zero install (autohwp.com)
 
@@ -66,16 +66,25 @@ npm i @auto-hwp/react@0.0.23 @auto-hwp/ai-protocol@0.0.23
 ```
 
 ```tsx
-import { useMemo, useState } from 'react';
-import { HwpWorkspace, WasmAdapter, workspacePanel, type HwpWorkspaceProps } from '@auto-hwp/react';
-import { buildDocContext } from '@auto-hwp/ai-protocol';
-import '@auto-hwp/react/styles.css';
+import { useMemo, useState } from "react";
+import {
+  HwpWorkspace,
+  WasmAdapter,
+  workspacePanel,
+  type HwpWorkspaceProps,
+} from "@auto-hwp/react";
+import { buildDocContext } from "@auto-hwp/ai-protocol";
+import "@auto-hwp/react/styles.css";
 
 // The LLM call happens on YOUR server — no package in this repo ever sees an API key (BYOK).
-const askAi: HwpWorkspaceProps['onAiRequest'] = async (instruction, anchors, context) => {
-  const res = await fetch('/api/hwp-edit', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
+const askAi: HwpWorkspaceProps["onAiRequest"] = async (
+  instruction,
+  anchors,
+  context,
+) => {
+  const res = await fetch("/api/hwp-edit", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
     body: JSON.stringify({
       instruction,
       anchors,
@@ -83,20 +92,30 @@ const askAi: HwpWorkspaceProps['onAiRequest'] = async (instruction, anchors, con
     }),
   });
   const data = await res.json();
-  return data.intents ?? [];             // HwpWorkspace requires an Intent[]
+  return data.intents ?? []; // HwpWorkspace requires an Intent[]
 };
 
 export function Editor() {
   // No argument = the wasm is fetched from jsDelivr, pinned to the installed version (nothing to copy).
   const adapter = useMemo(() => new WasmAdapter(), []);
-  const [doc, setDoc] = useState<{ bytes: Uint8Array; name: string } | null>(null);
+  const [doc, setDoc] = useState<{ bytes: Uint8Array; name: string } | null>(
+    null,
+  );
 
   return (
-    <div style={{ height: '100vh' }}>
-      <input type="file" accept=".hwp,.hwpx" onChange={async (e) => {
-        const f = e.currentTarget.files?.[0];
-        if (f) setDoc({ bytes: new Uint8Array(await f.arrayBuffer()), name: f.name });
-      }} />
+    <div style={{ height: "100vh" }}>
+      <input
+        type="file"
+        accept=".hwp,.hwpx"
+        onChange={async (e) => {
+          const f = e.currentTarget.files?.[0];
+          if (f)
+            setDoc({
+              bytes: new Uint8Array(await f.arrayBuffer()),
+              name: f.name,
+            });
+        }}
+      />
       <HwpWorkspace
         adapter={adapter}
         document={doc}
@@ -138,11 +157,11 @@ neither React nor the DOM. `@auto-hwp/react` is a **React editor component libra
 into your React app, not a reason to build a React app in order to use auto-hwp. Other frameworks can bind to the engine + core
 today; what we have not finished for them is the **ready-made UI, which exists for React only**.
 
-| Stack | What works today | Start |
-|---|---|---|
-| **React** | A finished UI, `<HwpWorkspace/>` — pages, selection, overlays, manual editing, panel slot | `@auto-hwp/react` → the quickstart above |
-| **Vanilla · Svelte · Vue** | Full capability through the engine + headless core — you only assemble the UI | [`editor-core/examples/vanilla.ts`](./packages/editor-core/examples/vanilla.ts) (open→select→edit→undo→export, no React) |
-| **Web-component wrapper** | Not available yet (roadmap) | — |
+| Stack                      | What works today                                                                          | Start                                                                                                                    |
+| -------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| **React**                  | A finished UI, `<HwpWorkspace/>` — pages, selection, overlays, manual editing, panel slot | `@auto-hwp/react` → the quickstart above                                                                                 |
+| **Vanilla · Svelte · Vue** | Full capability through the engine + headless core — you only assemble the UI             | [`editor-core/examples/vanilla.ts`](./packages/editor-core/examples/vanilla.ts) (open→select→edit→undo→export, no React) |
+| **Web-component wrapper**  | Not available yet (roadmap)                                                               | —                                                                                                                        |
 
 There are four packages — `@auto-hwp/engine` (the wasm engine) · `@auto-hwp/editor-core` (headless state) ·
 `@auto-hwp/ai-protocol` (AI protocol, no network, no keys) · `@auto-hwp/react` (optional UI). With the engine alone it is
@@ -151,16 +170,16 @@ are specified as the [`EngineAdapter` contract](./packages/editor-core/src/adapt
 
 ## What you can do with auto-hwp
 
-| Task | What you get | API · CLI |
-|---|---|---|
-| **Open** | `.hwp` (HWP5) and `.hwpx` are detected automatically and turned into an editable document model. Distribution (DRM) copies are decrypted too | `HwpDoc.open` · `auto-hwp info` |
-| **Typeset** | Korean typesetting rules reimplemented — kinsoku, glyph width and letter spacing, old Hangul. When a page fills up, tables are split at row granularity and continued | `pageCount` · `auto-hwp layout-check` |
-| **Render** | One SVG per page, and a way back: which block, table, cell or glyph a point on screen belongs to (caret rects included) | `renderPageSvgSanitized` · `hitTest` · `tableCellAt` |
-| **Edit** | Fill cells and paragraphs, insert tables, paragraphs, charts and images, append rows, move and delete blocks, find and replace, character format, column widths, page margins — every one a typed edit command (Intent) and one undo step | `applyIntent` · `undo`/`redo` |
-| **Doc&nbsp;profile** | Title, outline, table inventory and body excerpt extracted deterministically with zero LLM calls — the canonical context the AI reads | `docProfile` · `auto-hwp ai-context` |
-| **Export** | PDF preserves the layout and embeds Korean faces, HTML reflows as semantic markup, and HWPX keeps untouched regions byte-identical | `exportPdf`·`exportHtml`·`toHwpx` |
-| **Fonts** | Register a TTF/OTF and typesetting, screen and PDF all switch to that face at once. The 8 catalog faces are OFL, so redistribution and PDF embedding are legal | `registerFont` · [font catalog](./docs/FONT-CATALOG.md) |
-| **Bulk&nbsp;fill** | A form, its field definitions and a roster produce N finished documents plus a per-row validation report | `auto-hwp inspect`/`fill` · [guide](./docs/BULK-GUIDE.md) |
+| Task                 | What you get                                                                                                                                                                                                                              | API · CLI                                                 |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| **Open**             | `.hwp` (HWP5) and `.hwpx` are detected automatically and turned into an editable document model. Distribution (DRM) copies are decrypted too                                                                                              | `HwpDoc.open` · `auto-hwp info`                           |
+| **Typeset**          | Korean typesetting rules reimplemented — kinsoku, glyph width and letter spacing, old Hangul. When a page fills up, tables are split at row granularity and continued                                                                     | `pageCount` · `auto-hwp layout-check`                     |
+| **Render**           | One SVG per page, and a way back: which block, table, cell or glyph a point on screen belongs to (caret rects included)                                                                                                                   | `renderPageSvgSanitized` · `hitTest` · `tableCellAt`      |
+| **Edit**             | Fill cells and paragraphs, insert tables, paragraphs, charts and images, append rows, move and delete blocks, find and replace, character format, column widths, page margins — every one a typed edit command (Intent) and one undo step | `applyIntent` · `undo`/`redo`                             |
+| **Doc&nbsp;profile** | Title, outline, table inventory and body excerpt extracted deterministically with zero LLM calls — the canonical context the AI reads                                                                                                     | `docProfile` · `auto-hwp ai-context`                      |
+| **Export**           | PDF preserves the layout and embeds Korean faces, HTML reflows as semantic markup, and HWPX keeps untouched regions byte-identical                                                                                                        | `exportPdf`·`exportHtml`·`toHwpx`                         |
+| **Fonts**            | Register a TTF/OTF and typesetting, screen and PDF all switch to that face at once. The 8 catalog faces are OFL, so redistribution and PDF embedding are legal                                                                            | `registerFont` · [font catalog](./docs/FONT-CATALOG.md)   |
+| **Bulk&nbsp;fill**   | A form, its field definitions and a roster produce N finished documents plus a per-row validation report                                                                                                                                  | `auto-hwp inspect`/`fill` · [guide](./docs/BULK-GUIDE.md) |
 
 Only **19** of those edit commands are open to the AI, and only what passes schema validation reaches the document — proposals
 preview as cards, "reveal target" shows the block before you approve, and each card reverts on its own (an agentic mode adds web
@@ -172,7 +191,7 @@ We are equally explicit about what is missing — deleting table rows and insert
 The existing way to hand a Korean document to an LLM is **text extraction**. It works — and at that moment the document splits
 in two: what the AI read (plain text) and what a human sees (the typeset page) become different representations. The AI cannot
 tell where "the blank cell in table 3" is on screen, and nobody can guarantee its edit did not break the layout. For government
-forms and applications, where the layout *is* the content, that gap is fatal.
+forms and applications, where the layout _is_ the content, that gap is fatal.
 
 So we decided to own the **engine** — not a parser, not a viewer. Open through save all run on **one document model**.
 
@@ -197,19 +216,19 @@ The longer version is in [WHY](./docs/WHY.md#english).
 
 ## How it differs from the other open-source options
 
-| | **auto-hwp** | rhwp | hwp.js |
-|---|---|---|---|
-| **License** | Apache-2.0 — free for commercial embedding, no seat or concurrency limits | MIT | Apache-2.0 |
-| React-native SDK | `<HwpWorkspace/>` in `@auto-hwp/react` + a headless core | iframe-embedded web component (`@rhwp/editor`) · WASM parser/renderer API (`@rhwp/core`) | viewer/parser library (`hwp.js`) |
-| Bulk form filling, finished | web + CLI (1 form + an N-row roster → N documents as a zip) | field filling & queries via MCP `hwp_fill_fields` and CLI `edit fill-fields`/`batch`; roster-to-N-files batch product not found | not found |
-| Chat-driven ("vibe") editing | 19 typed edit commands · preview cards before apply · per-card revert | MCP hosts can read, search, fill and convert; preview before apply not found | not found |
-| Automated fidelity gate | page count + line-break match rate checked on every commit ([accuracy](#accuracy-and-limits)) | 3,400+ Rust tests · studio unit/e2e/visual-regression CI · 2% hard gate on selected direct/compatibility PDF rasters (per upstream README) | not found |
-| Distribution surface | npm · CLI · MCP server · Claude Code skill · web demo | browser extensions · VS Code extension · npm (`@rhwp/core` · `@rhwp/editor`) · crates.io · CLI · MCP server · web demo | npm |
-| Latest npm release | `@auto-hwp/engine` 0.0.23 (2026-11) | `@rhwp/core` · `@rhwp/editor` 0.9.2 (2026-12) | `hwp.js` 0.0.3 (2020-10) |
+|                              | **auto-hwp**                                                                                  | rhwp                                                                                                                                       | hwp.js                           |
+| ---------------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------- |
+| **License**                  | Apache-2.0 — free for commercial embedding, no seat or concurrency limits                     | MIT                                                                                                                                        | Apache-2.0                       |
+| React-native SDK             | `<HwpWorkspace/>` in `@auto-hwp/react` + a headless core                                      | iframe-embedded web component (`@rhwp/editor`) · WASM parser/renderer API (`@rhwp/core`)                                                   | viewer/parser library (`hwp.js`) |
+| Bulk form filling, finished  | web + CLI (1 form + an N-row roster → N documents as a zip)                                   | field filling & queries via MCP `hwp_fill_fields` and CLI `edit fill-fields`/`batch`; roster-to-N-files batch product not found            | not found                        |
+| Chat-driven ("vibe") editing | 19 typed edit commands · preview cards before apply · per-card revert                         | MCP hosts can read, search, fill and convert; preview before apply not found                                                               | not found                        |
+| Automated fidelity gate      | page count + line-break match rate checked on every commit ([accuracy](#accuracy-and-limits)) | 3,400+ Rust tests · studio unit/e2e/visual-regression CI · 2% hard gate on selected direct/compatibility PDF rasters (per upstream README) | not found                        |
+| Distribution surface         | npm · CLI · MCP server · Claude Code skill · web demo                                         | browser extensions · VS Code extension · npm (`@rhwp/core` · `@rhwp/editor`) · crates.io · CLI · MCP server · web demo                     | npm                              |
+| Latest npm release           | `@auto-hwp/engine` 0.0.23 (2026-11)                                                           | `@rhwp/core` · `@rhwp/editor` 0.9.2 (2026-12)                                                                                              | `hwp.js` 0.0.3 (2020-10)         |
 
 <sub>As of 2026-12-08, from each project's public repository, release notes, and package metadata only. "Not found" means we could not
 find it in public material — not that it is impossible. rhwp is also the upstream auto-hwp bootstraps its `.hwp` parsing
-from ([credits](#license--credits)).</sub>
+from ([credits](#license--credits)). The plan for becoming independent of rhwp is in the [independence roadmap](docs/INDEPENDENCE-ROADMAP.md) (Korean).</sub>
 
 Since 2026-05-18 local-government On-nara systems must also attach documents in an open format (HWPX); central ministries
 have been on it since 2022 ([ZDNet, in Korean](https://zdnet.co.kr/view/?no=20260512173412)). auto-hwp opens `.hwp` and
@@ -217,12 +236,12 @@ have been on it since 2022 ([ZDNet, in Korean](https://zdnet.co.kr/view/?no=2026
 
 ## Accuracy and limits
 
-| Gate | Hancom render | auto-hwp |
-|---|---|---|
-| benchmark.hwp (gov form) | 8 pages | 8 pages |
-| benchmark1.hwp (application form) | 18 pages | 18 pages |
-| line-break position match | — | 98.9%+ |
-| 49 real government documents ([sources](./corpus/GOV-SOURCES.md)) | — | full open → render → PDF → text pipeline passes |
+| Gate                                                              | Hancom render | auto-hwp                                        |
+| ----------------------------------------------------------------- | ------------- | ----------------------------------------------- |
+| benchmark.hwp (gov form)                                          | 8 pages       | 8 pages                                         |
+| benchmark1.hwp (application form)                                 | 18 pages      | 18 pages                                        |
+| line-break position match                                         | —             | 98.9%+                                          |
+| 49 real government documents ([sources](./corpus/GOV-SOURCES.md)) | —             | full open → render → PDF → text pipeline passes |
 
 `scripts/verify-local.sh` enforces the gate on every commit, and every number plus the exact command that reproduces it is
 published on the **[benchmark page](https://autohwp.com/bench)**. Measured at 130 pages, edit → screen
@@ -234,6 +253,7 @@ everything from open to export has to sit on one document model, and writing tha
 that verification holds up worst — so we left it out from the start.
 
 **Known limitations**
+
 - **Equations & charts in PDF**: equations and charts with a populated `PaintOp::Image.svg` are exported as PDF vectors; only unsupported SVG falls back to a placeholder box with a diagnostic (`diagnostics`).
 - **Password-protected `.hwp`**: not supported — refused honestly (distribution-DRM decryption IS supported).
 - **Output from `.hwp` input is a conversion**: with HWPX input, untouched regions stay byte-identical; a document that came
@@ -243,15 +263,15 @@ that verification holds up worst — so we left it out from the start.
 
 ## Documentation
 
-| Doc | Contents |
-|---|---|
-| [EMBED-GUIDE](./docs/EMBED-GUIDE.en.md) · [SELF-HOST](./docs/SELF-HOST.md) | Per-bundler wasm/worker serving, CSP, fonts, the full panel-slot API · running the engine on your own infrastructure (Docker · Node/Bun) |
-| [CLI-GUIDE](./docs/CLI-GUIDE.md) · [MCP-GUIDE](./docs/MCP-GUIDE.md) | Terminal usage · permanent editor attachment |
-| [BULK-GUIDE](./docs/BULK-GUIDE.md) · [INTENT-SCHEMA](./docs/INTENT-SCHEMA.md) | Bulk form filling (web · CLI) · the full edit-command spec |
-| [LLM-GUIDE](./docs/LLM-GUIDE.md) · [llms.txt](./llms.txt) | What to give an LLM or coding agent first when you hand it this repo |
-| [BENCHMARK](./docs/BENCHMARK.md) · [FONT-CATALOG](./docs/FONT-CATALOG.md) | Gate numbers and how to reproduce them · the 8 bundled faces and their licenses |
-| [WHY](./docs/WHY.md#english) | Why we built our own engine · the pipeline · design note · crate map · local build |
-| [SDK-LAYERS](./docs/SDK-LAYERS.md) · [CONTRIBUTING](./CONTRIBUTING.md) | Layer contracts · verification suite and invariants · running the benchmarks locally and contributing results |
+| Doc                                                                           | Contents                                                                                                                                 |
+| ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| [EMBED-GUIDE](./docs/EMBED-GUIDE.en.md) · [SELF-HOST](./docs/SELF-HOST.md)    | Per-bundler wasm/worker serving, CSP, fonts, the full panel-slot API · running the engine on your own infrastructure (Docker · Node/Bun) |
+| [CLI-GUIDE](./docs/CLI-GUIDE.md) · [MCP-GUIDE](./docs/MCP-GUIDE.md)           | Terminal usage · permanent editor attachment                                                                                             |
+| [BULK-GUIDE](./docs/BULK-GUIDE.md) · [INTENT-SCHEMA](./docs/INTENT-SCHEMA.md) | Bulk form filling (web · CLI) · the full edit-command spec                                                                               |
+| [LLM-GUIDE](./docs/LLM-GUIDE.md) · [llms.txt](./llms.txt)                     | What to give an LLM or coding agent first when you hand it this repo                                                                     |
+| [BENCHMARK](./docs/BENCHMARK.md) · [FONT-CATALOG](./docs/FONT-CATALOG.md)     | Gate numbers and how to reproduce them · the 8 bundled faces and their licenses                                                          |
+| [WHY](./docs/WHY.md#english)                                                  | Why we built our own engine · the pipeline · design note · crate map · local build                                                       |
+| [SDK-LAYERS](./docs/SDK-LAYERS.md) · [CONTRIBUTING](./CONTRIBUTING.md)        | Layer contracts · verification suite and invariants · running the benchmarks locally and contributing results                            |
 
 ## License · credits
 
