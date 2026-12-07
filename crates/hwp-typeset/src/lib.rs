@@ -1994,9 +1994,17 @@ pub(crate) fn old_hangul_cluster(ch: char) -> Option<String> {
     old_hangul::map_pua_old_hangul(ch).map(|jamos| jamos.iter().collect())
 }
 
+/// 줄바꿈 기회가 되는 공백: ASCII 스페이스 · 전각 공백(U+3000, `<hp:fwSpace/>`) · 고정폭 빈칸
+/// (U+2007, #244). 묶음 빈칸(U+00A0, `<hp:nbSpace/>`)은 줄을 끊지 않으므로 의도적으로 제외한다.
+#[inline]
+fn is_break_space(ch: char) -> bool {
+    matches!(ch, ' ' | '\u{3000}' | '\u{2007}')
+}
+
 /// Lay out a single paragraph into [`LineSeg`]s (vert_pos left at 0 — the caller stacks them). Greedy
-/// break: fill the line, then for a Latin word that straddles the edge back up to the last space;
-/// Hangul/CJK break anywhere. Exposed for per-paragraph `linesegarray` emission.
+/// break respecting `ParaShape::{break_latin, break_non_latin}` (어절/단어 경계 보존 · 줄 끝 공백 매달기 ·
+/// 금칙 · 강제 줄바꿈). Exposed for per-paragraph `linesegarray` emission and shared by `NaiveLayout`,
+/// `place_doc`, and `block_pages` (LOCKSTEP).
 pub fn layout_paragraph(
     p: &Paragraph,
     doc: &SemanticDoc,
@@ -2045,10 +2053,17 @@ pub fn layout_paragraph(
     }
     let n = chars.len();
     let adv = |i: usize| advs[i];
-    let percent_spacing = doc
-        .para_shapes
-        .get(p.para_shape)
-        .is_some_and(|s| percent_ratio(s).is_some());
+    let para_shape = doc.para_shapes.get(p.para_shape);
+    let percent_spacing = para_shape.is_some_and(|s| percent_ratio(s).is_some());
+    // 라틴 `Hyphenation` 은 하이픈 삽입을 구현하지 않아 `KeepWord`(단어 단위)로 다룬다.
+    let keep_latin = !matches!(
+        para_shape.map(|s| s.break_latin),
+        Some(LineBreakLatin::BreakWord)
+    );
+    let keep_non_latin = !matches!(
+        para_shape.map(|s| s.break_non_latin),
+        Some(LineBreakNonLatin::BreakWord)
+    );
 
     if n == 0 {
         // An empty paragraph still occupies one line — height = the object's if it anchors one.
@@ -2070,8 +2085,10 @@ pub fn layout_paragraph(
     while start < n {
         let mut w = 0.0;
         let mut end = start;
-        let mut last_space: Option<usize> = None; // index AFTER a space within this line
+        let mut last_space: Option<usize> = None; // index AFTER a break space following non-space text
+        let mut has_non_space = false;
         let mut forced = false; // hit a '\n' (HWP forced line break within the paragraph)
+        let mut hung_from: Option<usize> = None; // start index of break space(s) hung past line_width
         while end < n {
             // A '\n' is a hard line break (강제 줄나눔, shift+enter): end the line BEFORE it and
             // consume it (it draws nothing). Without this the breaker flows "라벨\n(Problem)" as one
@@ -2082,49 +2099,58 @@ pub fn layout_paragraph(
             }
             let a = adv(end);
             if w + a > line_width && end > start {
+                // 줄 끝 공백 매달기 (#610): 공백이 줄 폭을 넘기는 자리에 오면 그 공백 때문에
+                // 앞 낱말을 일찍 끊거나 다음 줄 맨 앞에 공백을 넘기지 않고 줄 끝에 매단다.
+                if is_break_space(chars[end].0) {
+                    hung_from = Some(end);
+                    while end < n && is_break_space(chars[end].0) {
+                        end += 1;
+                    }
+                    if end < n && chars[end].0 == '\n' {
+                        forced = true;
+                    }
+                    break;
+                }
                 break;
             }
             w += a;
+            let ch = chars[end].0;
             end += 1;
             // A break opportunity follows an ASCII space, a 전각 공백 (U+3000, `<hp:fwSpace/>`) or a
-            // 고정폭 빈칸 (U+2007, what HWP5's fixed-width space lifts to) — the spaces gov-doc forms
-            // use to separate a Korean label from its Latin gloss ("문제인식 (Problem)"). Without them
-            // here the mid-word Latin backup below has no space to retreat to and wraps
-            // "(Proble"/"m)"; with them, the line breaks at the space like Hancom. 고정폭 means the
-            // width doesn't stretch when justifying, NOT that it can't break — 묶음 빈칸 (U+00A0,
-            // `<hp:nbSpace/>`) is the unbreakable one and is deliberately absent here (issue #244).
-            if matches!(chars[end - 1].0, ' ' | '\u{3000}' | '\u{2007}') {
-                last_space = Some(end);
+            // 고정폭 빈칸 (U+2007, what HWP5's fixed-width space lifts to). 묶음 빈칸 (U+00A0,
+            // `<hp:nbSpace/>`) is unbreakable and is excluded by `is_break_space` (issue #244).
+            if is_break_space(ch) {
+                // 선행 공백 뒤로는 물러나지 않는다(공백만 남은 빈 첫 줄 방지).
+                if has_non_space {
+                    last_space = Some(end);
+                }
+            } else {
+                has_non_space = true;
             }
         }
+        let at_space_boundary = end > start && is_break_space(chars[end - 1].0);
         // Forced break: the line is [start, end); the '\n' at `end` is consumed (skipped) below.
-        let raw_end = if forced {
+        let raw_end = if forced || end >= n || at_space_boundary {
             end
-        // Mid-word Latin break → back up to the last space (Hangul/CJK break anywhere).
-        } else if end < n && !is_full_width(chars[end].0) {
-            match last_space.filter(|&s| s > start) {
-                Some(s) => s,
-                // No space to back up to, mid Latin word. Extend to the word end (next space /
-                // full-width char) and keep it whole IF it fits the line — but if the whole token is
-                // wider than the line itself (a long Latin word in a narrow label cell, e.g.
-                // "(Solution)"), keeping it whole would spill PAST the cell border into the neighbour.
-                // Hancom wraps such a token inside the box, so char-break at the last glyph that fit.
-                None => {
-                    let mut e = end;
-                    while e < n && chars[e].0 != ' ' && !is_full_width(chars[e].0) {
-                        e += 1;
-                    }
-                    let e = e.max(start + 1);
-                    let (whole_w, _) = measure(&chars, &advs, start, e);
-                    if whole_w > line_width {
-                        end.max(start + 1) // char-break: keep the line within line_width
-                    } else {
-                        e
-                    }
-                }
-            }
         } else {
-            end.max(start + 1)
+            // 어절/단어 경계 보존 (#610):
+            // - 둘 다 KeepWord(기본)면 공백/U+3000/U+2007 기준 토큰 단위(한글·라틴 혼합 어절 포함).
+            // - 한쪽만 KeepWord면 넘친 글자가 전각(한글/CJK)인지에 따라 `keep_non_latin`/`keep_latin`을 따름.
+            // - 한 어절/단어가 줄 하나보다 길어 물러날 공백이 없으면 글자 단위 폴백(한컴 기준 PDF
+            //   HD-07·HP-01·HS-06 의 좁은 칸 단일 어절 줄바꿈 실측과 일치).
+            let keep_at_edge = if is_full_width(chars[end].0) {
+                keep_non_latin
+            } else {
+                keep_latin
+            };
+            if keep_at_edge {
+                match last_space.filter(|&s| s > start) {
+                    Some(s) => s,
+                    None => end.max(start + 1),
+                }
+            } else {
+                end.max(start + 1)
+            }
         };
         // 금칙 (kinsoku): keep 줄머리 금칙 chars off the next line's head (hang them up) and 줄꼬리 금칙
         // chars off this line's tail (push them down). Width-driven breaks only — a forced '\n'
@@ -2134,7 +2160,15 @@ pub fn layout_paragraph(
         } else {
             kinsoku_adjust(&chars, start, raw_end, n)
         };
-        let (lw, measured_size) = measure(&chars, &advs, start, line_end);
+        // 줄 끝에 매단 공백은 `LineSeg.horz_size` 에서 뺀다: 매단 공백이 줄 폭을 넘겨
+        // 가운데·오른쪽 정렬 여백(`slack`)이나 기존 줄 폭 단언·그림 x 위치에 영향을 주지 않도록
+        // 한다(금칙이 매단 공백 뒤 글자를 끌어올려 줄 끝이 이동한 경우는 그대로 포함).
+        let horz_end = match hung_from {
+            Some(hf) if line_end == end => hf,
+            _ => line_end,
+        };
+        let (lw, _) = measure(&chars, &advs, start, horz_end);
+        let (_, measured_size) = measure(&chars, &advs, start, line_end);
         // An empty line (a '\n' at the line start → blank line) has no glyph to size from; use the
         // break char's own font size so the blank line gets a real height, not a collapsed sliver.
         let max_size = if line_end == start {
@@ -4029,5 +4063,236 @@ mod tests {
         let (_, placed) = shape_line_doc(1500, 160, "", &shape, true);
         assert!(!block_draws_something(&Block::Paragraph(floating)));
         assert!(block_draws_something(&Block::Paragraph(placed)));
+    }
+
+    fn doc_with_break(latin: LineBreakLatin, non_latin: LineBreakNonLatin) -> SemanticDoc {
+        let mut doc = SemanticDoc::default();
+        doc.char_shapes.push(CharShape::default());
+        doc.para_shapes.push(ParaShape {
+            break_latin: latin,
+            break_non_latin: non_latin,
+            ..Default::default()
+        });
+        doc
+    }
+
+    /// #610: 한글 KeepWord 는 줄 끝 어절을 통째로 다음 줄로 넘기고, BreakWord 는 이전처럼 글자 단위로 끊는다.
+    #[test]
+    fn hangul_keep_word_moves_whole_word_to_next_line_while_break_word_splits_char() {
+        // "가나다라 "(4500) + "마바"(2000) = 6500; '사'(+1000)가 6500을 넘는다.
+        let p = para("가나다라 마바사아");
+        let keep_doc = doc_with_break(LineBreakLatin::KeepWord, LineBreakNonLatin::KeepWord);
+        let keep_lines = layout_paragraph(&p, &keep_doc, 6500.0, &ApproxFontMetrics);
+        assert_eq!(keep_lines.len(), 2);
+        assert_eq!(
+            keep_lines[1].text_pos, 5,
+            "KeepWord: '마바사아' 어절 통째로 다음 줄"
+        );
+
+        let break_doc = doc_with_break(LineBreakLatin::KeepWord, LineBreakNonLatin::BreakWord);
+        let break_lines = layout_paragraph(&p, &break_doc, 6500.0, &ApproxFontMetrics);
+        assert_eq!(break_lines.len(), 2);
+        assert_eq!(
+            break_lines[1].text_pos, 7,
+            "BreakWord: 기존처럼 '가나다라 마바' / '사아' 로 글자 단위 끊김"
+        );
+    }
+
+    /// #610: KeepWord 에서 한 어절이 줄 폭보다 길어 물러날 공백이 없으면 글자 단위로 폴백한다.
+    /// 선행 공백만 있는 줄(빈 첫 줄)을 만들지도 않는다.
+    #[test]
+    fn hangul_keep_word_long_word_falls_back_to_char_break() {
+        let doc = doc_with_break(LineBreakLatin::KeepWord, LineBreakNonLatin::KeepWord);
+
+        // 첫 어절 "가나 "(2500) 뒤 긴 어절 "다라마바사아자"(7000) → 1줄은 공백으로 물러나고,
+        // 2줄은 물러날 공백이 없어 글자 단위로 끊는다(4글자씩).
+        let p = para("가나 다라마바사아자");
+        let lines = layout_paragraph(&p, &doc, 4000.0, &ApproxFontMetrics);
+        assert_eq!(
+            lines.iter().map(|l| l.text_pos).collect::<Vec<_>>(),
+            vec![0, 3, 7]
+        );
+
+        // 공백 없는 단일 긴 어절: 바로 글자 단위 폴백.
+        let single = para("가나다라마바사");
+        let single_lines = layout_paragraph(&single, &doc, 4000.0, &ApproxFontMetrics);
+        assert_eq!(
+            single_lines.iter().map(|l| l.text_pos).collect::<Vec<_>>(),
+            vec![0, 4]
+        );
+
+        // 선행 공백 2개(1000) + 긴 어절(6000) — 선행 공백 뒤로 물러나 빈 첫 줄을 만들면 안 된다.
+        let leading = para("  가나다라마바");
+        let leading_lines = layout_paragraph(&leading, &doc, 4000.0, &ApproxFontMetrics);
+        assert_eq!(
+            leading_lines.iter().map(|l| l.text_pos).collect::<Vec<_>>(),
+            vec![0, 5]
+        );
+    }
+
+    /// #610: 라틴 3종 — KeepWord 와 Hyphenation(미구현 폴백)은 단어 단위, BreakWord 는 글자 단위.
+    #[test]
+    fn latin_break_modes_keep_hyphenation_and_break_word() {
+        // "aaaa bbbb "(5504) + "cc"(950) = 6454 <= 6500; 세 번째 'c'(6929)가 넘는다.
+        let p = para("aaaa bbbb cccc");
+
+        let keep = doc_with_break(LineBreakLatin::KeepWord, LineBreakNonLatin::KeepWord);
+        let keep_lines = layout_paragraph(&p, &keep, 6500.0, &ApproxFontMetrics);
+        assert_eq!(
+            keep_lines.iter().map(|l| l.text_pos).collect::<Vec<_>>(),
+            vec![0, 10]
+        );
+
+        let hyph = doc_with_break(LineBreakLatin::Hyphenation, LineBreakNonLatin::KeepWord);
+        let hyph_lines = layout_paragraph(&p, &hyph, 6500.0, &ApproxFontMetrics);
+        assert_eq!(
+            hyph_lines.iter().map(|l| l.text_pos).collect::<Vec<_>>(),
+            vec![0, 10],
+            "Hyphenation 은 KeepWord 로 다룬다"
+        );
+
+        let brk = doc_with_break(LineBreakLatin::BreakWord, LineBreakNonLatin::KeepWord);
+        let brk_lines = layout_paragraph(&p, &brk, 6500.0, &ApproxFontMetrics);
+        assert_eq!(
+            brk_lines.iter().map(|l| l.text_pos).collect::<Vec<_>>(),
+            vec![0, 12],
+            "BreakWord 는 라틴 낱말 중간에서도 글자 단위로 끊는다"
+        );
+    }
+
+    /// #610: 줄 끝 공백 매달기 — 공백이 줄 폭을 넘기는 자리에 와도 앞 낱말을 일찍 다음 줄로 넘기거나
+    /// 다음 줄 맨 앞에 공백을 남기지 않는다.
+    #[test]
+    fn trailing_space_hangs_without_wrapping_preceding_word_early() {
+        let doc = doc_with_break(LineBreakLatin::KeepWord, LineBreakNonLatin::KeepWord);
+
+        // "가나 "(2500) + "다라마"(3000) = 5500; 뒤 공백(500)이 5500을 넘긴다.
+        let p = para("가나 다라마 바");
+        let lines = layout_paragraph(&p, &doc, 5500.0, &ApproxFontMetrics);
+        assert_eq!(
+            lines.iter().map(|l| l.text_pos).collect::<Vec<_>>(),
+            vec![0, 7],
+            "매단 공백 뒤 '바'(index 7)에서 다음 줄이 시작해야 한다"
+        );
+        assert_eq!(
+            lines[0].horz_size, 5500.0,
+            "매단 공백은 LineSeg.horz_size 에 세지 않는다"
+        );
+
+        // 줄 끝 매단 공백 바로 뒤에 강제 줄바꿈(\n)이 오면 빈 줄을 끼워 넣지 않는다.
+        let with_nl = para("가나다라마 \n바");
+        let nl_lines = layout_paragraph(&with_nl, &doc, 5000.0, &ApproxFontMetrics);
+        assert_eq!(
+            nl_lines.iter().map(|l| l.text_pos).collect::<Vec<_>>(),
+            vec![0, 7]
+        );
+
+        // 문단 끝 연속 공백만 남으면 새 줄을 만들지 않는다.
+        let tail_spaces = para("가나다라마   ");
+        let tail_lines = layout_paragraph(&tail_spaces, &doc, 5000.0, &ApproxFontMetrics);
+        assert_eq!(tail_lines.len(), 1);
+        assert_eq!(tail_lines[0].horz_size, 5000.0);
+    }
+
+    /// #610: 한글·라틴 혼합 어절은 공백(스페이스/U+3000/U+2007) 기준 토큰 단위로 KeepWord 적용,
+    /// 묶음 빈칸(U+00A0)은 여전히 줄바꿈 기회가 아니다.
+    #[test]
+    fn mixed_hangul_latin_token_kept_whole_under_keep_word() {
+        let doc = doc_with_break(LineBreakLatin::KeepWord, LineBreakNonLatin::KeepWord);
+
+        // "가나다라 "(4500) + "AI기"(663+306+1000=1969) = 6469 <= 6500; '반'(+1000)이 넘는다.
+        let p1 = para("가나다라 AI기반 테스트");
+        let l1 = layout_paragraph(&p1, &doc, 6500.0, &ApproxFontMetrics);
+        assert_eq!(
+            l1[1].text_pos, 5,
+            "혼합 토큰 'AI기반' 이 통째로 다음 줄로 이동"
+        );
+
+        // "가나다라 "(4500) + "한글"(2000) = 6500; 'a'(+520)가 7000을 넘는다.
+        let p2 = para("가나다라 한글aaaa 끝");
+        let l2 = layout_paragraph(&p2, &doc, 7000.0, &ApproxFontMetrics);
+        assert_eq!(
+            l2[1].text_pos, 5,
+            "혼합 토큰 '한글aaaa' 이 통째로 다음 줄로 이동"
+        );
+
+        // 전각 공백(U+3000) · 고정폭 빈칸(U+2007) 경계.
+        let fw = para("가나다라\u{3000}마바사아");
+        assert_eq!(
+            layout_paragraph(&fw, &doc, 7000.0, &ApproxFontMetrics)[1].text_pos,
+            5
+        );
+        let fig = para("가나다라\u{2007}마바사아");
+        assert_eq!(
+            layout_paragraph(&fig, &doc, 6500.0, &ApproxFontMetrics)[1].text_pos,
+            5
+        );
+
+        // 묶음 빈칸(U+00A0)은 줄바꿈 기회가 아니므로 5에서 끊지 않고 글자 폴백(7).
+        let nb = para("가나다라\u{00A0}마바사아");
+        let nb_lines = layout_paragraph(&nb, &doc, 6500.0, &ApproxFontMetrics);
+        assert_eq!(nb_lines[1].text_pos, 7);
+    }
+
+    /// #610: KeepWord 에서도 강제 줄바꿈(\n) 위치는 불변이다.
+    #[test]
+    fn forced_newline_preserved_under_keep_word() {
+        let doc = doc_with_break(LineBreakLatin::KeepWord, LineBreakNonLatin::KeepWord);
+        let p = para("가나다라 마바사아\n자차");
+        let lines = layout_paragraph(&p, &doc, 6500.0, &ApproxFontMetrics);
+        assert_eq!(
+            lines.iter().map(|l| l.text_pos).collect::<Vec<_>>(),
+            vec![0, 5, 10]
+        );
+    }
+
+    /// #610: LOCKSTEP — KeepWord 문단이 BreakWord 보다 쪽 수가 늘어날 때에도
+    /// `NaiveLayout` 과 `place_doc` 의 쪽 수가 항상 일치한다.
+    #[test]
+    fn keep_word_lockstep_between_naive_layout_and_place_doc() {
+        let make_doc = |non_latin: LineBreakNonLatin| {
+            let mut doc = SemanticDoc::default();
+            doc.char_shapes.push(CharShape {
+                height: 1500,
+                ..Default::default()
+            });
+            doc.para_shapes.push(ParaShape {
+                break_latin: LineBreakLatin::KeepWord,
+                break_non_latin: non_latin,
+                ..Default::default()
+            });
+            let mut sec = Section::default();
+            // 한 줄 폭 약 42,520 HWPUNIT(1500 기준 28.3글자)에서 15글자 어절 3개(총 폭 69,000):
+            // BreakWord 는 2줄, KeepWord 는 어절 두 개가 한 줄(45,750)을 넘어 3줄이 된다.
+            let text = "가나다라마바사아자차카타파하가 가나다라마바사아자차카타파하가 가나다라마바사아자차카타파하가";
+            for _ in 0..12 {
+                sec.blocks.push(Block::Paragraph(para(text)));
+            }
+            doc.sections.push(sec);
+            doc
+        };
+
+        let keep_doc = make_doc(LineBreakNonLatin::KeepWord);
+        let break_doc = make_doc(LineBreakNonLatin::BreakWord);
+
+        let naive_keep = NaiveLayout
+            .layout(&keep_doc, &ApproxFontMetrics)
+            .unwrap()
+            .pages
+            .len();
+        let placed_keep = place_doc(&keep_doc, &ApproxFontMetrics).pages.len();
+        let naive_break = NaiveLayout
+            .layout(&break_doc, &ApproxFontMetrics)
+            .unwrap()
+            .pages
+            .len();
+        let placed_break = place_doc(&break_doc, &ApproxFontMetrics).pages.len();
+
+        assert_eq!(naive_keep, placed_keep, "KeepWord LOCKSTEP");
+        assert_eq!(naive_break, placed_break, "BreakWord LOCKSTEP");
+        assert!(
+            naive_keep > naive_break,
+            "KeepWord({naive_keep}p)가 BreakWord({naive_break}p)보다 쪽 수가 많아야 어절 줄바꿈 효과가 실증된다"
+        );
     }
 }

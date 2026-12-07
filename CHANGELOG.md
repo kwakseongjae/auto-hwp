@@ -50,6 +50,18 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ### 바뀜 (Changed)
 
+- **문단의 줄 나눔 기준(어절/글자 · 라틴 단어/글자)을 읽고 적용하며 줄 끝 공백을 매달아, 쪽 수 · 줄바꿈이 달라질 수 있다 (#610).**
+  전에는 HWPX 파서 · HWP5 자체 파서 · HWP5 rhwp lift 어느 경로도 `ParaShape.break_latin` · `break_non_latin` 을 채우지 않아
+  조판이 한글을 항상 글자 단위로, 라틴을 항상 단어 단위로 끊었고 줄 끝 공백 때문에 낱말이 일찍 넘어가기도 했다. 이제 세 경로 모두
+  문단의 줄 나눔 기준을 읽어 보존(HWPX 합성 `paraPr` 왕복 포함)하고 `layout_paragraph` 가 이를 적용한다(`LineBreakNonLatin::KeepWord`
+  어절 단위 · `BreakWord` 글자 단위, `LineBreakLatin::KeepWord`/`BreakWord`, 줄 끝 공백 매달기; `Hyphenation` 은 하이픈 넣기를
+  구현하지 않아 `KeepWord` 로 다룬다). 한컴 PDF 실측 기준 줄 끝 위치 일치율 개선(상한 실험 91.8 → 94.7% · 늦게 끊김 556 → 191)과
+  표 셀 줄 수 정합(`benchmark1` 826 → 837/839 · `benchmark2` 1042 → 1050/1059)이 이유다.
+  *(EN — Changed: HWPX, own HWP5, and rhwp-lift parsers now populate `ParaShape::{break_latin, break_non_latin}` (preserved through
+  HWPX `paraPr` synthesis) and `layout_paragraph` honors word- vs character-level breaking for both Hangul and Latin plus trailing-space
+  hanging (`Hyphenation` falls back to `KeepWord`), improving line-end parity against Hancom PDFs and cell linesegs; page counts and line
+  breaks may change.)*
+
 - **근사 글자 폭이 한컴 PDF 실측 표로 바뀌어 쪽 수 · 줄바꿈이 달라질 수 있다 (#610).** 전에는 공백을 0.3em, 한글 · 전각 밖 글자를
   일괄 0.5em 으로 잡아 한컴과 줄당 글자 수가 어긋났다(공백은 좁고 마침표 · 쉼표 · 괄호는 넓음). 이제 호스트가 실제 글꼴을 등록하지
   않은 대체 · 근사 경로(`ApproxFontMetrics` 와 `RealFontMetrics` 의 `substituted: true`)는 한컴이 만든 PDF 27쌍 실측 표(공백 · 탭

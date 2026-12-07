@@ -375,13 +375,31 @@ pub fn parse_para_pr(elem: &str) -> ParaShape {
             ps.zero_line_spacing = v == 0 && ps.line_spacing_type == LineSpacingType::Percent;
         }
     }
-    // 문단 앞에서 쪽 나누기 — the .hwp lift reads this (attr1 bit19); the layout consumes it
-    // (`NaiveLayout`/`place_doc` both break the page), so dropping it silently mis-paginated.
-    if let Some(b) = elem.find("<hh:breakSetting") {
-        ps.page_break_before = matches!(
-            first_attr(&elem[b..], "pageBreakBefore"),
-            Some("1") | Some("true")
-        );
+    // 줄 나눔 기준 + 문단 앞에서 쪽 나누기 (`<hh:breakSetting .../>`).
+    //
+    // 주의: 한컴 HWPX 의 `breakNonLatinWord` 는 OWPML 스키마 영문명과 **반대로** 동작한다
+    // (한컴 PDF 18쌍 및 코퍼스 저장 lineseg 실측 · 상류 rhwp #2169/#2185 확인):
+    // - `BREAK_WORD` → 어절 단위(`LineBreakNonLatin::KeepWord`, HWP5 attr1 bit7 = 0; Skeleton 바탕글도 이 값)
+    // - `KEEP_WORD`  → 글자 단위(`LineBreakNonLatin::BreakWord`, HWP5 attr1 bit7 = 1)
+    // `breakLatinWord` 는 영문명 그대로다(`KEEP_WORD` / `HYPHENATION` / `BREAK_WORD`).
+    // 속성 없음 · 모르는 값은 기본값(`KeepWord`)으로 둔다.
+    if let Some((b0, b1)) = tag_range(elem, "<hh:breakSetting") {
+        let tag = &elem[b0..b1];
+        ps.page_break_before =
+            matches!(first_attr(tag, "pageBreakBefore"), Some("1") | Some("true"));
+        ps.break_latin = match first_attr(tag, "breakLatinWord") {
+            Some("KEEP_WORD") => LineBreakLatin::KeepWord,
+            Some("HYPHENATION") => LineBreakLatin::Hyphenation,
+            Some("BREAK_WORD") => LineBreakLatin::BreakWord,
+            // 미기재 또는 코퍼스 밖 모르는 값은 기본값(KeepWord).
+            _ => LineBreakLatin::KeepWord,
+        };
+        ps.break_non_latin = match first_attr(tag, "breakNonLatinWord") {
+            Some("BREAK_WORD") => LineBreakNonLatin::KeepWord,
+            Some("KEEP_WORD") => LineBreakNonLatin::BreakWord,
+            // 미기재 또는 코퍼스 밖 모르는 값은 기본값(KeepWord).
+            _ => LineBreakNonLatin::KeepWord,
+        };
     }
     if let Some(m) = elem.find("<hh:margin>") {
         let seg = &elem[m..];
@@ -792,6 +810,25 @@ pub fn synthesize_para_pr(base: &str, new_id: u64, shape: &ParaShape) -> String 
             s = format!("{}{}", &s[..p], seg);
         }
     }
+    let latin_tok = break_latin_token(shape.break_latin);
+    let non_latin_tok = break_non_latin_token(shape.break_non_latin);
+    if let Some((b0, b1)) = tag_range(&s, "<hh:breakSetting") {
+        let mut tag = set_tag_attr(&s[b0..b1], "breakLatinWord", latin_tok);
+        tag = set_tag_attr(&tag, "breakNonLatinWord", non_latin_tok);
+        s = splice_tag(&s, b0, b1, &tag);
+    } else if shape.break_latin != LineBreakLatin::KeepWord
+        || shape.break_non_latin != LineBreakNonLatin::KeepWord
+    {
+        // OWPML 순서: <hh:heading/> (없으면 <hh:align/>, 없으면 여는 태그) 바로 뒤.
+        let el = format!(
+            "<hh:breakSetting breakLatinWord=\"{latin_tok}\" breakNonLatinWord=\"{non_latin_tok}\" widowOrphan=\"0\" keepWithNext=\"0\" keepLines=\"0\" pageBreakBefore=\"0\" lineWrap=\"BREAK\"/>"
+        );
+        let at = tag_range(&s, "<hh:heading")
+            .or_else(|| tag_range(&s, "<hh:align"))
+            .map(|(_, e)| e)
+            .unwrap_or_else(|| s.find('>').map_or(s.len(), |i| i + 1));
+        s.insert_str(at, &el);
+    }
     // Effective line spacing: override (PERCENT, value) if set, else keep the base's.
     let (ls_type, ls_val) = base_line_spacing(base);
     // The IR's own line-spacing type wins — forcing PERCENT wrote a FIXED 1600 HWPUNIT pitch as
@@ -849,7 +886,8 @@ pub fn derive_para_pr(original: &str, new_id: u64, patch: &ParaShapePatch) -> St
             Some(r) => r,
             None => {
                 // OWPML order: after <hh:heading/> (else <hh:align/>, else the open tag).
-                let el = "<hh:breakSetting breakLatinWord=\"KEEP_WORD\" breakNonLatinWord=\"KEEP_WORD\" widowOrphan=\"0\" keepWithNext=\"0\" keepLines=\"0\" pageBreakBefore=\"0\" lineWrap=\"BREAK\"/>";
+                // 한컴 HWPX 기본 어절 단위(`LineBreakNonLatin::KeepWord`)는 `breakNonLatinWord="BREAK_WORD"`.
+                let el = "<hh:breakSetting breakLatinWord=\"KEEP_WORD\" breakNonLatinWord=\"BREAK_WORD\" widowOrphan=\"0\" keepWithNext=\"0\" keepLines=\"0\" pageBreakBefore=\"0\" lineWrap=\"BREAK\"/>";
                 let at = tag_range(&s, "<hh:heading")
                     .or_else(|| tag_range(&s, "<hh:align"))
                     .map(|(_, e)| e)
@@ -948,6 +986,24 @@ fn line_spacing_token(t: LineSpacingType) -> &'static str {
         LineSpacingType::Fixed => "FIXED",
         LineSpacingType::BetweenLines => "BETWEEN_LINES",
         LineSpacingType::AtLeast => "AT_LEAST",
+    }
+}
+
+/// OWPML `hh:breakSetting@breakLatinWord` token (inverse of [`parse_para_pr`]).
+fn break_latin_token(b: LineBreakLatin) -> &'static str {
+    match b {
+        LineBreakLatin::KeepWord => "KEEP_WORD",
+        LineBreakLatin::Hyphenation => "HYPHENATION",
+        LineBreakLatin::BreakWord => "BREAK_WORD",
+    }
+}
+
+/// OWPML `hh:breakSetting@breakNonLatinWord` token (inverse of [`parse_para_pr`]).
+/// 한컴 HWPX 역전 규약: `KeepWord`(어절) → `"BREAK_WORD"`, `BreakWord`(글자) → `"KEEP_WORD"`.
+fn break_non_latin_token(b: LineBreakNonLatin) -> &'static str {
+    match b {
+        LineBreakNonLatin::KeepWord => "BREAK_WORD",
+        LineBreakNonLatin::BreakWord => "KEEP_WORD",
     }
 }
 
@@ -1835,5 +1891,121 @@ mod tests {
             patch_page(xml, &on).contains(r#"hideFirstHeader="0""#),
             "the other flags stay"
         );
+    }
+
+    /// #610: `<hh:breakSetting>` 의 라틴 3종 · 한글 2종(한컴 OWPML 역전: BREAK_WORD=어절, KEEP_WORD=글자)과
+    /// 속성 없음 · 모르는 값의 기본값(KeepWord)을 읽는다.
+    #[test]
+    fn parse_para_pr_reads_break_setting_values_and_defaults() {
+        let cases = [
+            (
+                "KEEP_WORD",
+                "BREAK_WORD",
+                LineBreakLatin::KeepWord,
+                LineBreakNonLatin::KeepWord,
+            ),
+            (
+                "HYPHENATION",
+                "BREAK_WORD",
+                LineBreakLatin::Hyphenation,
+                LineBreakNonLatin::KeepWord,
+            ),
+            (
+                "BREAK_WORD",
+                "BREAK_WORD",
+                LineBreakLatin::BreakWord,
+                LineBreakNonLatin::KeepWord,
+            ),
+            (
+                "KEEP_WORD",
+                "KEEP_WORD",
+                LineBreakLatin::KeepWord,
+                LineBreakNonLatin::BreakWord,
+            ),
+            (
+                "HYPHENATION",
+                "KEEP_WORD",
+                LineBreakLatin::Hyphenation,
+                LineBreakNonLatin::BreakWord,
+            ),
+            (
+                "BREAK_WORD",
+                "KEEP_WORD",
+                LineBreakLatin::BreakWord,
+                LineBreakNonLatin::BreakWord,
+            ),
+            (
+                "UNKNOWN_VAL",
+                "UNKNOWN_VAL",
+                LineBreakLatin::KeepWord,
+                LineBreakNonLatin::KeepWord,
+            ),
+        ];
+        for (lat_s, non_s, exp_lat, exp_non) in cases {
+            let xml = format!(
+                r#"<hh:paraPr id="0"><hh:breakSetting breakLatinWord="{lat_s}" breakNonLatinWord="{non_s}" widowOrphan="0" keepWithNext="0" keepLines="0" pageBreakBefore="0" lineWrap="BREAK"/></hh:paraPr>"#
+            );
+            let ps = parse_para_pr(&xml);
+            assert_eq!(ps.break_latin, exp_lat, "latin={lat_s}");
+            assert_eq!(ps.break_non_latin, exp_non, "non_latin={non_s}");
+        }
+
+        // 속성 없음 · breakSetting 없음 → 기본값 KeepWord.
+        let absent =
+            parse_para_pr(r#"<hh:paraPr id="0"><hh:align horizontal="LEFT"/></hh:paraPr>"#);
+        assert_eq!(absent.break_latin, LineBreakLatin::KeepWord);
+        assert_eq!(absent.break_non_latin, LineBreakNonLatin::KeepWord);
+
+        let partial = parse_para_pr(
+            r#"<hh:paraPr id="0"><hh:breakSetting widowOrphan="0" pageBreakBefore="1"/></hh:paraPr>"#,
+        );
+        assert_eq!(partial.break_latin, LineBreakLatin::KeepWord);
+        assert_eq!(partial.break_non_latin, LineBreakNonLatin::KeepWord);
+        assert!(partial.page_break_before);
+    }
+
+    /// #610: `synthesize_para_pr` 가 `ParaShape` 의 줄 나눔 기준을 방출해 왕복 보존한다
+    /// (기본 paraPr 에 breakSetting 이 있든 없든, base 의 값이 새지 않는다).
+    #[test]
+    fn synthesize_para_pr_round_trips_break_settings() {
+        let base_with_bs = r#"<hh:paraPr id="0"><hh:align horizontal="JUSTIFY" vertical="BASELINE"/><hh:heading type="NONE" idRef="0" level="0"/><hh:breakSetting breakLatinWord="BREAK_WORD" breakNonLatinWord="KEEP_WORD" widowOrphan="0" keepWithNext="0" keepLines="0" pageBreakBefore="0" lineWrap="BREAK"/><hp:switch><hp:case hp:required-namespace="http://www.hancom.co.kr/hwpml/2016/HwpUnitChar"><hh:margin><hc:intent value="0" unit="HWPUNIT"/><hc:left value="0" unit="HWPUNIT"/><hc:right value="0" unit="HWPUNIT"/><hc:prev value="0" unit="HWPUNIT"/><hc:next value="0" unit="HWPUNIT"/></hh:margin><hh:lineSpacing type="PERCENT" value="160" unit="HWPUNIT"/></hp:case><hp:default><hh:margin><hc:intent value="0" unit="HWPUNIT"/><hc:left value="0" unit="HWPUNIT"/><hc:right value="0" unit="HWPUNIT"/><hc:prev value="0" unit="HWPUNIT"/><hc:next value="0" unit="HWPUNIT"/></hh:margin><hh:lineSpacing type="PERCENT" value="160" unit="HWPUNIT"/></hp:default></hp:switch></hh:paraPr>"#;
+        let base_no_bs = r#"<hh:paraPr id="0"><hh:align horizontal="JUSTIFY" vertical="BASELINE"/><hp:switch><hp:case hp:required-namespace="http://www.hancom.co.kr/hwpml/2016/HwpUnitChar"><hh:margin><hc:intent value="0" unit="HWPUNIT"/><hc:left value="0" unit="HWPUNIT"/><hc:right value="0" unit="HWPUNIT"/><hc:prev value="0" unit="HWPUNIT"/><hc:next value="0" unit="HWPUNIT"/></hh:margin><hh:lineSpacing type="PERCENT" value="160" unit="HWPUNIT"/></hp:case><hp:default><hh:margin><hc:intent value="0" unit="HWPUNIT"/><hc:left value="0" unit="HWPUNIT"/><hc:right value="0" unit="HWPUNIT"/><hc:prev value="0" unit="HWPUNIT"/><hc:next value="0" unit="HWPUNIT"/></hh:margin><hh:lineSpacing type="PERCENT" value="160" unit="HWPUNIT"/></hp:default></hp:switch></hh:paraPr>"#;
+
+        let combos = [
+            (LineBreakLatin::KeepWord, LineBreakNonLatin::KeepWord),
+            (LineBreakLatin::KeepWord, LineBreakNonLatin::BreakWord),
+            (LineBreakLatin::Hyphenation, LineBreakNonLatin::KeepWord),
+            (LineBreakLatin::BreakWord, LineBreakNonLatin::BreakWord),
+            (LineBreakLatin::BreakWord, LineBreakNonLatin::KeepWord),
+        ];
+        for base in [base_with_bs, base_no_bs] {
+            for (lat, non) in combos {
+                let shape = ParaShape {
+                    break_latin: lat,
+                    break_non_latin: non,
+                    ..Default::default()
+                };
+                let xml = synthesize_para_pr(base, 42, &shape);
+                let back = parse_para_pr(&xml);
+                assert_eq!(back.break_latin, lat, "roundtrip latin failed: {xml}");
+                assert_eq!(
+                    back.break_non_latin, non,
+                    "roundtrip non_latin failed: {xml}"
+                );
+            }
+        }
+
+        // derive_para_pr 가 breakSetting 없는 paraPr 에 삽입할 때도 기본값(KeepWord)을 보존한다.
+        let derived = derive_para_pr(
+            base_no_bs,
+            43,
+            &ParaShapePatch {
+                keep_with_next: Some(true),
+                ..Default::default()
+            },
+        );
+        let back = parse_para_pr(&derived);
+        assert_eq!(back.break_latin, LineBreakLatin::KeepWord);
+        assert_eq!(back.break_non_latin, LineBreakNonLatin::KeepWord);
     }
 }

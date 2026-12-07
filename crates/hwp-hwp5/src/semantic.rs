@@ -914,6 +914,19 @@ fn parse_para_shape(
             0 => read_i32(bytes, 24).expect("base length checked"),
             _ => read_i32(bytes, 24).expect("base length checked") / 2,
         },
+        // 문단 모양 속성1 (한컴 HWP 5.0 표 43 · benchmarks/*.hwp 저장 lineseg 및 상류 rhwp 확인):
+        // - bit 5..6: 영어 줄 나눔 단위 (0=단어, 1=하이픈, 2=글자; 그 외 3은 기본 KeepWord)
+        // - bit 7: 한글 줄 나눔 단위 (0=어절, 1=글자)
+        break_latin: match (attr >> 5) & 0x03 {
+            1 => LineBreakLatin::Hyphenation,
+            2 => LineBreakLatin::BreakWord,
+            _ => LineBreakLatin::KeepWord,
+        },
+        break_non_latin: if (attr >> 7) & 0x01 != 0 {
+            LineBreakNonLatin::BreakWord
+        } else {
+            LineBreakNonLatin::KeepWord
+        },
         widow_orphan: attr & (1 << 16) != 0,
         keep_with_next: attr & (1 << 17) != 0,
         keep_lines: attr & (1 << 18) != 0,
@@ -4195,5 +4208,55 @@ mod support_pool_tests {
         assert!(parse_bullet(&bytes, &record(TAG_BULLET, bytes.len())).is_ok());
         bytes.pop();
         assert!(parse_bullet(&bytes, &record(TAG_BULLET, bytes.len())).is_err());
+    }
+
+    /// #610: HWP5 PARA_SHAPE 속성1(attr1) bit 5..6(영어 줄 나눔 단위 0/1/2) · bit 7(한글 줄 나눔 단위 0=어절/1=글자).
+    #[test]
+    fn para_shape_attr1_decodes_latin_and_non_latin_break_units() {
+        let cases = [
+            (
+                0u32,
+                0u32,
+                LineBreakLatin::KeepWord,
+                LineBreakNonLatin::KeepWord,
+            ),
+            (
+                1,
+                0,
+                LineBreakLatin::Hyphenation,
+                LineBreakNonLatin::KeepWord,
+            ),
+            (2, 0, LineBreakLatin::BreakWord, LineBreakNonLatin::KeepWord),
+            (3, 0, LineBreakLatin::KeepWord, LineBreakNonLatin::KeepWord),
+            (0, 1, LineBreakLatin::KeepWord, LineBreakNonLatin::BreakWord),
+            (
+                1,
+                1,
+                LineBreakLatin::Hyphenation,
+                LineBreakNonLatin::BreakWord,
+            ),
+            (
+                2,
+                1,
+                LineBreakLatin::BreakWord,
+                LineBreakNonLatin::BreakWord,
+            ),
+        ];
+        for (lat_bits, non_bit, exp_lat, exp_non) in cases {
+            let mut bytes = vec![0u8; 42];
+            let attr1 = (lat_bits << 5) | (non_bit << 7);
+            bytes[0..4].copy_from_slice(&attr1.to_le_bytes());
+            let (shape, _) = parse_para_shape(
+                &bytes,
+                &record(TAG_PARA_SHAPE, bytes.len()),
+                &[TabDef::default()],
+                0,
+                0,
+                0,
+            )
+            .unwrap();
+            assert_eq!(shape.break_latin, exp_lat, "lat_bits={lat_bits}");
+            assert_eq!(shape.break_non_latin, exp_non, "non_bit={non_bit}");
+        }
     }
 }
