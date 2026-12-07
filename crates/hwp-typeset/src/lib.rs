@@ -2959,6 +2959,18 @@ mod tests {
         assert_eq!(approx_advance_em('\u{318D}'), 1.0); // 전각 ㆍ
         assert_eq!(approx_advance_em('\u{300C}'), 0.55); // 반각 꼴 「
 
+        // Bundled-font (NanumGothic-Regular) entries for sparse ASCII & punctuation.
+        assert_eq!(approx_advance_em('b'), 0.606);
+        assert_eq!(approx_advance_em('f'), 0.363);
+        assert_eq!(approx_advance_em('W'), 1.029);
+        assert_eq!(approx_advance_em('\u{201C}'), 0.35); // “
+        assert_eq!(approx_advance_em('\u{201D}'), 0.35); // ”
+        assert_eq!(approx_advance_em('\u{2026}'), 0.94); // …
+        assert_eq!(approx_advance_em('\u{203B}'), 0.94); // ※
+
+        // Missing from bundled font → class-default 0.5 EM.
+        assert_eq!(approx_advance_em('\u{2015}'), 0.5); // ―
+
         // Table-absent non-full-width characters fall back to 0.5 EM.
         assert_eq!(approx_advance_em('\u{03B1}'), 0.5); // α
         assert_eq!(approx_advance_em('\u{20AC}'), 0.5); // €
@@ -3177,10 +3189,10 @@ mod tests {
     fn latin_breaks_at_word_boundary() {
         let mut doc = SemanticDoc::default();
         doc.char_shapes.push(CharShape::default());
-        // "aaaa bbbb cccc": measured table widths a 520 · b 518 · space 500 (per 1000).
+        // "aaaa bbbb cccc": table widths a 520 (measured) · b 606 (bundled-font) · c 475 (measured) · space 500 (per 1000).
         let p = para("aaaa bbbb cccc");
-        // width 5400: "aaaa "(≈2580) + "bbbb "(≈2572) = ≈5152 fits; "cccc" would pass 5400 → wrap.
-        let lines = layout_paragraph(&p, &doc, 5400.0, &ApproxFontMetrics);
+        // width 5800: "aaaa "(2580) + "bbbb "(2924) = 5504 fits; adding "cccc"(1900) passes 5800 → wrap.
+        let lines = layout_paragraph(&p, &doc, 5800.0, &ApproxFontMetrics);
         assert_eq!(lines.len(), 2, "wraps at a space, not mid-word");
         assert_eq!(
             lines[1].text_pos, 10,
