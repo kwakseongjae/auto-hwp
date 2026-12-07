@@ -1792,17 +1792,11 @@ fn table_inplace_edits(
         if !block.any_dirty() {
             continue;
         }
-        let t = inplace_target(outer);
+        let t = inplace_target(original, outer);
         let Some((s0, e0)) = t.src_span else { continue };
         // Stale/foreign span guard: the span must address a `<hp:tbl>…</hp:tbl>` in THIS XML
         // (char-boundary checks first — a stale span must degrade to append, never panic).
-        if e0 > original.len()
-            || s0 >= e0
-            || !original.is_char_boundary(s0)
-            || !original.is_char_boundary(e0)
-            || !original[s0..].starts_with("<hp:tbl")
-            || !original[..e0].ends_with("</hp:tbl>")
-        {
+        if !valid_tbl_span(original, (s0, e0)) {
             continue;
         }
         // A dirty WRAPPER paragraph's re-emit span contains the table's span — splicing both
@@ -1838,21 +1832,47 @@ fn table_inplace_edits(
 /// while the stale original stayed in place (nested table duplicated, edit invisible). The reverse
 /// flip (a frame's inner table shrunk to one row) dropped the edit the same way.
 ///
-/// 1. the outer table's OWN cells are dirty → the outer table (its cell is rebuilt);
-/// 2. else a 1×1 table whose cell holds exactly one nested table that carries the dirt → that
-///    nested table (issue 060: only the inner `<hp:tc>`s are spliced, the wrapper stays verbatim);
+/// 1. the outer table itself was edited (structure, geometry, any own cell, or any direct paragraph
+///    inside an own cell) → the outer table (never check `outer.dirty` alone: path-based inner edits
+///    also mark the top-level table dirty for layout invalidation);
+/// 2. else a 1×1 table whose cell holds exactly one nested table that carries the dirt AND has a
+///    valid `<hp:tbl>…</hp:tbl>` span in `original` → that nested table (issue 060: only the inner
+///    `<hp:tc>`s are spliced, the wrapper stays verbatim);
 /// 3. else the outer table — a dirty table with a valid span is always re-emitted AT its span,
 ///    never appended (appending a span-carrying table is what duplicates it).
-fn inplace_target(outer: &Table) -> &Table {
-    if outer.cells.iter().any(|c| c.dirty.is_dirty()) {
+fn inplace_target<'a>(original: &str, outer: &'a Table) -> &'a Table {
+    let outer_own_dirty = outer.structure_edited
+        || outer.geometry_edited
+        || outer.cells.iter().any(|c| {
+            c.dirty.is_dirty()
+                || c.blocks
+                    .iter()
+                    .any(|b| matches!(b, Block::Paragraph(p) if p.dirty.is_dirty()))
+        });
+    if outer_own_dirty {
         return outer;
     }
     match sole_nested_table(outer) {
-        Some(inner) if inner.dirty.is_dirty() || inner.cells.iter().any(|c| c.dirty.is_dirty()) => {
+        Some(inner)
+            if inner
+                .src_span
+                .is_some_and(|sp| valid_tbl_span(original, sp))
+                && (inner.dirty.is_dirty() || inner.cells.iter().any(|c| c.dirty.is_dirty())) =>
+        {
             inner
         }
         _ => outer,
     }
+}
+
+/// Whether `span` addresses a `<hp:tbl>…</hp:tbl>` slice in `original` (char-boundary checked).
+fn valid_tbl_span(original: &str, (s0, e0): (usize, usize)) -> bool {
+    e0 <= original.len()
+        && s0 < e0
+        && original.is_char_boundary(s0)
+        && original.is_char_boundary(e0)
+        && original[s0..].starts_with("<hp:tbl")
+        && original[..e0].ends_with("</hp:tbl>")
 }
 
 /// The single nested table inside a 1×1 table's only cell — structurally, with no judgement on
@@ -2199,28 +2219,32 @@ fn structural_table_xml(
             // merge it extended) keeps its `<hp:tc>` byte-verbatim. Running it through the patch would
             // re-point a parsed shade at a synthesized fill (the parser fills `shade_color` from the
             // original borderFill) and lose what that fill alone carries (dotted edges, ids).
-            let mut tc = if own.is_some() && !cell.dirty.is_dirty() {
-                original[cs..ce].to_string()
-            } else {
-                // A cloned row's cell keeps its template's fill unless an op changed the shade.
-                let repoint = own.is_some()
-                    || cell.template_span.is_none()
-                    || t.cells
-                        .iter()
-                        .find(|c| c.src_span == cell.template_span)
-                        .is_none_or(|tpl| tpl.shade_color != cell.shade_color);
-                patch_cell_xml(
-                    &original[cs..ce],
-                    cs,
-                    cell,
-                    plan,
-                    bf,
-                    sec_para_ref,
-                    sec_plain_ref,
-                    next_id,
-                    repoint,
-                )?
-            };
+            let mut tc =
+                if own.is_some() && !cell.dirty.is_dirty() && !cell_content_dirty(&cell.blocks) {
+                    original[cs..ce].to_string()
+                } else {
+                    // A cloned row's cell keeps its template's fill unless an op changed the shade.
+                    // An own cell rebuilt only for dirty nested content (cell.dirty == false) also
+                    // keeps its original borderFill verbatim (parsed shade_color must not re-point).
+                    let repoint = (own.is_some() && cell.dirty.is_dirty())
+                        || (own.is_none()
+                            && (cell.template_span.is_none()
+                                || t.cells
+                                    .iter()
+                                    .find(|c| c.src_span == cell.template_span)
+                                    .is_none_or(|tpl| tpl.shade_color != cell.shade_color)));
+                    patch_cell_xml(
+                        &original[cs..ce],
+                        cs,
+                        cell,
+                        plan,
+                        bf,
+                        sec_para_ref,
+                        sec_plain_ref,
+                        next_id,
+                        repoint,
+                    )?
+                };
             if own.is_none() {
                 let tc_open_end = tc.find('>')? + 1;
                 let opened = synth::set_attr(&tc[..tc_open_end], "name", "");
@@ -2443,8 +2467,13 @@ fn verbatim_nested_table(
     }
     let p_end = p_open + before[p_open..].find('>')? + 1;
     let run_end = run_open + before[run_open..].find('>')? + 1;
-    if before[run_end..].trim() != "" || p_end > run_open {
-        return None; // something else rides in the holder before the table — keep the AST path
+    if p_end > run_open
+        || before[p_end..run_open].trim() != ""
+        || before[run_end..].trim() != ""
+        || before[p_open..p_end].ends_with("/>")
+        || before[run_open..run_end].ends_with("/>")
+    {
+        return None; // something else rides in the holder before the table (or self-closing tag) — keep the AST path
     }
     Some((
         format!("{}{}", &before[p_open..p_end], &before[run_open..run_end]),
@@ -5598,5 +5627,109 @@ mod tests {
         sec.removed_spans = vec![(3, 9), (0, xml.len() + 10), (usize::MAX - 1, usize::MAX)];
         sec.dirty.mark();
         assert_eq!(patched(&sec), xml, "nothing cut, no panic");
+    }
+
+    #[test]
+    fn verbatim_nested_table_rejects_preceding_run_and_self_closing_holders() {
+        let inner = tbl("내부표");
+        let check = |cell_orig: &str| {
+            let sub = cell_orig.find("<hp:subList").unwrap();
+            let open_end = sub + cell_orig[sub..].find('>').unwrap() + 1;
+            let close = cell_orig.rfind("</hp:subList>").unwrap();
+            let a = cell_orig.find(&inner).unwrap();
+            let z = a + inner.len();
+            let nt = Table {
+                src_span: Some((a, z)),
+                ..Default::default()
+            };
+            verbatim_nested_table(cell_orig, 0, open_end, close, &nt)
+        };
+
+        // 같은 <hp:p> 안에서 표 <hp:run> 앞에 다른 <hp:run> 이 있으면 AST 경로로 내려야 한다.
+        let with_prev_run = format!(
+            r#"<hp:tc><hp:subList><hp:p id="10" paraPrIDRef="0"><hp:run charPrIDRef="0"><hp:t>앞 글</hp:t></hp:run><hp:run charPrIDRef="0">{inner}<hp:t/></hp:run></hp:p></hp:subList></hp:tc>"#
+        );
+        assert!(
+            check(&with_prev_run).is_none(),
+            "preceding sibling <hp:run> in same <hp:p> must fall back to AST"
+        );
+
+        // 자기닫힘 <hp:p …/> 는 열린 홀더가 아니다.
+        let self_closing_p = format!(
+            r#"<hp:tc><hp:subList><hp:p id="10" paraPrIDRef="0"/><hp:run charPrIDRef="0">{inner}<hp:t/></hp:run></hp:subList></hp:tc>"#
+        );
+        assert!(
+            check(&self_closing_p).is_none(),
+            "self-closing <hp:p .../> must fall back to AST"
+        );
+
+        // 자기닫힘 <hp:run …/> 는 열린 홀더가 아니다.
+        let self_closing_run = format!(
+            r#"<hp:tc><hp:subList><hp:p id="10" paraPrIDRef="0"><hp:run charPrIDRef="0"/>{inner}</hp:p></hp:subList></hp:tc>"#
+        );
+        assert!(
+            check(&self_closing_run).is_none(),
+            "self-closing <hp:run .../> must fall back to AST"
+        );
+
+        // 대조: 표만 단독으로 감싼 열린 홀더(태그 사이 공백만 허용)는 verbatim 경로를 탄다.
+        let clean = format!(
+            r#"<hp:tc><hp:subList><hp:p id="10" paraPrIDRef="0"> <hp:run charPrIDRef="0">{inner}<hp:t/></hp:run></hp:p></hp:subList></hp:tc>"#
+        );
+        assert!(
+            check(&clean).is_some(),
+            "clean holder with only whitespace between <hp:p> and <hp:run> stays verbatim"
+        );
+    }
+
+    #[test]
+    fn dirty_nested_table_without_valid_span_does_not_duplicate_outer_table() {
+        let inner = tbl("안쪽옛글");
+        let xml = format!(
+            r#"<hs:sec xmlns:hs="s" xmlns:hp="p"><hp:p id="1" paraPrIDRef="0"><hp:run charPrIDRef="0"><hp:tbl id="100" rowCnt="1" colCnt="1" noAdjust="0"><hp:tr><hp:tc><hp:subList><hp:p id="2" paraPrIDRef="0"><hp:run charPrIDRef="0">{inner}<hp:t/></hp:run></hp:p></hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="5000" height="2000"/></hp:tc></hp:tr></hp:tbl><hp:t/></hp:run></hp:p></hs:sec>"#
+        );
+
+        for (label, bad_span) in [("None", None), ("stale", Some((0, 5)))] {
+            let mut sec = section_of(&xml);
+            let Block::Table(outer) = &mut sec.blocks[0] else {
+                panic!("expected outer table");
+            };
+            assert!(outer.src_span.is_some(), "{label}: outer has valid span");
+            let Block::Table(nt) = &mut outer.cells[0].blocks[0] else {
+                panic!("expected nested table");
+            };
+            nt.src_span = bad_span;
+            nt.cells[0].blocks = vec![Block::Paragraph(Paragraph {
+                runs: vec![Run {
+                    char_shape: 0,
+                    content: vec![Inline::Text("무스팬새글".into())],
+                    ..Default::default()
+                }],
+                dirty: Dirty(true),
+                ..Default::default()
+            })];
+            nt.cells[0].dirty.mark();
+            outer.dirty.mark();
+            sec.dirty.mark();
+
+            let out = patched(&sec);
+            assert_eq!(
+                out.matches("<hp:tbl").count(),
+                2,
+                "{label}: outer table must not be duplicated: {out}"
+            );
+            let top_tables = reparse(&out)
+                .iter()
+                .filter(|b| matches!(b, Block::Table(_)))
+                .count();
+            assert_eq!(
+                top_tables, 1,
+                "{label}: still 1 top-level table (no append)"
+            );
+            assert!(
+                out.contains("무스팬새글"),
+                "{label}: inner edit reached output"
+            );
+        }
     }
 }
