@@ -239,12 +239,13 @@ export function auditLaunch(source) {
   );
 
   const stalePatterns = [
-    /\^0\.0\.2/g,
-    /현재 레지스트리 실물은\s*`?0\.0\.2/g,
-    /current registry build is\s*`?0\.0\.2/gi,
-    /아직\s*\*\*0\.0\.2\s*기준/gi,
-    /still\s+(?:on\s+)?\*\*?0\.0\.2/gi,
-    /registry\s+@auto-hwp\/\*\s+\^0\.0\.2/gi,
+    // `(?!\d)`: 0.0.2 가 0.0.23 · 0.0.20 의 앞부분이어서 현재 버전(0.0.23)을 옛 버전으로 오인하지 않게 한다.
+    /\^0\.0\.2(?!\d)/g,
+    /현재 레지스트리 실물은\s*`?0\.0\.2(?!\d)/g,
+    /current registry build is\s*`?0\.0\.2(?!\d)/gi,
+    /아직\s*\*\*0\.0\.2(?!\d)\s*기준/gi,
+    /still\s+(?:on\s+)?\*\*?0\.0\.2(?!\d)/gi,
+    /registry\s+@auto-hwp\/\*\s+\^0\.0\.2(?!\d)/gi,
   ];
   const staleDocs = [];
   for (const relative of PUBLIC_CONSUMER_DOCS) {
