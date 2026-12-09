@@ -1456,10 +1456,13 @@ pub fn cell_caret_rect_placed(
         .map(cell_caret_dto)
 }
 
-/// Per-cell FIT report (#347) of a table, in own-render PX (lengths ÷ [`HWPUNIT_PER_PX`]). The
-/// overflow signal for a fixed-height (`noAdjust="1"`) form table: `overflow` ⇔ the content needs more
-/// than `available_height`, so Hancom (and our render) clips it and the caller should re-write the cell
-/// shorter. `line_capacity`/`chars_per_line` size a rewrite in the cell's first-paragraph style.
+/// Per-cell FIT report (#347 / #613) of a table, in own-render PX (lengths ÷ [`HWPUNIT_PER_PX`]).
+/// On exact-height (`fixed: true`) tables (`.hwp` tables with stored line extents, or
+/// `fixed_row_heights` tables whose row heights were explicitly edited), `overflow` ⇔ the content
+/// needs more than `available_height`, so our render clips it and the caller can re-write the cell
+/// shorter. HWPX `<hp:tbl noAdjust="1">` tables without stored lines treat declared heights as a
+/// floor (#613), so rows grow to fit and report `fixed: false, overflow: false`.
+/// `line_capacity`/`chars_per_line` size a rewrite in the cell's first-paragraph style.
 #[derive(serde::Serialize, Clone, Debug, PartialEq)]
 pub struct CellFitDto {
     pub row: usize,

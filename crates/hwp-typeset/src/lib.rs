@@ -1797,12 +1797,32 @@ fn continued_text_row_height(
     seen.then_some(maximum)
 }
 
-/// Apply per-row MINIMUM-height overrides (HWPUNIT) from [`Table::row_heights`] as a FLOOR on the
-/// content-derived heights (drag-to-resize 행 높이). An empty vec or a `0` slot leaves the content
-/// size untouched — so the default path (every parsed table, which never sets `row_heights`) is
-/// byte-for-byte identical and the layout oracle is unaffected. Used by both the pagination
-/// reservation (`table_height`) and the cell placer (`place::row_heights`) so they stay in lockstep.
+/// Whether `t`'s [`Table::row_heights`] act as EXACT heights (before [`Table::grow_fixed_rows`])
+/// rather than a floor (#613).
+///
+/// Hancom PDF measurements (18 pairs · 798 cells, `fixed-height-cells`) show Hancom uses declared
+/// `<hp:tbl noAdjust="1">` row heights as a **floor**: rows keep the declared height when content
+/// fits and grow to content when it overflows. Only two `fixed_row_heights` cases keep exact row
+/// clamping here:
+///
+/// 1. Tables carrying stored line extents (`Cell::stored_line_extent`, i.e. `.hwp` tables), where
+///    [`Table::grow_fixed_rows`] (#537) already owns Hancom's stored-line growth rule.
+/// 2. Tables whose row heights the user explicitly edited (`Table::geometry_edited` without
+///    `Table::col_widths_edited`, i.e. `SetTableRowHeights` — distinct from parser-populated
+///    `noAdjust="1"` `row_heights`; a `SetTableColWidths` edit also sets `col_widths_edited`, so
+///    rows re-expand to the rewrapped content).
+pub(crate) fn exact_fixed_row_heights(t: &Table) -> bool {
+    t.fixed_row_heights
+        && ((t.geometry_edited && !t.col_widths_edited)
+            || t.cells.iter().any(|c| c.stored_line_extent.is_some()))
+}
+
+/// Apply per-row height overrides (HWPUNIT) from [`Table::row_heights`] / [`Table::stored_row_heights`]
+/// to content-derived heights. An empty vec or a `0` slot leaves the content size untouched. Used by
+/// both the pagination reservation (`table_height`) and the cell placer (`place::row_heights`) so they
+/// stay in lockstep.
 pub(crate) fn apply_row_overrides(row_h: &mut [f64], t: &Table) {
+    let exact = exact_fixed_row_heights(t);
     for (r, slot) in row_h.iter_mut().enumerate() {
         // 명시 행 높이(드래그 리사이즈/noAdjust=1)가 우선, 없으면 **저장된 행 높이**를 바닥으로.
         //
@@ -1819,10 +1839,12 @@ pub(crate) fn apply_row_overrides(row_h: &mut [f64], t: &Table) {
             _ => t.stored_row_heights.get(r).copied().unwrap_or(0),
         };
         if h > 0 {
-            // 자동 맞춤 안 함(`<hp:tbl noAdjust="1">`, HWPX 파서만 세운다)이면 저장 높이가 **정확값**
-            // 이다 — 한컴은 넘치는 내용을 자르지 행을 늘리지 않는다(이슈 080). 그 외에는 종전대로
-            // 바닥(floor): 드래그 리사이즈 · 자동 맞춤 표의 저장 높이 · .hwp lift 전부 여기로 온다.
-            *slot = if t.fixed_row_heights && t.row_heights.get(r).is_some_and(|&v| v > 0) {
+            // #613: 한컴 PDF 실측으로 바닥값이 맞음(fixed-height-cells, 18쌍 · 798칸) — 내용이
+            // 들어가면 선언 높이 그대로, 넘치면 내용만큼 행을 키운다(이슈 080 의 "바닥이면 표가
+            // 부푼다" 전제를 수정). 단 ① 저장 줄 범위(`Cell::stored_line_extent`)가 있는 표
+            // (= `.hwp`, `Table::grow_fixed_rows` 가 이미 키우기 담당)와 ② 사용자가 행 높이를
+            // 직접 편집한 표(`geometry_edited && !col_widths_edited`)만 정확값을 유지한다.
+            *slot = if exact && t.row_heights.get(r).is_some_and(|&v| v > 0) {
                 h as f64
             } else {
                 slot.max(h as f64)
@@ -3482,12 +3504,14 @@ mod tests {
         assert_eq!(table_height(&t, 40000.0, &doc, &ApproxFontMetrics), 12000.0);
     }
 
-    /// 이슈 247 — `fixed_row_heights` 면 저장 높이가 **정확값**이다: 내용이 더 커도 행을 키우지
-    /// 않는다(한컴은 넘치는 내용을 자르지 행을 늘리지 않는다).
+    /// #613 (이슈 080/247 갱신) — 한컴 PDF 실측으로 바닥값이 맞음(fixed-height-cells, 18쌍 · 798칸):
+    /// 저장 줄 범위가 없고 행 높이를 편집하지 않은 `noAdjust="1"` 표는 선언 높이를 **바닥값**으로 써서
+    /// 내용이 넘치면 행을 키운다.
     ///
-    /// 이게 풀리면 정부 배포 PDF 1쪽 문서가 2쪽이 된다 — law.go.kr T1 쌍에서 55행 표 하나가
-    /// +2,474 HWPUNIT 과다 예약돼 쪽 경계를 넘었다. 바닥(floor) 의미와의 차이는 **내용이 저장
-    /// 높이보다 클 때만** 드러나므로, 그 경우를 직접 잠근다.
+    /// 정확값(내용이 커도 저장 높이를 지킴)은 다음 둘에만 남는다:
+    /// ① 저장 줄 범위(`Cell::stored_line_extent`)가 있는 표(= `.hwp` — `Table::grow_fixed_rows` 가
+    ///    한컴 저장 줄 기준 키우기를 담당)
+    /// ② 사용자가 행 높이를 직접 편집한 표(`geometry_edited`, `SetTableRowHeights`).
     #[test]
     fn fixed_row_heights_clamp_instead_of_growing() {
         let mut doc = SemanticDoc::default();
@@ -3516,12 +3540,30 @@ mod tests {
             "자동 맞춤 표는 내용만큼 커져야 한다: {floored}"
         );
 
-        // 정확값(자동 맞춤 안 함 · .hwp 저장 레이아웃): 내용이 커도 저장 높이를 지킨다.
+        // #613: 저장 줄 범위가 없는 HWPX `noAdjust="1"` 표도 선언 높이가 바닥값이다.
         t.fixed_row_heights = true;
         assert_eq!(
             table_height(&t, 40_000.0, &doc, &ApproxFontMetrics),
+            floored,
+            "저장 줄 없는 noAdjust=1 은 한컴 PDF 실측대로 바닥값 — 내용만큼 행을 키운다"
+        );
+
+        // ① 저장 줄 범위가 있는 표(.hwp 꼴): 정확값을 유지한다(`grow_fixed_rows` 가 담당).
+        let mut with_stored_lines = t.clone();
+        with_stored_lines.cells[0].stored_line_extent = Some(700);
+        assert_eq!(
+            table_height(&with_stored_lines, 40_000.0, &doc, &ApproxFontMetrics),
             1_324.0,
-            "저장 높이가 정확값이면 내용이 넘쳐도 행을 키우지 않는다"
+            "저장 줄 범위가 있는 표는 이전과 같은 정확값 규칙"
+        );
+
+        // ② 사용자가 행 높이를 직접 편집한 표(`geometry_edited`): 사용자 지정 정확값을 유지한다.
+        let mut user_edited = t;
+        user_edited.geometry_edited = true;
+        assert_eq!(
+            table_height(&user_edited, 40_000.0, &doc, &ApproxFontMetrics),
+            1_324.0,
+            "행 높이 편집(geometry_edited) 표는 사용자 지정 정확값을 유지한다"
         );
     }
 

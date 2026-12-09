@@ -2786,9 +2786,12 @@ fn flush_fragment(
                 self_block: block,
             };
             let (pad_left, pad_right) = crate::cell_horizontal_padding(t, c);
-            // #347: a fixed-height (`noAdjust="1"`) row never grows here, so overflowing text is clipped
-            // at the cell box — only when the whole cell lies in this fragment (a cell split across a
-            // page keeps the historical draw). How Hancom lays out such a row is the open S1(b) item.
+            // #347 / #613: clip overflowing content at the cell box when the whole cell lies in
+            // this fragment (a cell split across a page keeps the historical draw). For HWPX
+            // `noAdjust="1"` tables without stored lines or explicit row-height edits,
+            // `apply_row_overrides` treats the declared height as a floor so rows grow to fit and
+            // nothing clips; exact-height tables (`.hwp` stored-line tables, `geometry_edited`
+            // rows) still rely on this clip so overflow does not paint over the next row.
             let clip = t.fixed_row_heights && r1 == c.row + c.row_span.max(1);
             place_cell_content(
                 pg, &c.blocks, cx, cy, cw, ch, pad_left, pad_right, doc, fonts, &ctx, c.row, c.col,
@@ -3632,11 +3635,13 @@ pub fn cell_caret_rect_path(
     caret_rect_in_cell(doc, fonts, page, &pc, table, cell, para, offset)
 }
 
-// ---- Cell fit / overflow signal (#347) ------------------------------------------------------
+// ---- Cell fit / overflow signal (#347 / #613) -----------------------------------------------
 //
-// The consumer that writes generated text into a government form needs to know, per cell, how much
-// text fits and whether what it wrote overflows a FIXED-height (`noAdjust="1"`) row — this engine does
-// not draw that overflow, so the safe fix is to re-write the cell shorter. Everything below re-runs the
+// Reports, per cell, how much text fits in the placed box and whether content overflows an
+// exact-height row ([`crate::exact_fixed_row_heights`]: `.hwp` tables with stored line extents or
+// `fixed_row_heights` tables whose row heights were explicitly edited). HWPX `<hp:tbl noAdjust="1">`
+// tables without stored lines treat declared heights as a floor (#613, matching Hancom PDF), so
+// their rows grow to fit and report `fixed: false, overflow: false`. Everything below re-runs the
 // SAME helpers the placer and the pagination reserve use (`block_height_for_place`,
 // `layout_cell_paragraph`, `CELL_PAD`), so the numbers agree with what is drawn.
 
@@ -3668,12 +3673,16 @@ pub struct CellFit {
     /// Full-width (한글) characters per line in that style at `text_width` — measured by the real
     /// line breaker, so 장평/자간/들여쓰기 are included.
     pub chars_per_line: usize,
-    /// The table's rows are fixed (`noAdjust="1"`): this engine never grows the row and does not draw
-    /// the overflow.
+    /// Whether this table clamps its rows to exact heights ([`crate::exact_fixed_row_heights`]:
+    /// `.hwp` tables with stored line extents, or `fixed_row_heights` tables whose row heights
+    /// were explicitly edited via `SetTableRowHeights`). HWPX `<hp:tbl noAdjust="1">` tables
+    /// without stored lines use declared heights as a floor (#613, matching Hancom PDF), so their
+    /// rows grow on overflow and report `fixed: false`.
     pub fixed: bool,
-    /// `content_height > available_height` — the content needs more room than the cell gives it. On a
-    /// `fixed` table this text is (partly) not drawn by our render; on an auto-fit table it
-    /// cannot happen (the row grows), except in a row-spanning cell whose rows are pinned elsewhere.
+    /// `content_height > available_height` — the content needs more room than the placed cell box
+    /// gives it. On an exact-height (`fixed: true`) table this text is (partly) not drawn by our
+    /// render; when rows grow as a floor (`fixed: false`, including HWPX `noAdjust="1"` without
+    /// stored lines) this is `false`, except in a row-spanning cell whose rows are pinned elsewhere.
     pub overflow: bool,
 }
 
@@ -3740,7 +3749,7 @@ pub fn table_cell_fits(
             line_advance,
             line_capacity,
             chars_per_line,
-            fixed: t.fixed_row_heights,
+            fixed: crate::exact_fixed_row_heights(t),
             overflow: content_height > available_height + 0.5,
         });
     }
@@ -6844,12 +6853,14 @@ mod tests {
         }
     }
 
-    /// #534 — 고정 높이 칸에서 그리지 않은 줄을 그 자리에서 센다. 넘친 칸만 기록하고, 쪽 나눔 · 그린 글자는 그대로다.
+    /// #534 / #613 — 정확값 고정 높이 칸(`geometry_edited` 또는 저장 줄 범위가 있는 표)에서 그리지 않은 줄을
+    /// 그 자리에서 센다. 저장 줄 없는 `noAdjust="1"` 표는 바닥값으로 행이 자라므로 잘림 기록이 0 이다.
     #[test]
     fn a_clipped_fixed_height_cell_is_recorded_where_lines_are_skipped() {
         let tall_text = "가\n나\n다\n라\n마\n바\n사\n아\n자\n차";
         let mut clipped = fixed_height_table(1, 1000, false);
         clipped.cells[0].blocks = vec![Block::Paragraph(para(tall_text))];
+        clipped.geometry_edited = true;
         let placed = place_doc(
             &doc_with_page(vec![Block::Table(clipped.clone())], 20_000),
             &ApproxFontMetrics,
@@ -6874,6 +6885,18 @@ mod tests {
             .filter(|glyph| glyph.origin == PlacedGlyphOrigin::SourceText)
             .count();
         assert_eq!(drawn + record.hidden_lines, 10);
+
+        // #613: 저장 줄 없는 `noAdjust="1"` 표(미편집)도 바닥값으로 행이 자라므로 기록이 없다.
+        let mut floor_noadjust = clipped.clone();
+        floor_noadjust.geometry_edited = false;
+        let placed = place_doc(
+            &doc_with_page(vec![Block::Table(floor_noadjust)], 20_000),
+            &ApproxFontMetrics,
+        );
+        assert!(placed
+            .pages
+            .iter()
+            .all(|page| page.clipped_cells.is_empty()));
 
         // 같은 내용이라도 자동 높이 행은 늘어나므로 기록이 없다.
         let mut grown = clipped.clone();
@@ -6967,10 +6990,11 @@ mod tests {
             .all(|page| page.clipped_cells.is_empty()));
     }
 
-    /// #534 — 칸 아래로 넘친 줄이 빈 줄뿐이면 잃은 것이 없으므로 기록하지 않는다.
+    /// #534 — 정확값 고정 높이 칸 아래로 넘친 줄이 빈 줄뿐이면 잃은 것이 없으므로 기록하지 않는다.
     #[test]
     fn blank_lines_below_a_fixed_height_cell_are_not_recorded() {
         let mut blank_tail = fixed_height_table(1, 1000, false);
+        blank_tail.geometry_edited = true;
         blank_tail.cells[0].blocks = vec![
             Block::Paragraph(para("가")),
             Block::Paragraph(para("")),
@@ -7000,10 +7024,11 @@ mod tests {
         assert!(!placed.pages[0].glyphs.iter().any(|glyph| glyph.ch == '끝'));
     }
 
-    /// #534 — 칸 아래로 밀려 그리지 않은 중첩 표도 센다(글 줄과 따로).
+    /// #534 — 정확값 고정 높이 칸 아래로 밀려 그리지 않은 중첩 표도 센다(글 줄과 따로).
     #[test]
     fn a_nested_table_pushed_below_a_fixed_height_cell_is_counted() {
         let mut clipped = fixed_height_table(1, 1000, false);
+        clipped.geometry_edited = true;
         clipped.cells[0].blocks = vec![
             Block::Paragraph(para("가\n나\n다\n라\n마")),
             Block::Table(n_row_table(1)),
@@ -7274,8 +7299,10 @@ mod tests {
         assert_eq!(block_pages(&doc, &ApproxFontMetrics)[0], vec![0, 1, 1]);
     }
 
-    /// 이슈 080 — `<hp:tbl noAdjust="1">`(자동 맞춤 안 함) 표의 저장 행 높이는 **정확값**이다.
-    /// 바닥으로만 쓰면 우리 내용맞춤 높이가 이겨 표가 부풀고 쪽이 일찍 넘어간다.
+    /// #613 (이슈 080 갱신) — 한컴 PDF 실측으로 바닥값이 맞음(fixed-height-cells, 18쌍 · 798칸):
+    /// 저장 줄 범위가 없고 행 높이를 편집하지 않은 `<hp:tbl noAdjust="1">` 표는 선언 높이를 **바닥값**으로
+    /// 써서 내용이 넘치면 행을 키운다. 정확값은 저장 줄 범위(`stored_line_extent`, `.hwp` 표) 또는
+    /// 사용자 행 높이 편집(`geometry_edited`) 표에만 남는다.
     #[test]
     fn fixed_row_height_is_exact_not_a_floor() {
         let placed_h = |t: Table| -> f64 {
@@ -7297,17 +7324,176 @@ mod tests {
         );
         t.fixed_row_heights = true;
         assert_eq!(
-            placed_h(t),
+            placed_h(t.clone()),
+            content_h,
+            "저장 줄 없는 noAdjust=1 은 한컴 PDF 실측대로 바닥값 — 내용만큼 행을 키운다"
+        );
+        let mut with_stored = t.clone();
+        with_stored.cells[0].stored_line_extent = Some(200);
+        assert_eq!(
+            placed_h(with_stored),
             500.0,
-            "noAdjust=1 은 저장 높이가 정확값 — 넘치는 내용은 한컴처럼 잘린다"
+            "저장 줄 범위(.hwp)가 있으면 정확값 규칙 유지"
+        );
+        let mut user_edited = t;
+        user_edited.geometry_edited = true;
+        assert_eq!(
+            placed_h(user_edited),
+            500.0,
+            "행 높이 직접 편집(geometry_edited)은 사용자 지정 정확값 유지"
         );
     }
 
-    /// #347 — a fixed-height (`noAdjust="1"`) row does not grow, and its overflowing text used to be
-    /// painted over the NEXT row. Now it is clipped at the cell box and the fit query
-    /// flags exactly that cell. Reserve (page count, table height) is untouched.
+    /// #613 — 저장 줄 범위가 없는 `noAdjust="1"` 표는 선언 높이를 바닥값으로 써서 내용이 넘치면 행을 키우고
+    /// 글을 자르지 않는다(`clipped_cells` 0 · `table_cell_fits` `fixed: false, overflow: false`).
+    #[test]
+    fn noadjust_without_stored_lines_grows_row_and_does_not_clip() {
+        let mut t = fixed_height_table(1, 1_500, false);
+        t.cells[0].blocks = (0..6)
+            .map(|_| Block::Paragraph(para("넘치는 글")))
+            .collect();
+        let mut auto_t = t.clone();
+        auto_t.fixed_row_heights = false;
+
+        let doc = doc_with_page(vec![Block::Table(t)], 800_000);
+        let auto_doc = doc_with_page(vec![Block::Table(auto_t)], 800_000);
+        let placed = place_doc(&doc, &ApproxFontMetrics);
+        let auto_placed = place_doc(&auto_doc, &ApproxFontMetrics);
+
+        let h = placed.pages[0].tables[0].h;
+        let auto_h = auto_placed.pages[0].tables[0].h;
+        assert!(h > 1_500.0, "내용이 저장 높이를 넘으면 행이 자란다: {h}");
+        assert_eq!(h, auto_h, "자동 맞춤과 같은 내용 높이로 자란다");
+        assert_eq!(
+            placed.pages[0]
+                .glyphs
+                .iter()
+                .filter(|g| g.ch == '넘')
+                .count(),
+            6,
+            "모든 줄이 잘리지 않고 그려진다"
+        );
+        assert!(
+            placed.pages[0].clipped_cells.is_empty(),
+            "자란 행에서는 clipped_cell_text 신호가 0 이어야 한다: {:?}",
+            placed.pages[0].clipped_cells
+        );
+        let fits = table_cell_fits(&doc, &placed, &ApproxFontMetrics, 0, 0).expect("fits");
+        assert_eq!(fits.len(), 1);
+        assert!(
+            !fits[0].fixed && !fits[0].overflow,
+            "행이 자라는 표는 fixed=false · overflow=false: {:?}",
+            fits[0]
+        );
+    }
+
+    /// #613 — 내용이 저장 높이에 들어가면 `noAdjust="1"` 표의 행 높이는 선언값 그대로(±0) 유지된다.
+    #[test]
+    fn noadjust_fitting_content_keeps_declared_row_height_unchanged() {
+        let mut t = fixed_height_table(1, 5_000, false);
+        t.cells[0].blocks = vec![Block::Paragraph(para("한 줄"))];
+        let doc = doc_with_page(vec![Block::Table(t.clone())], 800_000);
+        let placed = place_doc(&doc, &ApproxFontMetrics);
+        let reserved = crate::table_height(&t, 40_000.0, &doc, &ApproxFontMetrics);
+        assert_eq!(placed.pages[0].tables[0].h, 5_000.0);
+        assert_eq!(reserved, 5_000.0);
+        assert!(placed.pages[0].clipped_cells.is_empty());
+    }
+
+    /// #613 — 저장 줄 범위(`Cell::stored_line_extent`)가 있는 표(= `.hwp` 꼴)는 `Table::grow_fixed_rows`
+    /// 가 키우기 규칙을 맡으므로 `apply_row_overrides` 의 정확값 규칙을 그대로 유지한다.
+    #[test]
+    fn stored_line_extent_table_keeps_exact_row_height_rule() {
+        let mut t = fixed_height_table(1, 1_500, false);
+        t.cells[0].blocks = (0..6)
+            .map(|_| Block::Paragraph(para("넘치는 글")))
+            .collect();
+        t.cells[0].stored_line_extent = Some(1_000); // 1_000 + CELL_PAD(280) = 1_280 <= 1_500
+        let doc = doc_with_page(vec![Block::Table(t.clone())], 800_000);
+        let placed = place_doc(&doc, &ApproxFontMetrics);
+        let reserved = crate::table_height(&t, 40_000.0, &doc, &ApproxFontMetrics);
+        assert_eq!(placed.pages[0].tables[0].h, 1_500.0);
+        assert_eq!(reserved, 1_500.0);
+        assert_eq!(placed.pages[0].clipped_cells.len(), 1);
+        let fits = table_cell_fits(&doc, &placed, &ApproxFontMetrics, 0, 0).expect("fits");
+        assert!(fits[0].fixed && fits[0].overflow, "{:?}", fits[0]);
+    }
+
+    /// #613 — 사용자가 행 높이를 직접 편집한 표(`geometry_edited`, 열 너비 편집 없음)는 사용자 지정 정확값을
+    /// 유지한다. 열 너비 편집(`col_widths_edited`)까지 함께 켜지면 행이 다시 내용만큼 자란다.
+    #[test]
+    fn geometry_edited_fixed_table_keeps_user_row_heights() {
+        let mut t = fixed_height_table(1, 1_500, false);
+        t.cells[0].blocks = (0..6)
+            .map(|_| Block::Paragraph(para("넘치는 글")))
+            .collect();
+        t.geometry_edited = true;
+        let doc = doc_with_page(vec![Block::Table(t.clone())], 800_000);
+        let placed = place_doc(&doc, &ApproxFontMetrics);
+        let reserved = crate::table_height(&t, 40_000.0, &doc, &ApproxFontMetrics);
+        assert_eq!(placed.pages[0].tables[0].h, 1_500.0);
+        assert_eq!(reserved, 1_500.0);
+        assert_eq!(placed.pages[0].clipped_cells.len(), 1);
+        let fits = table_cell_fits(&doc, &placed, &ApproxFontMetrics, 0, 0).expect("fits");
+        assert!(fits[0].fixed && fits[0].overflow, "{:?}", fits[0]);
+
+        let mut col_resized = t;
+        col_resized.col_widths_edited = true;
+        let doc2 = doc_with_page(vec![Block::Table(col_resized)], 800_000);
+        let placed2 = place_doc(&doc2, &ApproxFontMetrics);
+        assert!(placed2.pages[0].tables[0].h > 1_500.0);
+        assert!(placed2.pages[0].clipped_cells.is_empty());
+        let fits2 = table_cell_fits(&doc2, &placed2, &ApproxFontMetrics, 0, 0).expect("fits");
+        assert!(!fits2[0].fixed && !fits2[0].overflow, "{:?}", fits2[0]);
+    }
+
+    /// #613 — 바닥값으로 자란 `noAdjust="1"` 표가 쪽 경계를 넘을 때 `NaiveLayout`(예약) · `place_doc`(그리기) ·
+    /// `block_pages` 세 경로가 같은 쪽 수로 맞는다(LOCKSTEP).
+    #[test]
+    fn noadjust_floor_growth_stays_in_lockstep_between_naive_and_place_doc() {
+        use crate::LayoutEngine;
+        let mut t = fixed_height_table(3, 1_500, false);
+        for cell in &mut t.cells {
+            cell.blocks = (0..4)
+                .map(|_| Block::Paragraph(para("넘치는 줄")))
+                .collect();
+        }
+        // 저장 높이 합(4,500)은 한 쪽(8,000)에 들어가지만, 각 행이 4줄로 자라면 두 쪽 이상으로 나뉜다.
+        let doc = doc_with_page(vec![Block::Table(t), Block::Paragraph(para("끝"))], 8_000);
+        let placed = place_doc(&doc, &ApproxFontMetrics);
+        let naive = crate::NaiveLayout.layout(&doc, &ApproxFontMetrics).unwrap();
+        let walked = block_pages(&doc, &ApproxFontMetrics);
+        assert!(
+            placed.pages.len() >= 2,
+            "자란 행이 쪽을 넘겨야 한다: {}쪽",
+            placed.pages.len()
+        );
+        assert_eq!(
+            naive.pages.len(),
+            placed.pages.len(),
+            "LOCKSTEP: NaiveLayout {} == place_doc {}",
+            naive.pages.len(),
+            placed.pages.len()
+        );
+        let end_page = placed
+            .pages
+            .iter()
+            .position(|pg| pg.glyphs.iter().any(|g| g.ch == '끝'))
+            .expect("끝 문단");
+        assert_eq!(walked[0][1], end_page, "block_pages 도 같은 끝 쪽");
+        assert!(
+            placed.pages.iter().all(|pg| pg.clipped_cells.is_empty()),
+            "자란 행에서는 잘림 기록이 없어야 한다"
+        );
+    }
+
+    /// #347 / #613 — an exact-height row (`geometry_edited` or `.hwp` stored-line table) does not
+    /// grow, and its overflowing text is clipped at the cell box while the fit query flags that
+    /// cell. Reserve (page count, table height) stays in lockstep. (Unedited HWPX `noAdjust="1"`
+    /// without stored lines now grows as a floor — covered by the #613 tests above.)
     fn overfull_fixed_table() -> Table {
         let mut t = fixed_height_table(3, 1500, false);
+        t.geometry_edited = true;
         // Row 1 gets far more text than a 1500-HWPUNIT row holds (1000-size glyphs → ~1 line fits).
         t.cells[1].blocks = (0..6)
             .map(|_| Block::Paragraph(para("넘치는 글")))
@@ -10821,9 +11007,10 @@ mod tests {
         }
     }
 
-    /// #537 — 고정 높이 행은 칸이 더 필요할 때만 키운다. 고치지 않은 칸은 한글이 저장한 그 칸 줄의 길이 + 칸 위 · 아래
-    /// 여백(저장 줄이 칸보다 길면 한글은 행을 키워 다 그린다), 편집한 칸 · 열 너비를 고친 표는 조판 내용으로 판단한다.
-    /// 저장 줄이 없고 고치지 않은 칸은 정확값 그대로다(#247). 세 걸음이 같은 높이를 쓴다.
+    /// #537 / #613 — 저장 줄 범위가 있는 고정 높이 행(`.hwp`)은 칸이 더 필요할 때만 키운다. 고치지 않은 칸은 한글이
+    /// 저장한 그 칸 줄의 길이 + 칸 위 · 아래 여백(저장 줄이 칸보다 길면 한글은 행을 키워 다 그린다), 편집한 칸 · 열 너비를
+    /// 고친 표는 조판 내용으로 판단한다. 저장 줄이 없고 행 높이를 편집하지 않은 표(`noAdjust="1"`)는 선언 높이를 바닥값으로
+    /// 써서 내용만큼 자란다(#613). 세 걸음이 같은 높이를 쓴다.
     #[test]
     fn a_fixed_row_grows_to_what_its_cells_need() {
         let row_h = |t: &Table| {
@@ -10835,7 +11022,10 @@ mod tests {
         };
         let mut t = fixed_height_table(1, 1_000, false);
         t.padding = Some([0, 0, 141, 141]);
-        assert_eq!(row_h(&t), 1_000.0, "저장 줄 없음 · 안 고침 → 정확값");
+        assert!(
+            row_h(&t) > 1_000.0,
+            "#613: 저장 줄 없음 · 미편집 → 선언 높이가 바닥값이라 내용(1,280)만큼 자란다"
+        );
         t.cells[0].stored_line_extent = Some(700);
         assert_eq!(row_h(&t), 1_000.0, "저장 줄 + 여백(982)이 들어감 → 정확값");
         t.cells[0].stored_line_extent = Some(1_800);

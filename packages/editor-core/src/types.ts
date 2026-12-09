@@ -665,7 +665,9 @@ export interface CellFit {
   line_capacity: number;
   /** Full-width characters per line at `text_width`. */
   chars_per_line: number;
-  /** Fixed-height row (`noAdjust="1"`): this engine keeps the row height and does not draw the overflow. */
+  /** Exact-height row (`.hwp` stored-line table or user-resized `noAdjust="1"` row): this engine
+   *  keeps the row height and does not draw the overflow. Unedited HWPX `noAdjust="1"` tables
+   *  without stored lines grow as a floor (#613) and report `false`. */
   fixed: boolean;
   overflow: boolean;
 }

@@ -288,8 +288,10 @@ export interface CellFit {
   line_capacity: number;
   /** Full-width (한글) characters per line in that style at `text_width` (real line breaker). */
   chars_per_line: number;
-  /** Fixed-height rows (HWPX `noAdjust="1"`): this engine keeps the saved row height and does not draw
-   *  content below it. */
+  /** Exact-height rows (`.hwp` tables with stored line extents, or `noAdjust="1"` tables whose row
+   *  heights were explicitly edited): this engine keeps the pinned row height and does not draw
+   *  content below it. HWPX `noAdjust="1"` tables without stored lines grow as a floor (#613) and
+   *  report `false`. */
   fixed: boolean;
   /** `content_height > available_height`. */
   overflow: boolean;
@@ -472,9 +474,11 @@ export class HwpDoc {
    *  `number[]` of `rows + 1` absolute px for the ROW-height resize handles (issue 031); `null` off-page.
    *  A SPLIT table returns the per-page FRAGMENT's boundaries (rebased to the fragment top — 023 규칙). */
   tableRowBoundaries(page: number, section: number, block: number): number[] | null;
-  /** Per-cell fit / overflow report (#347) of the table at `(section, block)`, or `null` when the block
-   *  is not a placed table. On a `fixed` table this engine does not fully draw an `overflow` cell — re-write it
-   *  to at most `line_capacity` lines × `chars_per_line` 한글. */
+  /** Per-cell fit / overflow report (#347 / #613) of the table at `(section, block)`, or `null` when
+   *  the block is not a placed table. On an exact-height (`fixed: true`) table this engine does not
+   *  fully draw an `overflow` cell — re-write it to at most `line_capacity` lines × `chars_per_line`
+   *  한글. HWPX `noAdjust="1"` tables without stored lines now grow as a floor (`fixed: false`,
+   *  `overflow: false`). */
   tableCellFits(section: number, block: number): CellFit[] | null;
   /** Per-page body usage (#347): how full each page's body is. */
   pageUsage(): PageUsage[];

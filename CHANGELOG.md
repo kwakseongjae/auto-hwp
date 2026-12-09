@@ -57,6 +57,15 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
   and `PAINT_SCHEMA_VERSION` bump `1 → 2` for drawing-only horizontal glyph compression on substituted faces; `PaintSink`
   implementers can ignore `scale_x` (`..`) for the previous unscaled behavior, and constructors set `scale_x: 1.0`. Rust only.)*
 
+- **`tableCellFits` 의 `fixed` · `overflow` 의미가 저장 줄 없는 `noAdjust="1"` HWPX 표에서 바뀌었다 (#613).**
+  이제 저장 줄 범위(`Cell::stored_line_extent`)가 없고 행 높이를 편집하지 않은 HWPX `<hp:tbl noAdjust="1">` 표는
+  선언 높이를 바닥값으로 읽어 행이 내용만큼 자라므로, `fixed` 가 `false` · `overflow` 가 `false` 를 돌려주고
+  `height` · `available_height` · `line_capacity` 도 자란 행 기준으로 계산된다. 정확값 고정(`fixed: true`)과 넘침
+  판정(`overflow: true`)은 `.hwp` 저장 줄 표와 사용자가 `SetTableRowHeights` 로 행 높이를 직접 편집한 고정 표에만
+  남는다. 마이그레이션: HWPX `noAdjust="1"` 표의 칸 길이 맞춤에 `fixed` · `overflow` 를 쓰던 호스트는 행이 내용에 맞춰
+  자라는 동작을 전제로 분기를 갱신한다(고정 상한이 필요하면 `SetTableRowHeights` 로 행 높이를 고정한다).
+  *(EN — Breaking: for unedited HWPX `<hp:tbl noAdjust="1">` tables without stored line extents, `tableCellFits` now reports `fixed: false` and `overflow: false` (with `height`/`available_height`/`line_capacity` reflecting the grown row) because rows grow as a floor matching Hancom PDF; only `.hwp` stored-line tables and explicitly row-height-edited fixed tables report `fixed: true` and clip overflow. Hosts using `fixed`/`overflow` to cap cell text length should adjust or pin row heights via `SetTableRowHeights`.)*
+
 - **`FontKey.substituted` 필드가 늘었다 (#610).** 이 키의 글꼴 이름이 호스트가 등록한 실제 글꼴이 아닌지(대체 · 근사)를 나타낸다
   (기본 `true`). 마이그레이션: `FontKey` 를 직접 만드는 코드는 `substituted` 를 명시한다(호스트 등록 글꼴이면 `false`, 대체 · 근사면
   `true`). Rust 크레이트 전용.
@@ -76,6 +85,14 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
   and prevent neighbor overlap; the bundled face is chosen via the same `bundled_face` selector as drawing; layout (page count,
   line breaks, glyph `x`, carets, underlines), full-width/Hangul glyphs, registered faces (`substituted: false`), and HTML export
   are unchanged.)*
+
+- **고정 높이(`<hp:tbl noAdjust="1">`) 칸의 선언 높이를 바닥값으로 읽어 쪽 수 · 줄 위치가 달라지고 글이 더는 잘리지 않는다 (#613).**
+  전에는 HWPX `noAdjust="1"` 표의 저장 행 높이를 정확값으로 고정해 내용이 넘치면 칸 경계에서 잘라 냈다. 한컴 PDF 18쌍(칸
+  798개) 실측에서 한컴은 내용이 들어가면 선언 높이(±1pt)를 유지하고 넘치면 내용만큼 행을 키우므로(`noAdjust` 0 · 1 공통),
+  이제 저장 줄 범위(`Cell::stored_line_extent`)가 없고 행 높이를 직접 편집하지 않은 `noAdjust="1"` 표는 선언 높이를
+  바닥값(`slot.max(h)`)으로 적용한다(자란 행의 `clipped_cell_text` 신호는 0). `.hwp` 표(저장 줄 범위 보유 — `Table::grow_fixed_rows`
+  담당)와 사용자가 행 높이를 직접 편집한 표(`geometry_edited`, `SetTableRowHeights`)는 기존 정확값 규칙을 유지한다.
+  *(EN — Changed: unedited HWPX `<hp:tbl noAdjust="1">` tables without stored line extents now treat declared row heights as a floor (growing when content overflows, matching 18 measured Hancom PDF pairs / 798 cells) instead of exact clipping, so page counts and line positions may change and overflowing cell text is no longer clipped (`clipped_cell_text` = 0). Tables with `Cell::stored_line_extent` (`.hwp`) or explicit row-height edits (`geometry_edited`) keep exact row heights.)*
 
 - **문단의 줄 나눔 기준(어절/글자 · 라틴 단어/글자)을 읽고 적용하며 줄 끝 공백을 매달아, 쪽 수 · 줄바꿈이 달라질 수 있다 (#610).**
   전에는 HWPX 파서 · HWP5 자체 파서 · HWP5 rhwp lift 어느 경로도 `ParaShape.break_latin` · `break_non_latin` 을 채우지 않아
