@@ -56,7 +56,8 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
   문단의 줄 나눔 기준을 읽어 보존(HWPX 합성 `paraPr` 왕복 포함)하고 `layout_paragraph` 가 이를 적용한다(`LineBreakNonLatin::KeepWord`
   어절 단위 · `BreakWord` 글자 단위, `LineBreakLatin::KeepWord`/`BreakWord`, 줄 끝 공백 매달기; `Hyphenation` 은 하이픈 넣기를
   구현하지 않아 `KeepWord` 로 다룬다). 한컴 PDF 실측 기준 줄 끝 위치 일치율 개선(상한 실험 91.8 → 94.7% · 늦게 끊김 556 → 191)과
-  표 셀 줄 수 정합(`benchmark1` 826 → 837/839 · `benchmark2` 1042 → 1050/1059)이 이유다.
+  표 셀 줄 수 정합(`benchmark1` 826 → 837/839 · `benchmark2` 1042 → 1050/1059)이 이유다. **편집 화면에서 보이는 변화**: 줄 경계의
+  공백은 이제 다음 줄 머리가 아니라 앞 줄 끝에 놓이므로, 그 공백의 캐럿(`body_caret_rect`)도 앞 줄 끝에 그려진다.
   *(EN — Changed: HWPX, own HWP5, and rhwp-lift parsers now populate `ParaShape::{break_latin, break_non_latin}` (preserved through
   HWPX `paraPr` synthesis) and `layout_paragraph` honors word- vs character-level breaking for both Hangul and Latin plus trailing-space
   hanging (`Hyphenation` falls back to `KeepWord`), improving line-end parity against Hancom PDFs and cell linesegs; page counts and line
