@@ -494,6 +494,17 @@ impl FontMetricsProvider for RealFontMetrics {
         size_hwpunit.max(1) as f64
     }
 
+    fn drawn_advance(&self, font: &FontKey, ch: char, size_hwpunit: i32) -> Option<f64> {
+        let em = size_hwpunit.max(1) as f64;
+        let face = if self.registered.is_empty() {
+            self.latin.as_ref().or(self.font.as_ref())?
+        } else {
+            self.registered_face(font)?
+        };
+        let raw = face.raw_advance(ch);
+        (raw > 0.0).then(|| raw / face.units_per_em * em)
+    }
+
     fn has_family(&self, family: &str) -> bool {
         // No host-registered face (the default wasm/native path) → nothing to match; skip the
         // allocating normalization (#350 — it ran per glyph in 0.0.6).

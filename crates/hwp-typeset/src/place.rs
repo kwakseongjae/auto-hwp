@@ -62,6 +62,11 @@ pub struct PlacedGlyph {
     /// Source-neutral production class for visual diagnostics. This never contains text, addresses,
     /// field payloads, or font identity and does not affect layout or paint replay.
     pub origin: PlacedGlyphOrigin,
+    /// Drawing-only horizontal scale factor anchored at the glyph's left edge `x` (issue #618).
+    /// `1.0` = unscaled; `< 1.0` compresses a substituted face's wider glyph into its layout slot
+    /// (clamped at 0.70). Layout, carets, hit-testing, selection, and underlines keep using `x` and
+    /// advance untouched.
+    pub scale_x: f64,
 }
 
 /// A positioned image/equation box in absolute page coordinates.
@@ -267,6 +272,9 @@ pub struct PlacedPage {
     /// 도형 · 글상자 that this page holds but does not draw (#542) — report-only, never painted. Empty
     /// for a document without such shapes.
     pub undrawn_shapes: Vec<PlacedUndrawnShape>,
+    /// Diagnostic counter (#618): how many glyphs on this page hit the horizontal compression floor
+    /// (`0.70`) because the substituted face's drawn advance exceeded `slot / 0.70`. Never painted.
+    pub glyph_scale_floor_hits: usize,
 }
 
 /// One 도형 a page holds but does not draw, with why (#542). `(section, block)` is the host paragraph — for
@@ -518,6 +526,13 @@ pub struct PlacedDoc {
     /// 쪽 번호를 그리지 않은 구역과 그 이유 — 원본을 읽으며 끈 것([`Section::page_number_off`])과 조판이
     /// 표지가 놓인 쪽을 찾지 못한 것을 한 목록으로 모은다. PDF 내보내기가 진단으로 싣는다.
     pub page_number_off: Vec<PageNumberOffNotice>,
+}
+
+impl PlacedDoc {
+    /// Total number of glyphs across all pages that hit the horizontal compression floor (#618).
+    pub fn glyph_scale_floor_hits(&self) -> usize {
+        self.pages.iter().map(|p| p.glyph_scale_floor_hits).sum()
+    }
 }
 
 /// One section that draws no page number, with why.
@@ -4156,6 +4171,9 @@ fn glyph_paints(ch: char) -> bool {
     !matches!(ch, ' ' | '\t' | '\n')
 }
 
+/// Minimum horizontal compression factor for a wider substituted glyph (#618).
+const GLYPH_SCALE_X_FLOOR: f64 = 0.70;
+
 #[allow(clippy::too_many_arguments)]
 fn place_atom(
     page: &mut PlacedPage,
@@ -4178,6 +4196,34 @@ fn place_atom(
                 push_underline(page, x, advance, baseline, glyph.size, glyph.color);
             }
             if glyph_paints(glyph.ch) {
+                let (scale_x, floor_hit) =
+                    if glyph.metric_font.substituted && !crate::is_full_width(glyph.ch) {
+                        let size_i32 = glyph.size as i32;
+                        let slot = fonts.advance_width(&glyph.metric_font, glyph.ch, size_i32);
+                        match fonts.drawn_advance(&glyph.metric_font, glyph.ch, size_i32) {
+                            Some(real)
+                                if slot > 0.0
+                                    && real > slot
+                                    && real.is_finite()
+                                    && slot.is_finite() =>
+                            {
+                                let raw = slot / real;
+                                if (1.0 - raw) <= 1e-9 {
+                                    (1.0, false)
+                                } else if raw < GLYPH_SCALE_X_FLOOR {
+                                    (GLYPH_SCALE_X_FLOOR, true)
+                                } else {
+                                    (raw, false)
+                                }
+                            }
+                            _ => (1.0, false),
+                        }
+                    } else {
+                        (1.0, false)
+                    };
+                if floor_hit {
+                    page.glyph_scale_floor_hits += 1;
+                }
                 page.glyphs.push(PlacedGlyph {
                     x,
                     baseline,
@@ -4190,6 +4236,7 @@ fn place_atom(
                     font: glyph.font.clone(),
                     cluster: glyph.cluster.clone(),
                     origin: PlacedGlyphOrigin::SourceText,
+                    scale_x,
                 });
             }
             advance
@@ -5270,6 +5317,7 @@ fn place_page_number(
             font: None,
             cluster: None,
             origin: PlacedGlyphOrigin::PageDecoration,
+            scale_x: 1.0,
         });
         x += step;
     }
@@ -11530,6 +11578,158 @@ mod tests {
         assert!(
             later_page > 100,
             "표가 둘째 쪽 뒤에 그려진 경우 {later_page}"
+        );
+    }
+
+    /// #618 — 대체 글꼴에서 칸보다 넓은 글리프만 `scale_x = (slot / real).max(0.70)` 으로 압축한다.
+    /// 한글(전각) · 등록 글꼴(`substituted: false`) · 칸보다 좁은 글리프는 1.0 유지, 장평/자간 무관,
+    /// `PlacedGlyph.x` 는 `scale_x` 와 완전히 무관하다.
+    #[test]
+    fn glyph_scale_x_compresses_wide_substituted_glyphs_and_clamps_floor() {
+        struct MockScaleFonts {
+            report_drawn: bool,
+        }
+        impl FontMetricsProvider for MockScaleFonts {
+            fn advance_width(&self, _font: &FontKey, ch: char, size_hwpunit: i32) -> f64 {
+                let em = size_hwpunit.max(1) as f64;
+                match ch {
+                    ':' => em * 0.215,
+                    '0' => em * 0.55,
+                    'W' => em * 0.50,
+                    'i' => em * 0.26,
+                    _ if crate::is_full_width(ch) => em,
+                    _ => em * 0.50,
+                }
+            }
+            fn has_family(&self, family: &str) -> bool {
+                family.eq_ignore_ascii_case("RegisteredFace")
+            }
+            fn drawn_advance(&self, _font: &FontKey, ch: char, size_hwpunit: i32) -> Option<f64> {
+                if !self.report_drawn {
+                    return None;
+                }
+                let em = size_hwpunit.max(1) as f64;
+                let ratio = match ch {
+                    ':' => 0.303,  // 0.215 / 0.303 ≈ 0.70957 (< 1.0, > 0.70)
+                    '0' => 0.606,  // 0.550 / 0.606 ≈ 0.90759 (< 1.0)
+                    'W' => 1.000,  // 0.500 / 1.000 = 0.500 (< 0.70 → floor 0.70)
+                    'i' => 0.200,  // real < slot → never stretches (1.0)
+                    '가' => 1.200, // full-width → never scales (1.0)
+                    _ => 0.500,
+                };
+                Some(em * ratio)
+            }
+        }
+
+        let with_drawn = MockScaleFonts { report_drawn: true };
+        let without_drawn = MockScaleFonts {
+            report_drawn: false,
+        };
+
+        // 1) 대체 글꼴(기본 CharShape): 장평 80% · 자간 -10% 여도 scale_x 는 slot/real 만 본다.
+        let mut doc = doc_with(vec![Block::Paragraph(para("가:0Wi"))]);
+        doc.char_shapes[0].ratio = PerScript::uniform(80);
+        doc.char_shapes[0].spacing = PerScript::uniform(-10);
+
+        let placed = place_doc(&doc, &with_drawn);
+        let placed_unscaled = place_doc(&doc, &without_drawn);
+        let glyphs = &placed.pages[0].glyphs;
+        assert_eq!(glyphs.len(), 5);
+
+        let scale_of = |ch: char| glyphs.iter().find(|g| g.ch == ch).unwrap().scale_x;
+        assert_eq!(scale_of('가'), 1.0, "전각 한글은 1.0");
+        assert!(
+            (scale_of(':') - (0.215 / 0.303)).abs() < 1e-9,
+            "쌍점은 slot/real: got {}",
+            scale_of(':')
+        );
+        assert!(
+            (scale_of('0') - (0.55 / 0.606)).abs() < 1e-9,
+            "숫자는 slot/real: got {}",
+            scale_of('0')
+        );
+        assert!(
+            (scale_of('W') - 0.70).abs() < 1e-9,
+            "아주 넓은 글리프는 하한 0.70 클램프: got {}",
+            scale_of('W')
+        );
+        assert_eq!(scale_of('i'), 1.0, "real < slot 글리프는 늘리지 않는다");
+        assert_eq!(
+            placed.pages[0].glyph_scale_floor_hits, 1,
+            "하한에 걸린 글자 수(W 1건)"
+        );
+        assert_eq!(placed.glyph_scale_floor_hits(), 1);
+
+        // 캐럿/배치 x 불변: drawn_advance 유무와 무관하게 x · baseline 이 비트 동일.
+        let xs: Vec<(char, f64, f64)> = glyphs.iter().map(|g| (g.ch, g.x, g.baseline)).collect();
+        let xs_unscaled: Vec<(char, f64, f64)> = placed_unscaled.pages[0]
+            .glyphs
+            .iter()
+            .map(|g| (g.ch, g.x, g.baseline))
+            .collect();
+        assert_eq!(xs, xs_unscaled, "PlacedGlyph.x 는 scale_x 와 무관");
+
+        // 2) 등록 글꼴(has_family == true → substituted: false): 모두 1.0, floor hit 0.
+        let mut reg_doc = doc_with(vec![Block::Paragraph(para(":0W"))]);
+        reg_doc.char_shapes[0].font_family = Some("RegisteredFace".into());
+        let reg_placed = place_doc(&reg_doc, &with_drawn);
+        assert!(
+            reg_placed.pages[0].glyphs.iter().all(|g| g.scale_x == 1.0),
+            "등록 글꼴은 scale_x == 1.0 유지: {:?}",
+            reg_placed.pages[0]
+                .glyphs
+                .iter()
+                .map(|g| (g.ch, g.scale_x))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(reg_placed.glyph_scale_floor_hits(), 0);
+    }
+
+    #[cfg(feature = "shaper")]
+    #[test]
+    fn glyph_scale_x_real_font_scales_colon_and_digits_not_hangul_or_registered() {
+        let fonts = crate::RealFontMetrics::new();
+        assert!(fonts.is_real(), "번들 NanumGothic 이 로드돼야 한다");
+
+        let doc = doc_with(vec![Block::Paragraph(para("한글 13:00~17:00(4h)"))]);
+        let placed = place_doc(&doc, &fonts);
+        let glyphs = &placed.pages[0].glyphs;
+        for ch in ['한', '글'] {
+            let g = glyphs.iter().find(|g| g.ch == ch).unwrap();
+            assert_eq!(g.scale_x, 1.0, "한글 '{ch}' 는 1.0");
+        }
+        for ch in [':', '0', '1', '3'] {
+            let g = glyphs.iter().find(|g| g.ch == ch).unwrap();
+            assert!(
+                g.scale_x < 1.0 && g.scale_x >= 0.70,
+                "대체 글꼴 '{ch}' 은 [0.70, 1.0) 압축: got {}",
+                g.scale_x
+            );
+        }
+
+        // 캐럿/배치 x 불변: substituted:true 는 ApproxFontMetrics 와 같은 실측 표를 쓰므로 x 완전 일치.
+        let approx_placed = place_doc(&doc, &ApproxFontMetrics);
+        let real_xs: Vec<(char, f64)> = glyphs.iter().map(|g| (g.ch, g.x)).collect();
+        let approx_xs: Vec<(char, f64)> = approx_placed.pages[0]
+            .glyphs
+            .iter()
+            .map(|g| (g.ch, g.x))
+            .collect();
+        assert_eq!(real_xs, approx_xs, "scale_x 도입 뒤에도 PlacedGlyph.x 불변");
+
+        // 명시 등록 글꼴(substituted: false)은 scale_x == 1.0 유지.
+        let font_path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/fonts/NanumGothic-Regular.ttf"
+        );
+        let bytes = std::fs::read(font_path).expect("번들 NanumGothic 읽기");
+        let reg_fonts = crate::RealFontMetrics::from_registry(&[("RegisteredNanum".into(), bytes)]);
+        let mut reg_doc = doc_with(vec![Block::Paragraph(para("13:00"))]);
+        reg_doc.char_shapes[0].font_family = Some("RegisteredNanum".into());
+        let reg_placed = place_doc(&reg_doc, &reg_fonts);
+        assert!(
+            reg_placed.pages[0].glyphs.iter().all(|g| g.scale_x == 1.0),
+            "등록 글꼴(substituted: false)은 scale_x == 1.0"
         );
     }
 }

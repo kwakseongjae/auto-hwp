@@ -1,7 +1,7 @@
 //! Layout result + paint IR contract.
 //!
 //! The render contract is the **paint IR** (`PageLayerTree`), pinned to schema
-//! version 1 (rhwp's PageLayerTree is additive-only at schemaVersion 1). We consume
+//! version 2 (`PaintOp::Glyph.scale_x` added in #618). We consume
 //! the layer tree — NOT rhwp's SVG string — so our canvas owns paint and the
 //! typography subsystem stays separable.
 
@@ -84,8 +84,9 @@ pub struct LineSeg {
     pub font_size: f64,
 }
 
-/// We pin the paint IR to this schema version and assert on it (additive-only).
-pub const PAINT_SCHEMA_VERSION: u32 = 1;
+/// We pin the paint IR to this schema version and assert on it.
+/// Bumped 1 → 2 in #618 when `PaintOp::Glyph.scale_x: f64` was added (Rust enum field change).
+pub const PAINT_SCHEMA_VERSION: u32 = 2;
 
 /// Resolution-independent paint IR (page-top-left, px). Every render backend
 /// (Canvas/WebGL/Skia) replays this — guaranteeing screen == export.
@@ -124,6 +125,10 @@ pub enum PaintOp {
     /// of `ch` — used for Hanyang-PUA 옛한글, whose one full-width cell (`ch` = the metric proxy '가')
     /// draws as a KS X 1026-1 첫가끝 자모 시퀀스 so an OFL font can shape the syllable. Additive:
     /// `None` (every ordinary glyph) draws `ch` exactly as before.
+    /// `scale_x` (issue #618): drawing-only horizontal scale factor anchored at the glyph's left
+    /// edge `x` (`1.0` = unscaled; `< 1.0` compresses a substituted face's wider glyph to fit its
+    /// layout slot without shifting `x` or reflowing). Backends that ignore `scale_x` fall back to
+    /// the pre-#618 unscaled behavior.
     Glyph {
         x: f64,
         y: f64,
@@ -134,6 +139,7 @@ pub enum PaintOp {
         italic: bool,
         font: Option<String>,
         cluster: Option<String>,
+        scale_x: f64,
     },
     /// A box: `fill = Some(color)` paints a filled rect (shading); `None` strokes the outline
     /// (cell/line border).

@@ -1,7 +1,7 @@
 //! Our own renderer — the browser-independent fidelity surface.
 //!
 //! Pipeline: a laid-out [`SemanticDoc`] (paginated + positioned by [`hwp_typeset::place_doc`]) →
-//! [`PaintOp`]s in a [`PageLayerTree`] (paint IR, schemaVersion 1) → a [`PaintSink`] backend. The IR
+//! [`PaintOp`]s in a [`PageLayerTree`] (paint IR, schemaVersion 2) → a [`PaintSink`] backend. The IR
 //! is the contract; this crate ships one real producer ([`render_page`]) and one real sink
 //! ([`SvgSink`] → one `<svg>` per page). Both replay the SAME IR, so screen == export.
 //!
@@ -136,6 +136,7 @@ fn lower_page(pg: &PlacedPage) -> PageLayerTree {
             italic: g.italic,
             font: g.font.clone(),
             cluster: g.cluster.clone(),
+            scale_x: g.scale_x,
         });
     }
     // 5) Text underline rules (#405) — after the glyphs, through the same styled-line op the cell borders
@@ -341,7 +342,7 @@ fn esc(s: &str) -> String {
 impl PaintSink for SvgSink<'_> {
     fn paint(&mut self, op: &PaintOp) {
         match op {
-            PaintOp::Glyph { x, y, ch, size, color, bold, italic, font, cluster } => {
+            PaintOp::Glyph { x, y, ch, size, color, bold, italic, font, cluster, scale_x } => {
                 // One <text> per glyph: we own the x, so no font-kerning surprise. Skip whitespace.
                 if ch.is_whitespace() {
                     return;
@@ -379,11 +380,21 @@ impl PaintSink for SvgSink<'_> {
                 };
                 let weight = if *bold { " font-weight=\"700\"" } else { "" };
                 let style = if *italic { " font-style=\"italic\"" } else { "" };
+                let x_px = px(*x);
+                let y_px = px(*y);
+                let transform =
+                    if scale_x.is_finite() && *scale_x > 0.0 && (*scale_x - 1.0).abs() > 1e-6 {
+                        let nx = if x_px.abs() < 0.005 { 0.0 } else { -x_px };
+                        let ny = if y_px.abs() < 0.005 { 0.0 } else { -y_px };
+                        format!(
+                            " transform=\"translate({x_px:.2} {y_px:.2}) scale({scale_x:.4} 1) translate({nx:.2} {ny:.2})\""
+                        )
+                    } else {
+                        String::new()
+                    };
                 self.body.push_str(&format!(
-                    "<text x=\"{x:.2}\" y=\"{y:.2}\" font-size=\"{sz:.2}\" \
-                     font-family=\"{fam}\"{weight}{style} fill=\"{fill}\">{s}</text>",
-                    x = px(*x),
-                    y = px(*y),
+                    "<text x=\"{x_px:.2}\" y=\"{y_px:.2}\" font-size=\"{sz:.2}\" \
+                     font-family=\"{fam}\"{weight}{style}{transform} fill=\"{fill}\">{s}</text>",
                     sz = px(*size),
                 ));
             }
@@ -1316,5 +1327,48 @@ mod tests {
                 .layout(doc, &ApproxFontMetrics)
                 .unwrap()
         }
+    }
+
+    #[test]
+    fn svg_sink_glyph_scale_x_emits_transform_and_keeps_unit_scale_byte_identical() {
+        let make_tree = |scale_x: f64| PageLayerTree {
+            schema_version: PAINT_SCHEMA_VERSION,
+            width: 15_000.0,
+            height: 22_500.0,
+            ops: vec![PaintOp::Glyph {
+                x: 7_500.0,
+                y: 15_000.0,
+                ch: ':',
+                size: 1_000.0,
+                color: Color::default(),
+                bold: false,
+                italic: false,
+                font: None,
+                cluster: None,
+                scale_x,
+            }],
+        };
+
+        // scale_x == 1.0: 이전 출력과 바이트 동일(transform 속성 없음).
+        let unscaled = SvgSink::svg_for(&make_tree(1.0));
+        let expected_unscaled = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200.00\" height=\"300.00\" \
+             viewBox=\"0 0 200.00 300.00\">\
+             <rect x=\"0\" y=\"0\" width=\"200.00\" height=\"300.00\" fill=\"#FFFFFF\"/>\
+             <text x=\"100.00\" y=\"200.00\" font-size=\"13.33\" font-family=\"NanumGothic, sans-serif\" fill=\"#000000\">:</text>\
+             </svg>";
+        assert_eq!(unscaled, expected_unscaled);
+
+        // scale_x != 1.0: 글자 왼쪽 x 기준 가로 비율 변환을 싣고 x/y 는 그대로 둔다.
+        let scaled = SvgSink::svg_for(&make_tree(0.75));
+        assert!(
+            scaled.contains(
+                "transform=\"translate(100.00 200.00) scale(0.7500 1) translate(-100.00 -200.00)\""
+            ),
+            "scaled SVG must carry horizontal scale transform around (x, y): {scaled}"
+        );
+        assert!(
+            scaled.contains("<text x=\"100.00\" y=\"200.00\""),
+            "x/y attributes remain unchanged: {scaled}"
+        );
     }
 }

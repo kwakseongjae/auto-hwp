@@ -120,6 +120,14 @@ impl hwp_model::prelude::FontMetricsProvider for WithFamilies {
             .iter()
             .any(|f| f.trim().eq_ignore_ascii_case(family.trim()))
     }
+    fn drawn_advance(
+        &self,
+        font: &hwp_model::prelude::FontKey,
+        ch: char,
+        size_hwpunit: i32,
+    ) -> Option<f64> {
+        self.inner.drawn_advance(font, ch, size_hwpunit)
+    }
 }
 
 /// Render every page of `doc` through OUR OWN engine (`place_doc` → paint IR → `SvgSink`), one
@@ -4655,5 +4663,59 @@ mod tests {
         );
         assert_eq!((hit.section, hit.block, hit.row, hit.col), (0, 1, 1, 0));
         assert!(!hit.nested, "a plain cell is not nested");
+    }
+
+    /// #618 — 대체 글꼴에서 쌍점 · 숫자 등이 `scale_x < 1.0` 으로 압축돼 그려져도 캐럿 `x` 와
+    /// 히트테스트는 `PlacedGlyph.x` · 조판 advance 기준 그대로다.
+    #[test]
+    fn body_caret_x_matches_placed_glyph_x_when_scale_x_is_compressed() {
+        use hwp_model::prelude::*;
+
+        let text = "한글 13:00~17:00(4h)";
+        let mut doc = SemanticDoc::default();
+        doc.char_shapes.push(CharShape::default());
+        doc.para_shapes.push(ParaShape::default());
+        doc.sections.push(Section {
+            blocks: vec![Block::Paragraph(Paragraph {
+                runs: vec![Run {
+                    char_shape: 0,
+                    content: vec![Inline::Text(text.into())],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })],
+            ..Default::default()
+        });
+        let fonts = own_render_fonts();
+        let placed = place(&doc, &[]);
+        #[cfg(feature = "shaper")]
+        assert!(
+            placed.pages[0]
+                .glyphs
+                .iter()
+                .any(|g| g.ch == ':' && g.scale_x < 1.0),
+            "shaper 경로에서 쌍점은 실제로 압축(scale_x < 1.0)돼야 한다"
+        );
+        let mut glyphs = placed.pages[0].glyphs.iter();
+        for (offset, ch) in text.chars().enumerate() {
+            let c = body_caret_rect_placed(&doc, &placed, fonts.as_ref(), 0, 0, 0, offset)
+                .unwrap_or_else(|| panic!("오프셋 {offset} 캐럿 없음"));
+            if ch == ' ' {
+                continue;
+            }
+            let g = glyphs.next().expect("놓인 글자");
+            assert_eq!(g.ch, ch);
+            assert!(
+                (c.x * HWPUNIT_PER_PX - g.x).abs() < 0.5,
+                "오프셋 {offset}('{ch}', scale_x={}): 캐럿 x {} ≠ PlacedGlyph.x {}",
+                g.scale_x,
+                c.x * HWPUNIT_PER_PX,
+                g.x
+            );
+            let hit =
+                body_text_hit_placed(&doc, &placed, fonts.as_ref(), 0, c.x + 0.1, c.y + c.h / 2.0)
+                    .expect("클릭 히트");
+            assert_eq!(hit.offset, offset, "오프셋 {offset}('{ch}') 왕복 히트");
+        }
     }
 }
