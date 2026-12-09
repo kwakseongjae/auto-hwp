@@ -3709,15 +3709,21 @@ mod tests {
             );
         }
 
-        // 줄 경계 빈칸(오프셋 30)은 둘째 줄 머리(x 0)에 있고, 그 뒤 글자(31)와 같은 줄이다(리뷰 r2 「참고 2」).
+        // 줄 경계 빈칸(오프셋 30)은 첫 줄 끝에 매달리고(#610 — 줄 끝 공백은 폭에 안 세고 줄 끝에 둔다), 그 뒤
+        // 글자(31)가 둘째 줄 머리다. 한컴도 줄 끝 공백을 줄 끝에 둔다(줄 끝 위치 지표 · 한컴 PDF 28쌍).
         let text = format!("{} {}", "가".repeat(30), "가".repeat(9));
         let doc = shape_text_para_doc(30_000, &text, None);
         let space = body_caret_rect(&doc, 0, 0, 0, 30).expect("줄 경계 빈칸 캐럿");
         let next = body_caret_rect(&doc, 0, 0, 0, 31).expect("빈칸 뒤 글자 캐럿");
         let first = body_caret_rect(&doc, 0, 0, 0, 0).expect("첫 글자 캐럿");
-        assert!(space.y > first.y, "빈칸은 둘째 줄");
-        assert_eq!(space.y, next.y, "빈칸과 뒤 글자는 같은 줄");
-        assert!(space.x.abs() < 0.01, "빈칸 캐럿 x {} — 줄 머리", space.x);
+        assert_eq!(space.y, first.y, "빈칸은 첫 줄 끝에 매달림");
+        assert!(next.y > first.y, "빈칸 뒤 글자는 둘째 줄");
+        assert!(
+            next.x.abs() < 0.01,
+            "빈칸 뒤 글자 캐럿 x {} — 둘째 줄 머리",
+            next.x
+        );
+        assert!(space.x > 0.0, "빈칸 캐럿 x {} — 첫 줄 끝쪽", space.x);
 
         // 도형 바로 뒤 빈칸은 도형 오른쪽(30,000)에서 시작한다 — 줄 머리(0)가 아니다.
         let doc = shape_text_para_doc(30_000, " 가", None);
