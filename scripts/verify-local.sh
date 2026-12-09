@@ -107,7 +107,9 @@ hwpx_check() { cargo run -q -p auto-hwp-cli --features "shaper rhwp" -- layout-c
 #    문단 사이에 더 붙어 쪽이 는다 — 손실 입력이 키운 값이다(파서가 잘못 읽은 것이 아니다). 같은 문서의 benchmark1.hwp 는 18==18 그대로이고 표 47개 행 예약도 하나도 안 바뀐다. 한컴 PDF 대조(공개 3쌍)는
 #    줄 세로 오차 중앙 11.6→10.3pt 로 줄었다.
 HWPX_MAIN=benchmarks/benchmark1.hwpx
-HWPX_MAIN_PAGES=32
+#    2026-12-09(#610) 32→33: 글자 폭 표 · 줄 나눔 기준(어절 보존 · 줄 끝 공백 매달기)으로 이 손실 변환본의 줄이 늘었다(본문 줄 349→352,
+#    정확 92.9→92.0%, 한컴 저장 줄 오라클 325 에서 3줄 멀어짐). 이 변환본 한 건은 좋아지지 않았다 — 같은 문서의 .hwp 는 18==18 · 셀 줄 정확 일치가 좋아졌다.
+HWPX_MAIN_PAGES=33
 HWPX_MAIN_EXACT_MIN=89.5
 HWPX_MAIN_W1_MIN=98.2
 out=$(hwpx_check "$HWPX_MAIN")
