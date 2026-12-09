@@ -3311,7 +3311,10 @@ mod tests {
         )) else {
             return; // 폰트 자산이 없는 환경(체크아웃 부분) — 조용히 skip
         };
-        let doc = body_para_doc(&"가나다라마바사 abcdefg ".repeat(60), 20_000);
+        let mut doc = body_para_doc(&"가나다라마바사 abcdefg ".repeat(60), 20_000);
+        // #610: 문서가 선언한 글꼴이 호스트가 등록한 글꼴과 같을 때만 그 글꼴의 메트릭을 쓴다(대체 · 미등록 글꼴은
+        // 한컴 실측 근사 표). 그래서 이 문서는 등록 글꼴 이름을 선언해야 「주입 face 가 메트릭을 정한다」 를 잠글 수 있다.
+        doc.char_shapes[0].font_family = Some("Nanum Myeongjo".to_string());
         let injected = vec![("Nanum Myeongjo".to_string(), myeongjo)];
 
         // 화면과 같은 provider 로 조판된 PDF == 명시적으로 그 provider 를 넘긴 export 와 바이트 동일.
