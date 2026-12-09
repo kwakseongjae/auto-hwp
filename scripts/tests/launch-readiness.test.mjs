@@ -164,6 +164,17 @@ test("깨진 사이트 llms·복붙 예제·단위·CI·메타데이터를 각�
   ]) assert.equal(failed.has(id), true, id);
 });
 
+test("0.0.2 를 현재 버전처럼 안내한 문서만 잡고 0.0.23 같은 더 긴 버전은 오인하지 않는다", () => {
+  const verdict = (body) => {
+    const files = passingFiles();
+    files["docs/EMBED-GUIDE.md"] = body;
+    return auditLaunch(createMemorySource(files)).find((check) => check.id === "docs.consumer-version-truth").status;
+  };
+  assert.equal(verdict("실버전(`^0.0.23`)으로 의존한다. npm stable 0.0.23"), "pass");
+  assert.equal(verdict("실버전(`^0.0.2`)으로 의존한다"), "fail");
+  assert.equal(verdict("현재 레지스트리 실물은 `0.0.2`"), "fail");
+});
+
 test("Vercel main 자동 배포는 push를 production으로 정규화해야 한다", () => {
   const files = passingFiles();
   files[".github/workflows/vercel-deploy.yml"] =
