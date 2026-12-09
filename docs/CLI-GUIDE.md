@@ -70,7 +70,7 @@ for f in *.hwp; do auto-hwp export-pdf "$f" -o "${f%.hwp}.pdf"; done
 |---|---|---|
 | `own-render <파일>` | **우리 엔진**으로 조판해 페이지 SVG 생성(페이지당 파일 1개) | `--page <N>`(생략=전체) · `--out <경로>`(기본 `page.svg`) |
 | `export-html <파일>` | 자체 완결 HTML 1개 — 브라우저가 다시 흘려 배치(픽셀 동일 아님) | `-o/--out <경로>`(기본 `out.html`) |
-| `export-pdf <파일>` | 우리 조판 그대로 PDF — 한글 폰트 임베드·서브셋 | `-o/--out <경로>`(기본 `out.pdf`) · `--features pdf` 필요 |
+| `export-pdf <파일>` | 우리 조판 그대로 PDF — 한글 폰트 임베드·서브셋 | `-o/--out <경로>`(기본 `out.pdf`) · `--visual-regions <경로>`(배치 기준 텍스트·표·이미지·개체 영역 schema v1 사이드카, 본문 미포함·후보 SHA 결합) · `--font-registry <경로>`(schema v1 로컬 폰트 레지스트리 매니페스트, SHA-256 고정 TTF/OTF 명시·시스템 스캔 없음, [FONT-REGISTRY](./FONT-REGISTRY.md)) · `--font-report <경로>`(본문·경로 비포함 폰트 실현 리포트, `--font-registry` 필요) · `--features pdf` 필요 |
 | `render <파일>` | rhwp 부트스트랩 렌더(대조용) | `--page <N>` · `--out <경로>` · `--features rhwp` 필요 |
 | `view <파일>` | 전 페이지를 한 장의 미리보기 HTML로 | `--out <경로>`(기본 `view.html`) · `--features rhwp` 필요 |
 
@@ -105,7 +105,8 @@ soffice가 없으면 조용히 건너뛴다.
 
 | 명령 | 하는 일 |
 |---|---|
-| `layout-check <파일>` | production parser+우리 조판 vs 한컴 stored lineseg 대조(쪽수·본문/셀 문단 줄수). `--json`은 점수 배열(코퍼스 스윕). `--rows <섹션>/<블록>`은 표 행 높이, `--cells <섹션>/<블록>\|all`은 셀 불일치 폭·padding을 감사. 한컴 저작 HWPX도 production parser를 타며, lineseg cache가 없으면 **채점 불가**(0점 아님). 점수는 한/글 참값이 아니라 저장 lineseg 회귀 잠금. `--features rhwp` 필요 |
+| `layout-check <파일...>` | production parser+우리 조판 vs 한컴 stored lineseg 대조(쪽수·본문/셀 문단 줄수). `--json`은 점수 배열(코퍼스 스윕). `--rows <섹션>/<블록>`은 표 행 높이, `--cells <섹션>/<블록>\|all`은 셀 불일치 폭·padding을 감사(`--every-cell`은 `--cells`와 함께 일치 셀까지 전부 TSV 출력, 본문 미포함). `--pages`는 쪽별 사용·본문·남는 높이(`--rows`/`--cells`와 병용 불가), `--rendered`는 저장 `lineseg` 없는 문서를 rhwp 실제 렌더 기하(baseline 개수)로 진단(`--rows`/`--cells`/`--pages`/`--json`과 병용 불가), `--page-starts`는 쪽 시작 위치를 우리 흐름 vs 저장 `lineseg`로 대조해 일치 줄 수·최대 어긋남(쪽) 출력(`--json` 지원·다단 문서 제외, `--rows`/`--cells`/`--pages`/`--rendered`와 병용 불가). 한컴 저작 HWPX도 production parser를 타며, lineseg cache가 없으면 **채점 불가**(0점 아님). 점수는 한/글 참값이 아니라 저장 lineseg 회귀 잠금. `--features rhwp` 필요 |
+| `tag-layout <파일...>` | 파일에 실제 존재하는 조판 요소를 태깅해 표준출력 JSON 배열로 출력(production parser 사용, HWPX는 원본 XML도 스캔). 바이너리 `.hwp`는 `--features rhwp` 필요 |
 | `fidelity [파일]` | 충실도 게이트 전제조건 점검 + 가능하면 기준 렌더와 비교 |
 | `oracle <파일>` | LibreOffice + H2Orestart로 기준 PDF 생성 (`--out <디렉토리>`) |
 | `verify-convert <파일>` | 원본 `.hwp`와 변환 `.hwpx`를 나란히 렌더한 HTML로 육안 대조. `--features rhwp` 필요 |
@@ -115,7 +116,7 @@ soffice가 없으면 조용히 건너뛴다.
 ## 정직 고지 (엔진 공통)
 
 - 암호(password) 걸린 `.hwp`는 **열지 못한다** — 정직하게 거부한다. 배포용(DRM) 문서는 복호해서 연다.
-- **PDF의 수식·차트는 자리표시 상자**로 나간다(화면·HTML은 실제로 그린다). 해당 요소가 있으면 미리 알려라.
+- **PDF의 수식·차트**는 `PaintOp::Image.svg`가 채워진 경우 PDF 벡터로 나간다. 지원하지 않는 SVG 요소일 때만 자리표시 상자와 함께 진단(`diagnostics`)을 남긴다.
 - 저장 포맷은 **HWPX**다. `.hwp`로 다시 저장하는 경로는 없다. `.hwp`를 입력하면 산출물은 변환본이라
   쪽 나눔·표 너비가 원본과 달라질 수 있다(HWPX 입력은 고치지 않은 영역이 바이트 그대로 보존된다).
 - 함초롬 등 상용 서체는 번들하지 않으며 OFL 대체(나눔 계열)로 렌더된다.

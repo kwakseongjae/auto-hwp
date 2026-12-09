@@ -26,15 +26,17 @@
 5. [docs/CLI-GUIDE.md](docs/CLI-GUIDE.md) / [docs/MCP-GUIDE.md](docs/MCP-GUIDE.md) — 터미널 바이너리 / 로컬 MCP 서버.
 6. [docs/BULK-GUIDE.md](docs/BULK-GUIDE.md) — 양식 1개 + 명단 N행 → 완성본 N부(규칙 기반, LLM 호출 0회).
 
-## npm 패키지 4종 (전부 0.0.4, Apache-2.0)
+## npm 패키지 4종 (전부 0.0.23, Apache-2.0)
 
 - `@auto-hwp/engine` — L1. wasm 엔진. 열기·조판(px)·페이지 SVG·Intent 적용·undo·export(PDF/HTML/HWPX).
   폰트 0개 번들, LLM 0, 키 0. 브라우저 **및 Node/Bun**에서 동작.
   진입점: `initEngine` / `HwpDoc.open` / `sanitizeSvg` / `EngineWorkerClient`(브라우저 전용).
-- `@auto-hwp/editor-core` — L2. 헤드리스 코어(DocSession·SelectionModel·EditController). React·DOM 0.
+- `@auto-hwp/editor-core` — L2. 헤드리스 코어(DocSession·SelectionModel·EditController·EditPolicy,
+  `EngineAdapter` 42메서드). React·DOM 0.
 - `@auto-hwp/ai-protocol` — L2'. 벤더 중립 LLM 프로토콜(buildDocContext R5 펜스 · buildSystemPrompt ·
   validateRequest/validateResponse). fetch 0, 키 0 — **서버 프록시와 클라이언트가 같은 모듈을 import**.
-- `@auto-hwp/react` — L3. `<HwpWorkspace/>` + 오버레이·리본·패널 슬롯. peer: react/react-dom ≥18.
+- `@auto-hwp/react` — L3. `<HwpWorkspace/>` + `WorkspaceHandle`/`useWorkspaceState` + 오버레이·리본·패널 슬롯.
+  peer: react/react-dom ≥18.
 
 레이어 경계의 정본은 [docs/SDK-LAYERS.md](docs/SDK-LAYERS.md).
 
@@ -52,9 +54,12 @@
 
 - [docs/WHY.md](docs/WHY.md) — 왜 자체 엔진인가.
 - [docs/LICENSE-POLICY.md](docs/LICENSE-POLICY.md) — 함초롬/한컴 서체는 **재배포 불가**. OFL 서체만 서빙하라.
+- [docs/FONT-CATALOG.md](docs/FONT-CATALOG.md) · [docs/FONT-REGISTRY.md](docs/FONT-REGISTRY.md) — OFL 폰트 카탈로그 8종 · CLI 결정적 로컬 폰트 레지스트리(schema v1).
 - [docs/FIDELITY.md](docs/FIDELITY.md) · [docs/BENCHMARK.md](docs/BENCHMARK.md) — 충실도 실측과 게이트(쪽수 8==8 / 18==18).
-- 알려진 제약: 암호 걸린 `.hwp` 미지원(정직 거부) · PDF의 수식·차트는 자리표시 상자 · 저장 포맷은 HWPX
-  (`.hwp` 재저장 경로 없음) · 폰트는 번들하지 않고 호스트가 주입.
+- [CHANGELOG.md](CHANGELOG.md) — 0.x 버저닝 정책과 릴리스별 파괴 변경·마이그레이션 기록.
+- 알려진 제약: 암호 걸린 `.hwp` 미지원(정직 거부) · PDF의 수식·차트는 `PaintOp::Image.svg`가 채워진 경우 벡터로
+  내보내며 지원하지 않는 SVG일 때만 자리표시 상자 + 진단(`diagnostics`) · 저장 포맷은 HWPX(`.hwp` 재저장 경로 없음) ·
+  폰트는 번들하지 않고 호스트가 주입.
 
 ## 기여 · 검증
 

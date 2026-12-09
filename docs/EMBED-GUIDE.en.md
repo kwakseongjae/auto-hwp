@@ -30,7 +30,7 @@ npm i @auto-hwp/react @auto-hwp/engine @auto-hwp/editor-core @auto-hwp/ai-protoc
 | `@auto-hwp/ai-protocol` | L2' (isomorphic) | EditRequest/Response · `buildDocContext` (prompt fencing) · validators. No fetch, no keys — shared by server and client. |
 | `@auto-hwp/react` | L3 (UI) | `<HwpWorkspace/>` + overlays. Every piece is replaceable. `peerDependencies`: react/react-dom ≥18. |
 
-`@auto-hwp/react` depends on `@auto-hwp/engine` and `@auto-hwp/editor-core` by real version (`^0.0.5`),
+`@auto-hwp/react` depends on `@auto-hwp/engine` and `@auto-hwp/editor-core` by real version (`^0.0.23`),
 so a plain registry install resolves. `@auto-hwp/ai-protocol` is installed separately because your
 server proxy imports the same module.
 
@@ -38,7 +38,7 @@ server proxy imports the same module.
 
 ## 2. Loading the wasm / worker — CDN by default, self-hosting as the override
 
-> The public stable release `0.0.5` includes the **CDN default, `onProgress`, and `prefetch()`** described
+> The public stable release `0.0.23` includes the **CDN default, `onProgress`, and `prefetch()`** described
 > here. `examples/vite-embed` deliberately keeps exercising the explicit self-hosted asset path too.
 
 ### 2.1 Default — copy nothing
@@ -66,15 +66,16 @@ const adapter = new WasmAdapter(undefined, { worker: {} });   // worker engine +
   therefore need `worker-src blob:` (§4).
 - Air-gapped / CDN-blocked deployments: go to §2.2. **The CDN is a default, not a requirement.**
 
-Historical transfer baseline measured on 2026-07-30 for `@auto-hwp/engine@0.0.2`; the current feature
-contract below targets stable `0.0.5`:
+Current `0.0.23` uncompressed wasm size (`WASM_BYTES` in `packages/engine/cdn.js`) and historical
+transfer baseline measured on 2026-07-30 for `@auto-hwp/engine@0.0.2`:
 
 | | |
 |---|---|
-| jsDelivr `content-type` / CORS | `application/wasm` / `access-control-allow-origin: *`, `expose-headers: *` |
-| Transfer size (brotli) | **2,962,776 B** (≈2.96 MB) |
-| Uncompressed size | **7,718,539 B** (≈7.72 MB) |
-| Self-hosted on GitHub Pages (gzip) | 3,145,131 B (Vite build report: gzip 3,151,674 B) |
+| `0.0.23` uncompressed size (`WASM_BYTES`) | **8,838,791 B** (≈8.84 MB) |
+| jsDelivr `content-type` / CORS (`0.0.2` measured) | `application/wasm` / `access-control-allow-origin: *`, `expose-headers: *` |
+| Transfer size (brotli, `0.0.2` measured) | **2,962,776 B** (≈2.96 MB) |
+| Uncompressed size (`0.0.2` measured) | **7,718,539 B** (≈7.72 MB) |
+| Self-hosted on GitHub Pages (gzip, `0.0.2` measured) | 3,145,131 B (Vite build report: gzip 3,151,674 B) |
 
 ### 2.2 Override — self-host the static files
 
@@ -116,9 +117,9 @@ import wasmUrl from "@auto-hwp/engine/pkg/hwp_wasm_bg.wasm?url";
 const adapter = new WasmAdapter(wasmUrl);   // worker mode still needs worker.js served statically
 ```
 
-### 2.3 Progress + prefetch (stable 0.0.5)
+### 2.3 Progress + prefetch (stable 0.0.23)
 
-The wasm is ~7.7 MB uncompressed (~3.0 MB over the wire), so the first load is visible. Two hooks:
+The wasm is ~8.84 MB uncompressed (`WASM_BYTES = 8,838,791 B` in `0.0.23`), so the first load is visible. Two hooks:
 
 ```tsx
 const adapter = new WasmAdapter(undefined, {
@@ -157,7 +158,7 @@ useEffect(() => { requestIdleCallback(() => void adapter.prefetch()); }, [adapte
 import { HwpWorkspace, WasmAdapter } from "@auto-hwp/react";
 import "@auto-hwp/react/styles.css";               // side-effect CSS — import it once, manually
 
-const adapter = new WasmAdapter();                  // 0.0.3+: CDN default (§2.1)
+const adapter = new WasmAdapter();                  // stable 0.0.23 (0.0.3+): CDN default (§2.1)
 
 <HwpWorkspace
   adapter={adapter}
@@ -201,6 +202,41 @@ shell, a global modal root).
 card layout/interaction model are ours. Real products should draw their own panel against
 `WorkspaceSidePanel` and take only the editing surface from this package. (SDK i18n — injectable
 message catalogs — is tracked as issue 077.)
+
+### 3.2 `HwpWorkspaceProps` reference (`0.0.23`)
+
+Definition: `HwpWorkspaceProps` in [`packages/react/src/components/HwpWorkspace.tsx`](../packages/react/src/components/HwpWorkspace.tsx) (2 required, 26 optional — 28 props total).
+
+| Prop | Required | Type summary | Purpose |
+|---|---|---|---|
+| `adapter` | yes | `EngineAdapter` | Backend seam (`WasmAdapter`, `TauriAdapter`, or custom) |
+| `onAiRequest` | yes | `OnAiRequest` | Host AI bridge (R6), passed to `sidePanel`; the workspace never calls it directly |
+| `document` | no | `{ bytes: Uint8Array; name?: string } \| null` | Document bytes and optional name (re-opens when `bytes` reference changes) |
+| `brand` | no | `string` | Product label in the global top toolbar |
+| `sidePanel` | no | `(api: WorkspaceSidePanel) => React.ReactNode` | Right-hand panel slot (§3.1); omit for no panel |
+| `requestFont` | no | `() => Promise<{ family: string; bytes: Uint8Array } \| null>` | On-demand TTF/OTF supplier when PDF export is requested with no font registered |
+| `fontCatalog` | no | `readonly FontCatalogEntry[]` | Curated OFL font catalog (enables the toolbar `FontPicker`) |
+| `defaultFont` | no | `{ family: string; bytes: Uint8Array } \| null` | Default face auto-registered right after opening (screen, layout, PDF) |
+| `fontUrlBase` | no | `string` | Base URL for serving catalog fonts (default `/fonts`) |
+| `injectSerifSubstitute` | no | `boolean` | Opt-in (default off): fetch and register the OFL serif substitute from `fontCatalog` for PDF serif runs |
+| `pdfPreview` | no | `boolean` | Opt-in (default off): open a browser `<iframe>` PDF preview modal instead of immediate download |
+| `enableEditing` | no | `boolean` | Opt-in (default off): enable manual editing chrome (ruler, column resize, format ribbon, in-place editor) |
+| `editable` | no | `(target: PolicyTarget) => boolean` | **#368** Host-defined edit policy; `false` targets stay read-only (blocks caret, editors, handles, and Intents) |
+| `onBeforeApply` | no | `(intents: Intent[]) => boolean \| Intent[]` | **#368** Last-line veto/rewrite hook after `editable` passes (`false` refuses, `true` allows, `Intent[]` replaces and re-checks) |
+| `preferEngineCaretEditing` | no | `boolean` | Prefer the engine glyph caret for double-click/Enter/context-menu text editing (default `false`) |
+| `formatSurface` | no | `"ribbon" \| "inspector"` | Where character/cell formatting lives (`"ribbon"` second bar vs `"inspector"` right panel) |
+| `toolbarItems` | no | `readonly WorkspaceToolbarItem[]` | Allowlist for global top toolbar controls (omit for full bar; hidden items' features/shortcuts still work) |
+| `onExport` | no | `(data: Uint8Array \| string, filename: string, mime: string) => void \| Promise<void>` | Intercept HTML/PDF export (omit for browser `<a download>`) |
+| `onOpenFile` | no | `(bytes: Uint8Array, name: string) => void \| Promise<void>` | Invoked when a `.hwp`/`.hwpx` file is dropped on the page area (image drops always insert in place) |
+| `messages` | no | `DeepPartial<WorkspaceMessages>` | Deep-merged i18n override over `koKR` (keep object reference stable) |
+| `showEditableRegions` | no | `ShowEditableRegions` | **#511** Highlight editable regions on `.hw-region` overlay (default off): `true` (cells + empty paragraphs), `"cells"`, `"emptyParagraphs"`, `"all"`, or array |
+| `regionClass` | no | `RegionClass` | **#511** Return extra CSS class (`string`) per region or `null` to skip drawing (stabilize with `useCallback`) |
+| `tabNavigation` | no | `boolean` | **#507** Opt-in (default off): Tab / Shift+Tab moves across editable targets while a glyph caret owns input |
+| `onTabNavigate` | no | `(info: { direction: 1 \| -1; current: FocusTarget \| null }) => FocusTarget \| null` | **#507** Custom Tab order (`null` stops navigation without fallback) |
+| `handleRef` | no | `React.Ref<WorkspaceHandle>` | **#482** Stable `WorkspaceHandle` ref (`null` on unmount) |
+| `onReady` | no | `(handle: WorkspaceHandle) => void` | **#482** Called once per mount with `WorkspaceHandle` (pairs with `useWorkspaceState`) |
+| `chrome` | no | `{ toolbar?: boolean; outline?: boolean; statusBar?: boolean }` | **#482** Toggle built-in chrome visibility (omit = all shown; shortcuts, canvas, and slots stay active) |
+| `className` | no | `string` | Extra CSS class on the workspace root element |
 
 ### `styles.css` is a manual import
 
@@ -296,7 +332,7 @@ The examples install the **registry** packages by default — the same path an o
 
 ```bash
 cd examples/vite-embed
-npm install              # registry @auto-hwp/* ^0.0.5 (fresh-clone path)
+npm install              # registry @auto-hwp/* install (current 0.0.23; example package.json declares ^0.0.5)
 npm run dev              # predev copies wasm/worker/fonts into public/ (self-hosted path)
 npm run test:e2e         # Playwright: upload → 8-page SVG → cell marking → mock edit → undo
 

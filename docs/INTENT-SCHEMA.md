@@ -2,7 +2,7 @@
 
 > 이슈 008 산출물. **새 프로토콜이 아니라, 지금 `crates/hwp-mcp/src/lib.rs`의 `Intent`
 > 표면을 전수 조사해 명문화**한 문서다. "코어 하나, 셸 셋"의 계약은 이 Intent JSON이며,
-> 외부 소비자(business_plan_k·에르메스·웹 SDK)가 붙기 전에 표면·버전·에러 계약을 고정한다.
+> 외부 소비자(호스트 앱·외부 에이전트·웹 SDK)가 붙기 전에 표면·버전·에러 계약을 고정한다.
 >
 > 정본(定本)은 코드다. 이 문서의 모든 예제는 스냅샷 테스트
 > `crates/hwp-mcp/tests/schema_v0.rs`가 실제로 `deserialize_intent`로 파싱하고 op-bus로
