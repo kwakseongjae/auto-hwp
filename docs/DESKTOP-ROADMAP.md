@@ -40,7 +40,7 @@ D0(#64·#51·#48)과 **D2 전부**(#140 파일연결 · #141 복구 · #142 최�
 - **`packages/platform`** — 호스트 능력 추상화. 그쪽 주석이 존재 이유를 정확히 적어 뒀다:
   *"Nothing outside `src/tauri` may import `@tauri-apps/*` — that is the whole point of the package."*
   `types.ts`(인터페이스) · `registry.ts`(`setPlatform()`) · `capabilities.ts`(`useCapability()`) · `tauri/` vs `web/`.
-  우리는 **엔진**에 대해 `EngineAdapter` 34메서드로 이걸 하지만 **호스트 능력**(파일 다이얼로그·메뉴·창·
+  우리는 **엔진**에 대해 `EngineAdapter` 42메서드로 이걸 하지만 **호스트 능력**(파일 다이얼로그·메뉴·창·
   인쇄·최근문서)에는 없다. #65 가 "normalize 를 명시적 capability-off" 로 처리된 게 그 부재의 증상이다.
 - **`packages/theme`** — `base`(surface/text/border/semantic) + `components` 2층. 테마가 플러그인 타입이다.
 
@@ -51,7 +51,7 @@ D0(#64·#51·#48)과 **D2 전부**(#140 파일연결 · #141 복구 · #142 최�
 - `VITE_SHELL=workspace`로 데스크톱이 웹과 같은 `HwpWorkspace`를 마운트한다(R10).
   **기본 off가 계약**이다 — off면 기존 뷰어와 바이트 동일, 롤백은 플래그 하나.
 - 채팅(바이브)은 op-bus Intent[] 노출 전까지 데스크톱에서 비활성.
-- TauriAdapter는 EngineAdapter 34메서드 계약을 wasm과 공유한다. D0(#64, #51 흡수)가
+- TauriAdapter는 EngineAdapter 42메서드 계약을 wasm과 공유한다. D0(#64, #51 흡수)가
   `blockRunsPath`·`tableGrid`·`docProfile`을 read-only Intent 래퍼로 배선한다. `normalize`
   2종은 명시적 capability-off(#65). 중첩 캐럿의 죽은-캐럿 가드(#48)는 임의 백엔드 omit에
   계속 유효하다.
@@ -93,10 +93,14 @@ D0(#64·#51·#48)과 **D2 전부**(#140 파일연결 · #141 복구 · #142 최�
 
 ## 2.2 D0 범위를 이렇게 좁힌 근거 (2026-08-20 인터뷰 · 실측)
 
-- 계약 `adapter.ts`는 34메서드 중 **20개가 optional**이고, `HwpWorkspace.tsx:3135`는 "`tableGrid`는 OPTIONAL(TauriAdapter엔 없음) — 없으면 앵커 `text`로 강등"이라고 **의도된 설계**로 적어 두었다. **omit 자체는 부채가 아니다.** 진짜 부채는 "omit이 조용히 죽는" 경우이고 그건 #48이 가드로 막았다.
+- 계약 `adapter.ts`는 42메서드 중 **28개가 optional**이고, `HwpWorkspace.tsx:3135`는 "`tableGrid`는 OPTIONAL(TauriAdapter엔 없음) — 없으면 앵커 `text`로 강등"이라고 **의도된 설계**로 적어 두었다. **omit 자체는 부채가 아니다.** 진짜 부채는 "omit이 조용히 죽는" 경우이고 그건 #48이 가드로 막았다.
 - 갭 5종은 동질하지 않다: 3종은 `crates/hwp-session/src/lib.rs`(`doc_profile`:317·`table_grid`:1003·`block_runs_path`:2111)에 이미 있어 얇은 배선이지만, **normalize 2종은 `crates/hwp-wasm`의 `HwpDoc` 상태머신**(`normalize_on`·`ls_baseline` + open 시 자동 적용)에만 있고 `crates/hwp-viewer`에는 참조가 **0건**이다 → 승격하면 CLI `layout-check`의 open 경로가 바뀌어 게이트를 건드릴 수 있다.
 - ⚠️ `ci.yml` 필수 3종에 pnpm·node·vitest 스텝이 **0건**이라, CI 계약 테스트는 `build-test`에 node 스텝을 신설해야 실제로 돈다.
 - §4.8 체크리스트에는 D0 갭 메서드 대응 항목이 없어 **갱신이 선행**이다. 다만 §4.8 전면 QA는 D1 게이트이지 D0가 아니다 — D0 QA는 배선한 3종의 가시 효과 확인으로 한정한다.
+
+### 지금 데스크톱이 지원하지 않는 것
+
+`EngineAdapter` 42메서드 가운데 `cellBoxes` · `applyIntents` · `tableCellFits` · `pageUsage` · `setUndoLimits` · `undoStats` 6개는 `TauriAdapter`에 구현되지 않았고 `crates/hwp-viewer/src/lib.rs`의 `generate_handler![]` 및 `hwp_mcp::Intent`에도 대응 명령이 없어 데스크톱 미지원(`DESKTOP_UNSUPPORTED`)이며, `toHwpx`의 `HwpxExportOptions`(`hwpRowHeights`) 옵션도 `TauriAdapter.toHwpx()`가 옵션 인자를 받지 않고 `export_hwpx_bytes`가 옵션 없이 `hwp_mcp::export_bytes`를 호출하므로 미지원(`DESKTOP_UNSUPPORTED_OPTIONS`)이다(지원 여부는 데스크톱 재설계 라운드에서 결정). `setNormalize` · `normalizeActive` 2개는 기존대로 명시적 capability-off(#65)다. 이 미지원 분류와 문서의 메서드 수 표기는 `packages/react/src/__tests__/desktopParity.contract.test.ts` 계약 시험이 지킨다.
 
 ## 3. 하지 말 것
 
