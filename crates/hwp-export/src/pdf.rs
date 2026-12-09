@@ -19,7 +19,7 @@
 //! `HWPUNIT_PER_PT` (1in = 7200 HWPUNIT = 72pt ⇒ 100 HWPUNIT/pt). No y-flip needed.
 
 use hwp_model::document::{Block, Inline, LineStyle, Paragraph, SemanticDoc};
-use hwp_model::font_class::{classify, FontCategory};
+use hwp_model::font_class::{bundled_face, classify, BundledFace, FontCategory};
 use hwp_model::layout::{PageLayerTree, PaintOp};
 use hwp_model::prelude::FontMetricsProvider;
 use hwp_model::types::{Color, HwpUnit};
@@ -1734,10 +1734,10 @@ fn paint_glyph(
             // embedded serif face when present; else it falls through to the bold/regular gothic body
             // (pre-058 behavior). Serif+bold now prefers an injected serif-bold (이슈 6) and only falls
             // back to the serif regular when the host injected none.
-            let is_serif = font
-                .map(|n| classify(n) == FontCategory::Serif)
-                .unwrap_or(false)
-                && f.serif.is_some();
+            let is_serif = matches!(
+                bundled_face(font, bold),
+                BundledFace::Myeongjo | BundledFace::MyeongjoBold
+            ) && f.serif.is_some();
             // 폰트 제공 (explicit-family embed): the own-render bypass stamps a REGISTERED family
             // verbatim — embed with exactly that face when we hold it; else the 058 serif/body route.
             // 이슈 6: a BOLD run first looks for that family's registered BOLD companion ("<family>

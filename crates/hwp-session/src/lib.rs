@@ -123,10 +123,11 @@ impl hwp_model::prelude::FontMetricsProvider for WithFamilies {
     fn drawn_advance(
         &self,
         font: &hwp_model::prelude::FontKey,
+        drawn_font: Option<&str>,
         ch: char,
         size_hwpunit: i32,
     ) -> Option<f64> {
-        self.inner.drawn_advance(font, ch, size_hwpunit)
+        self.inner.drawn_advance(font, drawn_font, ch, size_hwpunit)
     }
 }
 

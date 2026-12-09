@@ -4200,7 +4200,12 @@ fn place_atom(
                     if glyph.metric_font.substituted && !crate::is_full_width(glyph.ch) {
                         let size_i32 = glyph.size as i32;
                         let slot = fonts.advance_width(&glyph.metric_font, glyph.ch, size_i32);
-                        match fonts.drawn_advance(&glyph.metric_font, glyph.ch, size_i32) {
+                        match fonts.drawn_advance(
+                            &glyph.metric_font,
+                            glyph.font.as_deref(),
+                            glyph.ch,
+                            size_i32,
+                        ) {
                             Some(real)
                                 if slot > 0.0
                                     && real > slot
@@ -11604,7 +11609,13 @@ mod tests {
             fn has_family(&self, family: &str) -> bool {
                 family.eq_ignore_ascii_case("RegisteredFace")
             }
-            fn drawn_advance(&self, _font: &FontKey, ch: char, size_hwpunit: i32) -> Option<f64> {
+            fn drawn_advance(
+                &self,
+                _font: &FontKey,
+                _drawn_font: Option<&str>,
+                ch: char,
+                size_hwpunit: i32,
+            ) -> Option<f64> {
                 if !self.report_drawn {
                     return None;
                 }
@@ -11731,5 +11742,131 @@ mod tests {
             reg_placed.pages[0].glyphs.iter().all(|g| g.scale_x == 1.0),
             "등록 글꼴(substituted: false)은 scale_x == 1.0"
         );
+    }
+
+    #[cfg(feature = "shaper")]
+    #[test]
+    fn glyph_scale_x_measures_drawn_bundled_face_for_serif_and_bold() {
+        let fonts = crate::RealFontMetrics::new();
+        assert!(fonts.is_real(), "번들 글꼴이 로드돼야 한다");
+
+        let regular_key = FontKey::default();
+        let bold_key = FontKey {
+            bold: true,
+            ..FontKey::default()
+        };
+
+        // (a) 같은 글자·크기에서 명조(Some("Nanum Myeongjo"))와 고딕(None)의 drawn_advance 가 다르다.
+        for ch in ['.', '(', ':', '-', '0'] {
+            let gothic_adv = fonts
+                .drawn_advance(&regular_key, None, ch, 1000)
+                .expect("고딕 번들 면 전진 폭");
+            let myeongjo_adv = fonts
+                .drawn_advance(
+                    &regular_key,
+                    Some(hwp_model::font_class::SERIF_SUBSTITUTE),
+                    ch,
+                    1000,
+                )
+                .expect("명조 번들 면 전진 폭");
+            assert!(
+                (gothic_adv - myeongjo_adv).abs() > 1e-3,
+                "'{ch}' 의 명조({myeongjo_adv})와 고딕({gothic_adv}) drawn_advance 가 달라야 한다"
+            );
+        }
+
+        // Bold 변형이 실제로 별도 번들 면(NanumGothic-Bold / NanumMyeongjo-Bold)을 읽는다.
+        let g_reg_tick = fonts
+            .drawn_advance(&regular_key, None, '`', 1000)
+            .expect("고딕 레귤러");
+        let g_bold_tick = fonts
+            .drawn_advance(&bold_key, None, '`', 1000)
+            .expect("고딕 볼드");
+        assert!(
+            (g_reg_tick - g_bold_tick).abs() > 1.0,
+            "GothicBold 는 NanumGothic-Bold 를 읽어야 한다: reg={g_reg_tick}, bold={g_bold_tick}"
+        );
+        let m_reg_pct = fonts
+            .drawn_advance(&regular_key, Some("Nanum Myeongjo"), '%', 1000)
+            .expect("명조 레귤러");
+        let m_bold_pct = fonts
+            .drawn_advance(&bold_key, Some("Nanum Myeongjo"), '%', 1000)
+            .expect("명조 볼드");
+        assert!(
+            (m_reg_pct - m_bold_pct).abs() > 1.0,
+            "MyeongjoBold 는 NanumMyeongjo-Bold 를 읽어야 한다: reg={m_reg_pct}, bold={m_bold_pct}"
+        );
+
+        // (b) 명조 문단의 '.' '(' ':' '-' — 명조 면 전진 폭으로 scale_x 를 구해 고딕 판정과 달라진다.
+        // 번들 NanumMyeongjo-Regular 실측(em=1.0): '.' 0.2734 (>0.220), '(' 0.3652 (>0.304),
+        // ':' 0.4102 (>0.215, floor 0.70), '-' 0.6387 (>0.413, 고딕은 0.363<=0.413 이라 1.0).
+        let text = ".(:-";
+        let gothic_doc = doc_with(vec![Block::Paragraph(para(text))]);
+        let mut serif_doc = doc_with(vec![Block::Paragraph(para(text))]);
+        serif_doc.char_shapes[0].font_family = Some("함초롬바탕".into());
+
+        let gothic_placed = place_doc(&gothic_doc, &fonts);
+        let serif_placed = place_doc(&serif_doc, &fonts);
+        let gothic_glyphs = &gothic_placed.pages[0].glyphs;
+        let serif_glyphs = &serif_placed.pages[0].glyphs;
+        assert_eq!(gothic_glyphs.len(), serif_glyphs.len());
+
+        // 조판 x 위치는 고딕/명조 무관하게 불변.
+        let gx: Vec<f64> = gothic_glyphs.iter().map(|g| g.x).collect();
+        let sx: Vec<f64> = serif_glyphs.iter().map(|g| g.x).collect();
+        assert_eq!(gx, sx, "면 선택 변경이 조판 x 위치를 바꾸지 않는다");
+
+        for ch in ['.', '(', ':'] {
+            let g = gothic_glyphs.iter().find(|g| g.ch == ch).unwrap();
+            let s = serif_glyphs.iter().find(|g| g.ch == ch).unwrap();
+            assert_eq!(s.font.as_deref(), Some("Nanum Myeongjo"));
+            assert!(
+                s.scale_x < 1.0 && s.scale_x >= 0.70,
+                "명조 '{ch}' 은 칸보다 넓어 [0.70, 1.0) 압축: got {}",
+                s.scale_x
+            );
+            assert!(
+                (s.scale_x - g.scale_x).abs() > 1e-4,
+                "명조 '{ch}' scale_x({}) 는 고딕({})과 달라야 한다",
+                s.scale_x,
+                g.scale_x
+            );
+        }
+        // ':' 는 고딕(~0.7096)에서는 하한 밖이지만 명조(0.215/0.4102≈0.524)에서는 하한 0.70 에 걸린다.
+        let serif_colon = serif_glyphs.iter().find(|g| g.ch == ':').unwrap();
+        assert!(
+            (serif_colon.scale_x - 0.70).abs() < 1e-9,
+            "명조 ':' 는 하한 0.70 클램프: got {}",
+            serif_colon.scale_x
+        );
+        // '-' 는 고딕(0.363 < 0.413)에서 무변환(1.0), 명조(0.6387 > 0.413)에서 0.70 으로 압축된다.
+        let gothic_dash = gothic_glyphs.iter().find(|g| g.ch == '-').unwrap();
+        let serif_dash = serif_glyphs.iter().find(|g| g.ch == '-').unwrap();
+        assert_eq!(gothic_dash.scale_x, 1.0, "고딕 '-' 는 칸 이내라 1.0");
+        assert!(
+            (serif_dash.scale_x - 0.70).abs() < 1e-9,
+            "명조 '-' 는 칸보다 넓어 하한 0.70 압축: got {}",
+            serif_dash.scale_x
+        );
+
+        // (c) 굵은 숫자('0'..'9')는 GothicBold 면 폭(0.606em > 실측 칸 0.544..0.554em)으로 재서 압축된다.
+        let mut bold_doc = doc_with(vec![Block::Paragraph(para("0123456789"))]);
+        bold_doc.char_shapes[0].bold = true;
+        let bold_placed = place_doc(&bold_doc, &fonts);
+        for g in &bold_placed.pages[0].glyphs {
+            assert!(g.bold, "굵은 숫자 '{}' 의 bold 플래그", g.ch);
+            let size_i32 = g.size as i32;
+            let slot = fonts.advance_width(&bold_key, g.ch, size_i32);
+            let real = fonts
+                .drawn_advance(&bold_key, g.font.as_deref(), g.ch, size_i32)
+                .expect("GothicBold 전진 폭");
+            let expected = (slot / real).max(0.70);
+            assert!(
+                g.scale_x < 1.0 && (g.scale_x - expected).abs() < 1e-9,
+                "굵은 숫자 '{}' 는 GothicBold 면 폭 기준 scale_x({expected}) 여야 한다: got {}",
+                g.ch,
+                g.scale_x
+            );
+        }
     }
 }

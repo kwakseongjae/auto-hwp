@@ -42,6 +42,12 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ### 파괴 변경 (Breaking)
 
+- **`FontMetricsProvider::drawn_advance` 에 `drawn_font: Option<&str>` 인자가 늘었다 (#618).**
+  실제로 그려지는 번들 면(`PlacedGlyph.font`)으로 전진 폭을 재기 위함이다. 마이그레이션: `drawn_advance` 를 직접 구현하거나
+  호출하는 코드는 `font` 다음 자리에 `drawn_font: Option<&str>` 를 받거나 넘긴다. Rust 크레이트 전용.
+  *(EN — Breaking: `FontMetricsProvider::drawn_advance` now takes `drawn_font: Option<&str>` after `font` so advances are
+  measured on the actual drawn face; custom implementers and callers add the `drawn_font` parameter. Rust only.)*
+
 - **`PaintOp::Glyph.scale_x: f64` 필드가 늘고 `PAINT_SCHEMA_VERSION` 이 `1` → `2` 로 올랐다 (#618).**
   대체 글꼴 경로에서 칸보다 넓은 글리프의 가로 압축 비율(`1.0` = 무변환 · `[0.70, 1.0)` = 글자 왼쪽 `x` 기준 압축)을
   그리기 IR 이 전달한다. `PlacedGlyph.scale_x: f64` · `PlacedPage.glyph_scale_floor_hits: usize` 도 함께 늘었다.
@@ -63,12 +69,13 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
   호스트에 실제 글꼴이 없어 대체 글꼴(예: NanumGothic)로 그릴 때 한컴 실측 칸 폭(쌍점 0.215em · 숫자 0.55em 등)보다
   대체 글꼴 글리프가 넓어 이웃 글자와 겹치던 현상을 줄인다. 비전각(`!is_full_width`) 대체 글리프의 실제 전진 폭(`drawn_advance`)이
   조판 칸 폭보다 크면 글자 왼쪽 `x` 를 고정한 채 가로 비율 `(slot / real).max(0.70)` 으로 SVG(`transform`)와 PDF(CTM)에
-  압축해 그린다. 하한은 `0.70` 이며 조판(쪽 수 · 줄바꿈 · 글자 `x` · 캐럿 · 밑줄), 한글 · 전각, 호스트 등록 글꼴(`substituted: false`),
+  압축해 그린다. 면은 그리기 쪽과 같은 선택 함수(`bundled_face`)로 고른다. 하한은 `0.70` 이며 조판(쪽 수 · 줄바꿈 · 글자 `x` · 캐럿 · 밑줄), 한글 · 전각, 호스트 등록 글꼴(`substituted: false`),
   HTML 내보내기는 변하지 않는다.
   *(EN — Changed: on substituted faces, non-full-width glyphs wider than their measured layout slot are horizontally scaled
   to `(slot / real).max(0.70)` about their left edge `x` in SVG (`transform`) and PDF (CTM) to mimic narrower Hancom glyphs
-  and prevent neighbor overlap; layout (page count, line breaks, glyph `x`, carets, underlines), full-width/Hangul glyphs,
-  registered faces (`substituted: false`), and HTML export are unchanged.)*
+  and prevent neighbor overlap; the bundled face is chosen via the same `bundled_face` selector as drawing; layout (page count,
+  line breaks, glyph `x`, carets, underlines), full-width/Hangul glyphs, registered faces (`substituted: false`), and HTML export
+  are unchanged.)*
 
 - **문단의 줄 나눔 기준(어절/글자 · 라틴 단어/글자)을 읽고 적용하며 줄 끝 공백을 매달아, 쪽 수 · 줄바꿈이 달라질 수 있다 (#610).**
   전에는 HWPX 파서 · HWP5 자체 파서 · HWP5 rhwp lift 어느 경로도 `ParaShape.break_latin` · `break_non_latin` 을 채우지 않아

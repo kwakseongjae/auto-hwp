@@ -76,11 +76,18 @@ pub trait FontMetricsProvider {
         false
     }
 
-    /// The REAL advance (HWPUNIT, no 자간/장평) of the face that will DRAW `ch`, when it differs in kind from
-    /// the layout advance (a substituted face laid out with the measured table). `None` = unknown (default).
-    /// Used only by the drawing step to scale a wider substituted glyph horizontally into its layout slot —
-    /// layout never reads it.
-    fn drawn_advance(&self, _font: &FontKey, _ch: char, _size_hwpunit: i32) -> Option<f64> {
+    /// The REAL advance (HWPUNIT, no 자간/장평) of the face that will DRAW `ch` (identified by
+    /// `drawn_font`, i.e. `PlacedGlyph.font`, plus `font.bold`), when it differs in kind from the
+    /// layout advance (a substituted face laid out with the measured table). `None` = unknown
+    /// (default). Used only by the drawing step to scale a wider substituted glyph horizontally into
+    /// its layout slot — layout never reads it.
+    fn drawn_advance(
+        &self,
+        _font: &FontKey,
+        _drawn_font: Option<&str>,
+        _ch: char,
+        _size_hwpunit: i32,
+    ) -> Option<f64> {
         None
     }
 }
