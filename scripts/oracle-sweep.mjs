@@ -189,6 +189,9 @@ if (existsSync(jsonOut)) {
     }
     return d;
   });
+  // 이 기기에 없는 문서(공개 자료를 내려받지 않은 곳)의 항목은 위에서 커밋된 값을 그대로 둔다. `present` 도
+  // 기기마다 달라지지 않게 「점수가 있는 항목 수」로 센다 — 일부만 가진 기기에서 다시 써도 82 가 71 로 줄지 않는다.
+  generated.present = generated.documents.filter((d) => d.verdict !== "not-fetched").length;
   generated.summary = summarize(generated.documents);
   generated.by_tag = byTag(generated.documents);
   generated.lowest_axes = lowestAxes(generated.by_tag, 3);

@@ -5,6 +5,11 @@
 #
 # 사용:  scripts/verify-local.sh            # quick: Rust 전체 (fmt/clippy/test/게이트/wasm/deny)
 #        scripts/verify-local.sh --full     # + wasm 재빌드 + JS 빌드/vitest + e2e (crates·UI 접촉 시 필수)
+#
+# ⚠ 워크트리 여러 개가 CARGO_TARGET_DIR 하나를 같이 쓰면 안 된다: cargo 는 작업공간 안 크레이트의 산출물 해시를
+#   작업공간 상대 경로로 만들어, 워크트리끼리 낡은 산출물을 「신선」으로 착각한다(다른 가지의 hwp-model 로 컴파일이
+#   깨지거나, 더 나쁘게는 다른 가지의 코드로 시험이 통과한다). 워크트리마다 따로 쓴다
+#   (예: CARGO_TARGET_DIR=~/projects/.tf-hwp-target-<이슈>). 이 판정의 근거 결과는 새 target 에서 처음부터 돈 것만 쓴다.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 MODE="${1:---quick}"
