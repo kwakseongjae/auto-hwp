@@ -807,11 +807,12 @@ pub struct Table {
     /// this table declared `<hp:tbl noAdjust="1">` or came from a binary `.hwp` table with saved
     /// row heights.
     ///
-    /// #613 — Hancom PDF measurements (18 pairs · 798 cells, `fixed-height-cells`) show Hancom
-    /// treats declared `noAdjust="1"` row heights as a **floor**: rows keep the declared height
-    /// when content fits and grow to content when it overflows. Accordingly, `apply_row_overrides`
-    /// uses [`Table::row_heights`] as a floor for HWPX `noAdjust="1"` tables without stored lines,
-    /// and keeps exact height clamping only for:
+    /// #613 — Hancom PDF measurements (18 pairs · 798 cells) show Hancom treats declared
+    /// `noAdjust="1"` row heights as a **floor**: rows keep the declared height when content fits
+    /// and grow to content when it overflows. Accordingly the typesetter (`floor_row_heights`)
+    /// uses [`Table::row_heights`] as a floor for HWPX `noAdjust="1"` tables without stored lines —
+    /// growing a row only where a painting line or nested table would otherwise fall outside the
+    /// declared box — and keeps exact height clamping only for:
     /// 1. `.hwp` tables carrying [`Cell::stored_line_extent`] (where [`Table::grow_fixed_rows`]
     ///    owns Hancom's stored-line growth rule, #537), and
     /// 2. tables whose row heights the user explicitly edited (`geometry_edited && !col_widths_edited`).

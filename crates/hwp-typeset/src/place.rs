@@ -3077,6 +3077,71 @@ fn place_nested_table(
     pg.tables[table_idx].cells = placed_cells;
 }
 
+/// #613 — whether a cell box `box_h` tall would hide ink of `blocks` (the cell's stack at text width
+/// `textw`): a painting line whose baseline falls below the box (the placer drops it), or a nested table
+/// that ends below it (the placer drops it, or it paints over the next row). [`place_cell_content`]'s clip
+/// test (content taller than the box starts at the box top), so the
+/// row reserve can grow a declared-height row ONLY when the placer would otherwise drop ink. Overflow that
+/// is only blank — a trailing empty line, the last paragraph's spacing, padding — keeps the declared
+/// height: it was laid out by Hangul when the file was saved, and our stack is taller than Hangul's in many
+/// unedited cells (#370), so growing those moved pages away from it (#613: the `.hwp` → HWPX round trip
+/// gained a page).
+pub(crate) fn cell_hides_ink(
+    blocks: &[Block],
+    doc: &SemanticDoc,
+    textw: f64,
+    fonts: &dyn FontMetricsProvider,
+    box_h: f64,
+) -> bool {
+    let clip_y = box_h + 0.5;
+    if crate::cell_blocks_height(blocks, doc, textw, fonts) <= box_h {
+        return false;
+    }
+    let mut vy = 0.0;
+    for (bi, b) in blocks.iter().enumerate() {
+        let Block::Paragraph(p) = b else {
+            // A nested table below the box is not drawn; one that runs past it paints over the next row.
+            let advance = crate::cell_block_advance(blocks, bi, doc, textw, fonts);
+            let (_, host_bottom) = crate::cell_table_host_margins(blocks, bi);
+            if vy + advance - host_bottom > clip_y {
+                return true;
+            }
+            vy += advance;
+            continue;
+        };
+        if crate::cell_table_host(blocks, bi) {
+            vy += crate::cell_block_advance(blocks, bi, doc, textw, fonts);
+            continue;
+        }
+        let atoms = paragraph_atoms(p, doc, fonts);
+        let ratio = line_spacing_ratio(p, doc);
+        let ind = indent_of(p, doc, textw);
+        let lines = layout_paragraph(p, doc, ind.wrap_w, fonts);
+        for (li, ls) in lines.iter().enumerate() {
+            let start = ls.text_pos as usize;
+            let end = lines
+                .get(li + 1)
+                .map(|n| n.text_pos as usize)
+                .unwrap_or(atoms.len());
+            let paints = atoms
+                .get(start..end.min(atoms.len()))
+                .unwrap_or(&[])
+                .iter()
+                .any(ParagraphAtom::paints);
+            if paints && vy + ls.baseline > clip_y {
+                return true;
+            }
+            vy += crate::line_advance(ls, ratio);
+        }
+        if !crate::keeps_trailing_leading(blocks, bi) {
+            if let Some(last) = lines.last() {
+                vy -= crate::trailing_leading(last, ratio);
+            }
+        }
+    }
+    false
+}
+
 /// Place a cell's block content (paragraph glyphs + nested tables) inside its box `(cx,cy,cw,ch)`,
 /// vertically centered. A nested table is drawn in place (see `place_nested_table`). `ctx` + `(cell_row,
 /// cell_col)` identify WHICH cell (of which container table) these blocks belong to, so a nested table
@@ -3778,7 +3843,13 @@ pub fn table_cell_fits(
             line_capacity,
             chars_per_line,
             fixed: crate::exact_fixed_row_heights(t),
-            overflow: content_height > available_height + 0.5,
+            // #613: a declared-floor row grows exactly where ink would be dropped, so its overflow is the
+            // placer's clip test at the placed box, not the padded content height.
+            overflow: if crate::declared_floor_rows(t) {
+                cell_hides_ink(&c.blocks, doc, text_width, fonts, pc.h)
+            } else {
+                content_height > available_height + 0.5
+            },
         });
     }
     (!out.is_empty()).then_some(out)
@@ -7460,7 +7531,7 @@ mod tests {
             inner.y + 3_000.0 + 141.0 + 600.0 + body_line.baseline
         );
 
-        // 호스트 문단이 칸의 마지막이면 줄 간격도 없다: 3,000 + 282 = 3,282.
+        // 호스트 문단이 칸의 마지막이면 줄 간격도 없다: 3,000 + 282 = 3,282(안쪽 표가 1,000 칸을 넘어 행이 자란다).
         let mut last = t.clone();
         last.cells[0].blocks = vec![Block::Table(nested), Block::Paragraph(anchor)];
         last.row_heights = vec![1_000];
@@ -7468,6 +7539,45 @@ mod tests {
             crate::table_height(&last, 60_000.0, &doc, &ApproxFontMetrics),
             3_282.0 + crate::CELL_PAD
         );
+    }
+
+    /// #613 — 바닥값 표는 선언 높이를 **먼저** 깔고, 세로 병합 칸은 덮는 행의 합이 모자랄 때만 부족분을 더한다.
+    /// 거꾸로(내용으로 잰 행에 병합 칸 부족분을 먼저 더하고 바닥을 나중에) 하면, 선언 높이로 충분한 병합 칸이 마지막
+    /// 행을 키웠다(벤치마크 왕복 재열기에서 3,007 → 4,350). 그리는 줄이 칸 밖으로 밀리지 않으면 행은 그대로다.
+    #[test]
+    fn declared_floors_come_before_row_spanning_shortfall() {
+        use crate::LayoutEngine;
+        let cell = |row: usize, col: usize, row_span: usize, text: &str| Cell {
+            row,
+            col,
+            row_span,
+            blocks: vec![Block::Paragraph(para(text))],
+            ..Default::default()
+        };
+        let t = Table {
+            rows: 2,
+            cols: 2,
+            cells: vec![
+                cell(0, 0, 1, "행"),
+                cell(0, 1, 2, "가\n나"),
+                cell(1, 0, 1, "행"),
+            ],
+            col_widths: vec![1, 1],
+            row_heights: vec![3_000, 1_000],
+            fixed_row_heights: true,
+            ..Default::default()
+        };
+        let doc = doc_with_page(vec![Block::Table(t.clone())], 800_000);
+        assert_eq!(
+            crate::table_row_heights(&t, 60_000.0, &doc, &ApproxFontMetrics),
+            vec![3_000.0, 1_000.0],
+            "병합 칸(두 줄)은 선언 높이 합 4,000 에 들어간다"
+        );
+        let placed = place_doc(&doc, &ApproxFontMetrics);
+        assert_eq!(placed.pages[0].tables[0].h, 4_000.0);
+        assert!(placed.pages[0].clipped_cells.is_empty());
+        let naive = crate::NaiveLayout.layout(&doc, &ApproxFontMetrics).unwrap();
+        assert_eq!(naive.pages.len(), placed.pages.len());
     }
 
     /// #613 — 내용이 저장 높이에 들어가면 `noAdjust="1"` 표의 행 높이는 선언값 그대로(±0) 유지된다.
@@ -11105,9 +11215,16 @@ mod tests {
         };
         let mut t = fixed_height_table(1, 1_000, false);
         t.padding = Some([0, 0, 141, 141]);
+        assert_eq!(
+            row_h(&t),
+            1_000.0,
+            "#613: 저장 줄 없음 · 미편집 → 선언 높이가 바닥값 — 글 한 줄(1,000)은 들어가고 모자란 것은 여백뿐이라 그대로"
+        );
+        let mut tall = t.clone();
+        tall.cells[0].blocks = vec![Block::Paragraph(para(&["가"; 4].join("\n")))];
         assert!(
-            row_h(&t) > 1_000.0,
-            "#613: 저장 줄 없음 · 미편집 → 선언 높이가 바닥값이라 내용(1,280)만큼 자란다"
+            row_h(&tall) > 1_000.0,
+            "#613: 저장 줄 없음 · 미편집 · 글 넉 줄 → 그리는 줄이 칸 밖으로 밀리므로 내용만큼 자란다"
         );
         t.cells[0].stored_line_extent = Some(700);
         assert_eq!(row_h(&t), 1_000.0, "저장 줄 + 여백(982)이 들어감 → 정확값");

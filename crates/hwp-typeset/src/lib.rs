@@ -1601,6 +1601,9 @@ pub(crate) fn table_row_heights(
         let tw = table_cell_text_width(t, avail_w, i);
         cell_blocks_height(&c.blocks, doc, tw, fonts) + CELL_PAD
     };
+    if declared_floor_rows(t) {
+        return floor_row_heights(t, avail_w, doc, fonts, need);
+    }
     // ① 한 행짜리 셀만으로 각 행 높이를 정한다.
     for (i, c) in t.cells.iter().enumerate() {
         if c.active && c.row_span.max(1) == 1 && c.row < t.rows {
@@ -1633,6 +1636,64 @@ pub(crate) fn table_row_heights(
         }
     }
     apply_row_overrides(&mut row_h, t);
+    grow_fixed_rows(&mut row_h, t, need);
+    row_h
+}
+
+/// #613 — whether `t`'s declared row heights are FLOORS ([`floor_row_heights`]): a fixed-height table
+/// (`noAdjust="1"`) that is not exact ([`exact_fixed_row_heights`]).
+pub(crate) fn declared_floor_rows(t: &Table) -> bool {
+    t.fixed_row_heights && !exact_fixed_row_heights(t)
+}
+
+/// #613 — row heights of a declared-floor table ([`declared_floor_rows`]). Hangul keeps a declared row height
+/// and grows the row when its content no longer fits (Hancom PDF: 18 pairs · 798 cells). The declared
+/// height is Hangul's own layout of the file as saved, so a row grows only where THIS engine would
+/// otherwise drop ink at that height ([`crate::place::cell_hides_ink`] — the placer's clip test) and then
+/// to its whole content ([`table_row_heights`]' `need`); a cell whose overflow is only blank (a trailing
+/// empty line or spacing) keeps the declared height. Rows without a declared height are content-sized.
+/// Floors come FIRST, then row-spanning cells add only their shortfall to the last row they cover (the
+/// order of [`table_row_heights`] ① → ②) — the other order grew a row by a spanning cell's whole height
+/// when the rows it covers were declared tall enough.
+fn floor_row_heights(
+    t: &Table,
+    avail_w: f64,
+    doc: &SemanticDoc,
+    fonts: &dyn FontMetricsProvider,
+    need: impl Fn(usize) -> f64,
+) -> Vec<f64> {
+    let declared = |r: usize| t.row_heights.get(r).copied().unwrap_or(0).max(0) as f64;
+    let mut row_h: Vec<f64> = (0..t.rows).map(declared).collect();
+    let hides = |i: usize, box_h: f64| {
+        let tw = table_cell_text_width(t, avail_w, i);
+        crate::place::cell_hides_ink(&t.cells[i].blocks, doc, tw, fonts, box_h)
+    };
+    for (i, c) in t.cells.iter().enumerate() {
+        if !c.active || c.row_span.max(1) != 1 || c.row >= t.rows {
+            continue;
+        }
+        let r = c.row;
+        if declared(r) <= 0.0 || hides(i, declared(r)) {
+            row_h[r] = row_h[r].max(need(i));
+        }
+    }
+    let mut spans: Vec<usize> = (0..t.cells.len())
+        .filter(|&i| t.cells[i].active && t.cells[i].row_span.max(1) > 1 && t.cells[i].row < t.rows)
+        .collect();
+    spans.sort_by_key(|&i| t.cells[i].row_span);
+    for i in spans {
+        let c = &t.cells[i];
+        let end = (c.row + c.row_span.max(1)).min(t.rows);
+        if end <= c.row {
+            continue;
+        }
+        let sum: f64 = row_h[c.row..end].iter().sum();
+        let undeclared = (c.row..end).any(|r| declared(r) <= 0.0);
+        let want = need(i);
+        if want > sum && (undeclared || hides(i, sum)) {
+            row_h[end - 1] += want - sum;
+        }
+    }
     grow_fixed_rows(&mut row_h, t, need);
     row_h
 }
@@ -1851,7 +1912,7 @@ fn continued_text_row_height(
 }
 
 /// Whether `t`'s [`Table::row_heights`] act as EXACT heights (before [`Table::grow_fixed_rows`])
-/// rather than a floor (#613).
+/// rather than a floor (#613, [`declared_floor_rows`] · [`floor_row_heights`]).
 ///
 /// Hancom PDF measurements (18 pairs · 798 cells, `fixed-height-cells`) show Hancom uses declared
 /// `<hp:tbl noAdjust="1">` row heights as a **floor**: rows keep the declared height when content
@@ -1892,11 +1953,10 @@ pub(crate) fn apply_row_overrides(row_h: &mut [f64], t: &Table) {
             _ => t.stored_row_heights.get(r).copied().unwrap_or(0),
         };
         if h > 0 {
-            // #613: 한컴 PDF 실측으로 바닥값이 맞음(fixed-height-cells, 18쌍 · 798칸) — 내용이
-            // 들어가면 선언 높이 그대로, 넘치면 내용만큼 행을 키운다(이슈 080 의 "바닥이면 표가
-            // 부푼다" 전제를 수정). 단 ① 저장 줄 범위(`Cell::stored_line_extent`)가 있는 표
-            // (= `.hwp`, `Table::grow_fixed_rows` 가 이미 키우기 담당)와 ② 사용자가 행 높이를
-            // 직접 편집한 표(`geometry_edited && !col_widths_edited`)만 정확값을 유지한다.
+            // 고정 높이 표(`fixed_row_heights`)는 여기 오면 정확값이다 — ① 저장 줄 범위가 있는 표
+            // (= `.hwp`, `Table::grow_fixed_rows` 가 키우기 담당) ② 사용자가 행 높이를 직접 편집한 표.
+            // 그 밖의 고정 높이 표(HWPX `noAdjust="1"`)는 #613 바닥값 규칙(`floor_row_heights`)으로
+            // 이 함수에 오지 않는다. 나머지(드래그 리사이즈 · 자동 맞춤 표의 저장 높이)는 바닥이다.
             *slot = if exact && t.row_heights.get(r).is_some_and(|&v| v > 0) {
                 h as f64
             } else {
