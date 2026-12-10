@@ -1287,9 +1287,10 @@ pub fn unwrap_frame_table(t: &Table) -> Option<(Table, Option<CellEdge>)> {
 /// of thousands of HWPUNIT across benchmark1's page-1 checklist grid and spilled it to a 19th page
 /// (issue 020; measured in docs/BENCHMARK1-ROW-AUDIT.md). The last line's leading is empty space BELOW
 /// its ink, so dropping it from the reserve never clips the glyphs — it just tightens the row to the
-/// text the way 한글 does. Shared by both sizing twins ([`block_height`] + `place::block_height_for_place`)
-/// so the pagination reserve and the drawn cell stay in LOCKSTEP. Body pagination does NOT use this
-/// (NaiveLayout stacks body lines directly), so this change is scoped to table-cell content only.
+/// text the way 한글 does. The cell stack sizes through [`cell_block_advance`] (reserve, placer and caret
+/// walk in LOCKSTEP); this one-paragraph form stays for the tests that pin the rule. Body pagination does
+/// NOT use this (NaiveLayout stacks body lines directly), so this rule is scoped to table-cell content only.
+#[cfg(test)]
 pub(crate) fn cell_paragraph_height(
     p: &Paragraph,
     doc: &SemanticDoc,
@@ -1342,21 +1343,73 @@ pub(crate) fn cell_blocks_height(
     width: f64,
     fonts: &dyn FontMetricsProvider,
 ) -> f64 {
-    blocks
-        .iter()
-        .enumerate()
-        .map(|(i, b)| match b {
-            Block::Paragraph(p) => {
-                let (height, leading) = cell_paragraph_height_parts(p, doc, width, fonts);
-                if keeps_trailing_leading(blocks, i) {
-                    height + leading
-                } else {
-                    height
-                }
-            }
-            Block::Table(t) => table_height(t, width, doc, fonts),
-        })
+    (0..blocks.len())
+        .map(|i| cell_block_advance(blocks, i, doc, width, fonts))
         .sum()
+}
+
+/// #613 — whether `blocks[i]` is the empty host paragraph of the table right before it in a cell stack
+/// (`[Table, 표만 품은 호스트 문단]`, the HWPX parser's block order). Hangul hangs ONE line on such a host:
+/// the table sits in it. Its saved cell lines say so — every host line in the public corpus and the
+/// Hancom-authored original forms (45 of 45) is `vertsize = 표 높이 + 바깥 위 · 아래 여백`, the next paragraph
+/// starts at `vertpos + vertsize + spacing` (21 of 21) and `spacing = (비율 − 1) × 호스트 글자 크기`. So the pair
+/// takes the table plus its outer margins plus that leading — not the table, then a separate empty text line.
+/// A floating table (#544) takes no flow, so it hosts nothing here. The `.hwp` paths put the host FIRST
+/// (`[호스트, Table]`) and keep the earlier sizing — their cells carry Hangul's stored lines (#537).
+pub(crate) fn cell_table_host(blocks: &[Block], i: usize) -> bool {
+    i > 0
+        && matches!(blocks.get(i), Some(Block::Paragraph(p)) if p.is_table_anchor)
+        && matches!(blocks.get(i - 1), Some(Block::Table(t)) if !table_floats_over_text(t))
+}
+
+/// The outer margins (top, bottom) cell table `blocks[i]` takes on its host line ([`cell_table_host`]),
+/// `(0, 0)` for a table without one.
+pub(crate) fn cell_table_host_margins(blocks: &[Block], i: usize) -> (f64, f64) {
+    match blocks.get(i) {
+        Some(Block::Table(t)) if cell_table_host(blocks, i + 1) => (
+            t.outer_margin_top.max(0) as f64,
+            t.outer_margin_bottom.max(0) as f64,
+        ),
+        _ => (0.0, 0.0),
+    }
+}
+
+/// How far `blocks[i]` moves the cell cursor (HWPUNIT) — the ONE per-block formula behind
+/// [`cell_blocks_height`]. LOCKSTEP: the row reserve, the cell placer and the caret walk all advance by it.
+pub(crate) fn cell_block_advance(
+    blocks: &[Block],
+    i: usize,
+    doc: &SemanticDoc,
+    width: f64,
+    fonts: &dyn FontMetricsProvider,
+) -> f64 {
+    match &blocks[i] {
+        Block::Paragraph(p) if cell_table_host(blocks, i) => {
+            // The host line's box is the table's (counted at the table): only its leading, when a
+            // paragraph follows, and its paragraph spacing remain.
+            let ps = doc.para_shapes.get(p.para_shape);
+            let sb = ps.map(|s| s.space_before).unwrap_or(0).max(0) as f64;
+            let sa = ps.map(|s| s.space_after).unwrap_or(0).max(0) as f64;
+            let leading = if keeps_trailing_leading(blocks, i) {
+                cell_paragraph_height_parts(p, doc, width, fonts).1
+            } else {
+                0.0
+            };
+            sb + sa + leading
+        }
+        Block::Paragraph(p) => {
+            let (height, leading) = cell_paragraph_height_parts(p, doc, width, fonts);
+            if keeps_trailing_leading(blocks, i) {
+                height + leading
+            } else {
+                height
+            }
+        }
+        Block::Table(t) => {
+            let (top, bottom) = cell_table_host_margins(blocks, i);
+            table_height(t, width, doc, fonts) + top + bottom
+        }
+    }
 }
 
 /// Whether a caption participates in today's vertical table flow. Side captions are preserved in
@@ -1895,6 +1948,10 @@ fn cell_term_breakdown(
     let mut first_ratio: Option<f64> = None;
     for (index, blk) in c.blocks.iter().enumerate() {
         match blk {
+            // #613: a table's empty host paragraph adds no line of its own ([`cell_table_host`]).
+            Block::Paragraph(_) if cell_table_host(&c.blocks, index) => {
+                b.spaced += cell_block_advance(&c.blocks, index, doc, tw, fonts);
+            }
             Block::Paragraph(p) => {
                 let ps = doc.para_shapes.get(p.para_shape);
                 b.space_ba += ps.map(|s| s.space_before).unwrap_or(0).max(0) as f64;
@@ -1921,8 +1978,8 @@ fn cell_term_breakdown(
             }
             // Nested table: fold its whole height into `spaced` as one "line" so the totals reconcile
             // (it is measured, not text — the audit flags it via a jump in raw_em vs spaced).
-            Block::Table(nt) => {
-                let h = table_height(nt, tw, doc, fonts);
+            Block::Table(_) => {
+                let h = cell_block_advance(&c.blocks, index, doc, tw, fonts);
                 b.spaced += h;
                 b.raw_em += h;
                 b.lines += 1;

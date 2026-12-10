@@ -2959,7 +2959,7 @@ fn place_nested_table(
     let col_x = column_offsets(t, avail_w);
     let row_h = row_heights(t, avail_w, doc, fonts);
     // Absolute row tops (rebased to oy) — same accounting flush_fragment uses, so the drawn height equals
-    // the height block_height_for_place reserved for this nested table.
+    // the height the cell stack reserved for this nested table (`crate::cell_block_advance`).
     let mut row_top = vec![oy; t.rows + 1];
     for r in 0..t.rows {
         row_top[r + 1] = row_top[r] + row_h[r];
@@ -3111,7 +3111,7 @@ fn place_cell_content(
     for (bi, b) in blocks.iter().enumerate() {
         let Block::Paragraph(p) = b else {
             // A NESTED table (a table inside this cell): DRAW it at the current cursor — its height is
-            // already reserved in `content_h` (block_height_for_place's Table arm), so the cursor advances
+            // already reserved in `content_h` (`crate::cell_block_advance`'s Table arm), so the cursor advances
             // by the SAME amount and the pagination math is untouched. Before this, the nested table's
             // glyphs/borders were skipped entirely → the cell (e.g. the 자가진단표 wrapped in a 1×1 table)
             // rendered BLANK. Other block kinds just advance the cursor as before.
@@ -3125,15 +3125,32 @@ fn place_cell_content(
                     ancestors: ctx.cell_path(cell_row, cell_col),
                     self_block: bi,
                 };
+                // #613: a table on its host line sits below the line's outer top margin.
+                let (host_top, _) = crate::cell_table_host_margins(blocks, bi);
                 if vy < clip_y {
-                    place_nested_table(pg, nt, cx + pad_left, vy, textw, doc, fonts, &child);
+                    place_nested_table(
+                        pg,
+                        nt,
+                        cx + pad_left,
+                        vy + host_top,
+                        textw,
+                        doc,
+                        fonts,
+                        &child,
+                    );
                 } else {
                     hidden_tables += 1;
                 }
             }
-            vy += block_height_for_place(b, doc, textw, fonts);
+            vy += crate::cell_block_advance(blocks, bi, doc, textw, fonts);
             continue;
         };
+        // #613: a table's empty host paragraph hangs no line of its own — the table took it. Only its
+        // leading (when a paragraph follows) and paragraph spacing move the cursor, as the reserve does.
+        if crate::cell_table_host(blocks, bi) {
+            vy += crate::cell_block_advance(blocks, bi, doc, textw, fonts);
+            continue;
+        }
         let atoms = paragraph_atoms(p, doc, fonts);
         let align = doc
             .para_shapes
@@ -3316,9 +3333,13 @@ fn walk_cell_lines(
     let mut seg_base = 0usize; // cell-global ordinal of this model paragraph's FIRST "\n"-segment
     for (bi, b) in blocks.iter().enumerate() {
         let Block::Paragraph(p) = b else {
-            vy += block_height_for_place(b, doc, textw, fonts);
+            vy += crate::cell_block_advance(blocks, bi, doc, textw, fonts);
             continue;
         };
+        // #613 — a table's empty host paragraph (`crate::cell_table_host`) draws no line; its caret sits
+        // where the next line would start and the cursor moves exactly as `place_cell_content` moves it.
+        let host_advance = crate::cell_table_host(blocks, bi)
+            .then(|| crate::cell_block_advance(blocks, bi, doc, textw, fonts));
         let atoms = paragraph_atoms(p, doc, fonts);
         let glyphs: Vec<&GlyphInfo> = atoms
             .iter()
@@ -3408,7 +3429,14 @@ fn walk_cell_lines(
             if stop {
                 return;
             }
-            vy += crate::line_advance(ls, ratio);
+            if host_advance.is_none() {
+                vy += crate::line_advance(ls, ratio);
+            }
+        }
+        if let Some(advance) = host_advance {
+            vy += advance;
+            seg_base += nl_pos.len() + 1;
+            continue;
         }
         // Trailing-leading trim — LOCKSTEP with place_cell_content (see its comment).
         if !crate::keeps_trailing_leading(blocks, bi) {
@@ -3642,7 +3670,7 @@ pub fn cell_caret_rect_path(
 // `fixed_row_heights` tables whose row heights were explicitly edited). HWPX `<hp:tbl noAdjust="1">`
 // tables without stored lines treat declared heights as a floor (#613, matching Hancom PDF), so
 // their rows grow to fit and report `fixed: false, overflow: false`. Everything below re-runs the
-// SAME helpers the placer and the pagination reserve use (`block_height_for_place`,
+// SAME helpers the placer and the pagination reserve use (`crate::cell_block_advance`,
 // `layout_cell_paragraph`, `CELL_PAD`), so the numbers agree with what is drawn.
 
 /// One table cell's fit report, in HWPUNIT (the session layer converts to px). See [`table_cell_fits`].
@@ -4082,22 +4110,6 @@ pub fn row_offsets(
         tops[r + 1] = tops[r] + row_h[r];
     }
     tops
-}
-
-/// Laid-out height of a block at `width` — paragraph (lines×spacing + 위/아래 간격, trailing leading
-/// trimmed) or nested table. Delegates the paragraph arm to `crate::cell_paragraph_height` — the SAME
-/// helper `lib.rs::block_height` uses — so the drawn cell and the pagination reserve are LOCKSTEP by
-/// construction (no parallel formula to drift). See `cell_paragraph_height` for the last-line rationale.
-fn block_height_for_place(
-    b: &Block,
-    doc: &SemanticDoc,
-    width: f64,
-    fonts: &dyn FontMetricsProvider,
-) -> f64 {
-    match b {
-        Block::Paragraph(p) => crate::cell_paragraph_height(p, doc, width, fonts),
-        Block::Table(t) => table_height(t, width, doc, fonts),
-    }
 }
 
 /// Flat (char, size, color, underline) over a paragraph's text runs — the SAME enumeration order
@@ -7384,6 +7396,77 @@ mod tests {
             !fits[0].fixed && !fits[0].overflow,
             "행이 자라는 표는 fixed=false · overflow=false: {:?}",
             fits[0]
+        );
+    }
+
+    /// #613 — HWPX 칸 안 `[표, 표만 품은 호스트 문단, 글 문단]` 최소 재현. 한컴은 호스트 문단에 줄을 **하나만** 건다:
+    /// 줄 높이 = 표 높이 + 바깥 위 · 아래 여백, 줄 간격 = (비율 − 1) × 호스트 글자 크기(다음 문단이 있을 때만).
+    /// 한컴이 저장한 칸 줄(공개 코퍼스 · 한컴 원본 양식 45개 호스트 줄 전부 `vertsize = 표 + 바깥 위 · 아래`,
+    /// 다음 문단이 있는 21개 전부 `다음 vertpos = vertpos + vertsize + spacing`, spacing = (비율 − 1) × 글자 크기).
+    /// 전에는 호스트 문단을 빈 글 줄(1,000 + 간격 600)로 따로 세고 바깥 여백은 빼서, 한컴에서는 선언 높이에 들어가는
+    /// 칸이 바닥값 규칙에서 행을 키웠다(한컴 쌍 HS-06: 20 → 21쪽).
+    #[test]
+    fn a_nested_table_host_takes_one_line_in_a_cell_like_hangul_stores_it() {
+        use crate::LayoutEngine;
+        let mut nested = fixed_height_table(1, 3_000, false);
+        nested.outer_margin_top = 141;
+        nested.outer_margin_bottom = 141;
+        let anchor = Paragraph {
+            is_table_anchor: true,
+            runs: vec![Run {
+                char_shape: 0,
+                content: vec![],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        // 한컴: 3,000 + 282 + 600(1.6 × 1,000 − 1,000) + 1,000 = 4,882 + 칸 여백 280 = 5,162 ≤ 5,400.
+        let mut t = fixed_height_table(1, 5_400, false);
+        t.cells[0].blocks = vec![
+            Block::Table(nested.clone()),
+            Block::Paragraph(anchor.clone()),
+            Block::Paragraph(para("본문")),
+        ];
+        let doc = doc_with_page(vec![Block::Table(t.clone())], 800_000);
+        let placed = place_doc(&doc, &ApproxFontMetrics);
+        let outer = &placed.pages[0].tables[0];
+        assert_eq!(outer.h, 5_400.0, "들어가는 칸은 선언 높이 그대로");
+        assert_eq!(
+            crate::table_height(&t, 60_000.0, &doc, &ApproxFontMetrics),
+            5_400.0,
+            "예약도 같은 높이(LOCKSTEP)"
+        );
+        let naive = crate::NaiveLayout.layout(&doc, &ApproxFontMetrics).unwrap();
+        assert_eq!(naive.pages.len(), placed.pages.len());
+        assert!(placed.pages[0].clipped_cells.is_empty());
+
+        // 그리기: 안쪽 표는 호스트 줄의 바깥 위 여백 아래에, 글 줄은 호스트 줄 + 줄 간격 아래에.
+        let inner = placed.pages[0]
+            .tables
+            .iter()
+            .find(|placed_table| placed_table.h == 3_000.0)
+            .expect("안쪽 표");
+        let offset = (5_400.0 - 4_882.0) / 2.0;
+        assert_eq!(inner.y, outer.y + offset + 141.0);
+        let body_line =
+            &crate::layout_paragraph(&para("본문"), &doc, 60_000.0, &ApproxFontMetrics)[0];
+        let glyph = placed.pages[0]
+            .glyphs
+            .iter()
+            .find(|glyph| glyph.ch == '본')
+            .expect("본문 글자");
+        assert_eq!(
+            glyph.baseline,
+            inner.y + 3_000.0 + 141.0 + 600.0 + body_line.baseline
+        );
+
+        // 호스트 문단이 칸의 마지막이면 줄 간격도 없다: 3,000 + 282 = 3,282.
+        let mut last = t.clone();
+        last.cells[0].blocks = vec![Block::Table(nested), Block::Paragraph(anchor)];
+        last.row_heights = vec![1_000];
+        assert_eq!(
+            crate::table_height(&last, 60_000.0, &doc, &ApproxFontMetrics),
+            3_282.0 + crate::CELL_PAD
         );
     }
 
