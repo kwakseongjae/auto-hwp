@@ -14,12 +14,13 @@ use std::collections::HashMap;
 
 use hwp_model::prelude::*;
 
-use crate::is_full_width;
+use crate::{approx_advance_em, is_full_width};
 
 /// Advance memo, two-level so the per-glyph lookup never allocates (#350): the OUTER key is the
 /// requested family AS WRITTEN (normalization is a pure function of it, so caching by the raw name is
-/// equivalent) and is looked up by `&str`; the INNER key is `(bold, italic, char, size_hwpunit)`.
-type AdvanceCache = HashMap<String, HashMap<(bool, bool, char, i32), f64, FxBuild>, FxBuild>;
+/// equivalent) and is looked up by `&str`; the INNER key is
+/// `(bold, italic, substituted, char, size_hwpunit)`.
+type AdvanceCache = HashMap<String, HashMap<(bool, bool, bool, char, i32), f64, FxBuild>, FxBuild>;
 
 /// A tiny multiplicative (Fx-style) hasher for the advance memo. The default SipHash is DoS-resistant
 /// but was the single hottest frame of a whole-document typeset (#350); these keys are glyphs and
@@ -207,7 +208,7 @@ pub struct RealFontMetrics {
     /// Explicit host-provided faces. Unlike the legacy first-face mapping, these are selected by the
     /// requested family/style so layout and PDF realization cannot silently disagree.
     registered: Vec<RegisteredFace>,
-    /// family → (bold, italic, char, size_hwpunit) → advance HWPUNIT. See [`AdvanceCache`].
+    /// family → (bold, italic, substituted, char, size_hwpunit) → advance HWPUNIT. See [`AdvanceCache`].
     cache: RefCell<AdvanceCache>,
 }
 
@@ -323,7 +324,7 @@ impl RealFontMetrics {
     /// Base advance (no 자간/장평) in HWPUNIT — the [`FontMetricsProvider`] contract value.
     fn base_advance(&self, key: &FontKey, ch: char, size_hwpunit: i32) -> f64 {
         let em = size_hwpunit.max(1) as f64;
-        let inner_key = (key.bold, key.italic, ch, size_hwpunit);
+        let inner_key = (key.bold, key.italic, key.substituted, ch, size_hwpunit);
         if let Some(&v) = self
             .cache
             .borrow()
@@ -332,8 +333,9 @@ impl RealFontMetrics {
         {
             return v;
         }
-        let selected = self.registered_face(key);
-        let adv = if let Some(face) = selected {
+        let adv = if key.substituted {
+            approx_advance(ch, em)
+        } else if let Some(face) = self.registered_face(key) {
             if is_full_width(ch) {
                 em
             } else {
@@ -425,6 +427,7 @@ impl RealFontMetrics {
                 family: String::new(),
                 bold: cs.bold,
                 italic: cs.italic,
+                substituted: true,
             },
             ch,
             size_hwpunit,
@@ -449,16 +452,11 @@ const MAX_RATIO: u8 = 200;
 const MIN_SPACING: i8 = -50;
 const MAX_SPACING: i8 = 50;
 
-/// Per-script approximation (mirrors [`crate::ApproxFontMetrics`]): full-width ≈ 1 EM, half-width
-/// ≈ 0.5 EM, space ≈ 0.3 EM. Used as the no-font fallback and for glyphs absent from the face.
+/// Measured approximate advance (delegates to [`crate::advance_table::approx_advance_em`],
+/// shared with [`crate::ApproxFontMetrics`]). Used when `key.substituted` is true, when no font
+/// is loaded, or when a glyph is absent from the face.
 fn approx_advance(ch: char, em: f64) -> f64 {
-    if ch == ' ' || ch == '\t' {
-        em * 0.3
-    } else if is_full_width(ch) {
-        em
-    } else {
-        em * 0.5
-    }
+    em * approx_advance_em(ch)
 }
 
 /// Coarse Unicode → [`ScriptClass`] mapping for picking the per-script 자간/장평 slot. Good enough
@@ -534,6 +532,7 @@ mod tests {
                     family: String::new(),
                     bold: false,
                     italic: false,
+                    substituted: true,
                 },
                 ch,
                 1000,
@@ -546,6 +545,7 @@ mod tests {
                 family: String::new(),
                 bold: false,
                 italic: false,
+                substituted: true,
             },
             '가',
             1000,
@@ -566,10 +566,11 @@ mod tests {
             family: String::new(),
             bold: false,
             italic: false,
+            substituted: true,
         };
         assert_eq!(m.advance_width(&f, '가', 1000), 1000.0);
-        assert_eq!(m.advance_width(&f, 'a', 1000), 500.0);
-        assert_eq!(m.advance_width(&f, ' ', 1000), 300.0);
+        assert_eq!(m.advance_width(&f, 'a', 1000), 520.0);
+        assert_eq!(m.advance_width(&f, ' ', 1000), 500.0);
     }
 
     #[test]
@@ -585,6 +586,7 @@ mod tests {
                 family: String::new(),
                 bold: false,
                 italic: false,
+                substituted: false,
             },
             '한',
             1000,
@@ -685,6 +687,7 @@ mod tests {
             family: String::new(),
             bold: false,
             italic: false,
+            substituted: false,
         };
         // Hangul (EM-grid), Latin (proportional), digit, punctuation — the full advance surface.
         for ch in ['한', '가', 'A', 'i', 'W', '1', '.', '(', ')'] {
@@ -708,9 +711,10 @@ mod tests {
             family: String::new(),
             bold: false,
             italic: false,
+            substituted: false,
         };
         assert_eq!(m.advance_width(&f, '가', 1000), 1000.0);
-        assert_eq!(m.advance_width(&f, 'a', 1000), 500.0);
+        assert_eq!(m.advance_width(&f, 'a', 1000), 520.0);
     }
 
     #[test]
@@ -725,6 +729,7 @@ mod tests {
             family: String::new(),
             bold: false,
             italic: false,
+            substituted: false,
         };
         // A proportional Latin 'i' is FAR narrower than an 'W' — a Korean face packing Latin
         // near-full-width would make them nearly equal. The proportional face keeps the ratio wide.
@@ -734,5 +739,173 @@ mod tests {
         assert!(w > i * 2.0, "proportional Latin: 'W' ≫ 'i' ({w} vs {i})");
         // And Latin stays well under the full-width EM (the overflow bug was Latin ≈ 1 EM).
         assert!(i < 700.0, "proportional 'i' is narrow, got {i}");
+    }
+
+    #[test]
+    fn shaper_approx_matches_approx_font_metrics_single_source() {
+        let no_font = RealFontMetrics {
+            font: None,
+            latin: None,
+            registered: Vec::new(),
+            cache: RefCell::new(AdvanceCache::default()),
+        };
+        let real = RealFontMetrics::new();
+        let sub_key = FontKey {
+            family: "NanumGothic".into(),
+            bold: false,
+            italic: false,
+            substituted: true,
+        };
+        let no_font_key = FontKey {
+            family: String::new(),
+            bold: false,
+            italic: false,
+            substituted: false,
+        };
+        let sample = [
+            ' ', '\t', '.', ',', '(', ')', '-', '/', '0', '4', '7', '9', 'A', 'I', 'O', 'a', 'i',
+            'w', '\u{00B7}', '\u{2018}', '\u{2019}', '\u{2022}', '\u{2027}', '\u{25CB}',
+            '\u{300C}', '\u{318D}', '가', '한', '漢', '\u{03B1}',
+        ];
+        for ch in sample {
+            for size in [900, 1000, 1200] {
+                let expected = crate::ApproxFontMetrics.advance_width(&sub_key, ch, size);
+                assert_eq!(
+                    no_font.advance_width(&no_font_key, ch, size),
+                    expected,
+                    "no-font fallback must match ApproxFontMetrics for {ch:?}@{size}"
+                );
+                assert_eq!(
+                    real.advance_width(&sub_key, ch, size),
+                    expected,
+                    "substituted shaper must match ApproxFontMetrics for {ch:?}@{size}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn substituted_uses_table_while_registered_uses_font_metrics() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/fonts/NanumGothic-Regular.ttf"
+        );
+        let Ok(bytes) = std::fs::read(path) else {
+            eprintln!("skip: vendored NanumGothic not present");
+            return;
+        };
+        let m = RealFontMetrics::from_registry(&[("NanumGothic".into(), bytes)]);
+        assert!(m.has_family("NanumGothic"));
+
+        let sub_key = FontKey {
+            family: "NanumGothic".into(),
+            bold: false,
+            italic: false,
+            substituted: true,
+        };
+        let real_key = FontKey {
+            family: "NanumGothic".into(),
+            bold: false,
+            italic: false,
+            substituted: false,
+        };
+
+        // Substituted path uses the measured advance table (including space = 0.5 EM).
+        assert_eq!(m.advance_width(&sub_key, ' ', 1000), 500.0);
+        assert_eq!(m.advance_width(&sub_key, '.', 1000), 220.0);
+        assert_eq!(m.advance_width(&sub_key, '가', 1000), 1000.0);
+
+        // Non-substituted (host-registered) path uses the real font face metrics (including space).
+        let face = m.registered_face(&real_key).expect("registered face");
+        let expected_real_space = face.raw_advance(' ') / face.units_per_em * 1000.0;
+        let expected_real_dot = face.raw_advance('.') / face.units_per_em * 1000.0;
+        let got_real_space = m.advance_width(&real_key, ' ', 1000);
+        let got_real_dot = m.advance_width(&real_key, '.', 1000);
+        assert!((got_real_space - expected_real_space).abs() < 1e-9);
+        assert!((got_real_dot - expected_real_dot).abs() < 1e-9);
+        // NanumGothic's own space width differs from the 0.5 EM Hancom table value.
+        assert!(
+            (got_real_space - 500.0).abs() > 1.0,
+            "registered face space ({got_real_space}) should reflect the font, not table 500.0"
+        );
+        assert_eq!(m.advance_width(&real_key, '가', 1000), 1000.0);
+    }
+
+    #[test]
+    fn cache_does_not_mix_substituted_and_registered_advances() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/fonts/NanumGothic-Regular.ttf"
+        );
+        let Ok(bytes) = std::fs::read(path) else {
+            eprintln!("skip: vendored NanumGothic not present");
+            return;
+        };
+        let sub_key = FontKey {
+            family: "NanumGothic".into(),
+            bold: false,
+            italic: false,
+            substituted: true,
+        };
+        let real_key = FontKey {
+            family: "NanumGothic".into(),
+            bold: false,
+            italic: false,
+            substituted: false,
+        };
+
+        // Order 1: substituted first → registered second → substituted again.
+        let m1 = RealFontMetrics::from_registry(&[("NanumGothic".into(), bytes.clone())]);
+        let sub_first = m1.advance_width(&sub_key, ' ', 1000);
+        let real_second = m1.advance_width(&real_key, ' ', 1000);
+        let sub_again = m1.advance_width(&sub_key, ' ', 1000);
+        assert_eq!(sub_first, 500.0);
+        assert_eq!(sub_again, 500.0);
+        assert!(
+            (real_second - 500.0).abs() > 1.0,
+            "cache must not return substituted 500.0 for registered key (got {real_second})"
+        );
+
+        // Order 2: registered first → substituted second → registered again.
+        let m2 = RealFontMetrics::from_registry(&[("NanumGothic".into(), bytes)]);
+        let real_first = m2.advance_width(&real_key, ' ', 1000);
+        let sub_second = m2.advance_width(&sub_key, ' ', 1000);
+        let real_again = m2.advance_width(&real_key, ' ', 1000);
+        assert!((real_first - real_second).abs() < 1e-9);
+        assert!((real_again - real_first).abs() < 1e-9);
+        assert_eq!(sub_second, 500.0);
+    }
+
+    #[test]
+    fn advance_scaled_applies_ratio_and_spacing_to_space_and_period() {
+        let m = RealFontMetrics::new();
+        let default_cs = CharShape::default();
+        assert_eq!(m.advance_scaled(' ', 1000, &default_cs), 500.0);
+        assert_eq!(m.advance_scaled('.', 1000, &default_cs), 220.0);
+
+        // 장평 150% multiplies base advance; 자간 0.
+        let ratio_cs = CharShape {
+            ratio: PerScript::uniform(150),
+            ..Default::default()
+        };
+        assert!((m.advance_scaled(' ', 1000, &ratio_cs) - 750.0).abs() < 1e-9);
+        assert!((m.advance_scaled('.', 1000, &ratio_cs) - 330.0).abs() < 1e-9);
+
+        // 자간 +20% adds 0.2 EM to base advance; 장평 100%.
+        let spacing_cs = CharShape {
+            spacing: PerScript::uniform(20),
+            ..Default::default()
+        };
+        assert!((m.advance_scaled(' ', 1000, &spacing_cs) - 700.0).abs() < 1e-9);
+        assert!((m.advance_scaled('.', 1000, &spacing_cs) - 420.0).abs() < 1e-9);
+
+        // Combined: 장평 80% + 자간 −10% → base * 0.8 - 0.1 * em.
+        let both_cs = CharShape {
+            ratio: PerScript::uniform(80),
+            spacing: PerScript::uniform(-10),
+            ..Default::default()
+        };
+        assert!((m.advance_scaled(' ', 1000, &both_cs) - 300.0).abs() < 1e-9);
+        assert!((m.advance_scaled('.', 1000, &both_cs) - 76.0).abs() < 1e-9);
     }
 }

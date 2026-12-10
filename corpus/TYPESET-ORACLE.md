@@ -4,7 +4,7 @@
 >
 > 변환 .hwpx의 빈 `linesegarray`는 **채점 불가**이지 0점이 아니다.
 
-재현: `node scripts/oracle-sweep.mjs` (이슈 #72). 생성 2026-11-26. CLI: `auto-hwp layout-check --json` (features rhwp,shaper). 태그는 `corpus/typeset-coverage.json`(#71)과 조인.
+재현: `node scripts/oracle-sweep.mjs` (이슈 #72). 생성 2026-12-09. CLI: `auto-hwp layout-check --json` (features rhwp,shaper). 태그는 `corpus/typeset-coverage.json`(#71)과 조인.
 
 전수 재실행은 **로컬 전용**. CI는 `--check-committed`(요약 정합)만 본다. 기존 게이트 8==8 · 18==18 · 24==24 · 줄바꿈 98.9%+ 는 이 파일과 별개다.
 
@@ -17,26 +17,26 @@
 | 채점 불가 (lineseg 없음) | 3 |
 | 실패 | 0 |
 | 미반입 (GOV) | 0 |
-| 일치 (쪽수 + 줄 98.9%+) | 56 |
-| 줄격차 | 15 |
-| 쪽격차 | 8 |
-| 본문 줄정확 평균 (채점 가능·본문 오라클만) | 97.5% |
-| 셀 줄정확 평균 (채점 가능·셀 오라클만) | 96.9% |
+| 일치 (쪽수 + 줄 98.9%+) | 59 |
+| 줄격차 | 11 |
+| 쪽격차 | 9 |
+| 본문 줄정확 평균 (채점 가능·본문 오라클만) | 97.7% |
+| 셀 줄정확 평균 (채점 가능·셀 오라클만) | 97.6% |
 
 ## 요소별 점수 (채점 가능 문서만 — 채점 불가를 0으로 넣지 않음)
 
 | 축 | 한국어 | 태깅 | 채점가능 | 채점불가 | 쪽수일치율% | 본문 줄정확% | 셀 줄정확% |
 |---|---|---:|---:|---:|---:|---:|---:|
-| `header_footer` | 머리말/꼬리말 | 5 | 5 | 0 | 60 | 93.4 | 98.5 |
+| `header_footer` | 머리말/꼬리말 | 5 | 5 | 0 | 40 | 95.5 | 98.3 |
 | `form_control` | 폼 컨트롤 | 4 | 4 | 0 | 100 | 100 | — |
 | `mixed_orientation` | 가로세로 혼합 | 0 | 0 | 0 | — | — | — |
-| `nested_table` | 중첩 표 | 10 | 10 | 0 | 60 | 97.9 | 98.6 |
-| `multipage_table` | 다쪽 표 | 16 | 15 | 1 | 73.3 | 97.5 | 95.3 |
+| `nested_table` | 중첩 표 | 10 | 10 | 0 | 50 | 98.3 | 99 |
+| `multipage_table` | 다쪽 표 | 16 | 15 | 1 | 66.7 | 98 | 96.5 |
 | `footnote` | 각주 | 1 | 1 | 0 | 0 | 90 | 100 |
 | `multicolumn` | 다단 | 2 | 2 | 0 | 50 | 91.7 | — |
 | `chart` | 차트 | 1 | 1 | 0 | 100 | 99 | 100 |
 | `equation` | 수식 | 3 | 2 | 1 | 100 | 100 | — |
-| `shape_ole` | 도형/OLE | 33 | 33 | 0 | 87.9 | 98.7 | 97.3 |
+| `shape_ole` | 도형/OLE | 33 | 33 | 0 | 84.8 | 98.6 | 98.1 |
 
 ## 가장 낮은 요소 축 (다음 수리 티켓 근거)
 
@@ -44,27 +44,27 @@
 |---:|---|---:|---:|---:|---:|
 | 1 | `footnote` (각주) | 1 | 0 | 90 | 100 |
 | 2 | `multicolumn` (다단) | 2 | 50 | 91.7 | — |
-| 3 | `header_footer` (머리말/꼬리말) | 5 | 60 | 93.4 | 98.5 |
+| 3 | `header_footer` (머리말/꼬리말) | 5 | 40 | 95.5 | 98.3 |
 
 ## 문서별 점수
 
 | 파일 | 수집 | 판정 | 우리쪽 | 한컴쪽 | 본문 줄정확% | 셀 줄정확% | 태그 |
 |---|---|---|---:|---:|---:|---:|---|
 | `benchmarks/benchmark.hwp` | benchmark | 일치 | 8 | 8 | 98.9 | 100 | nested_table |
-| `benchmarks/benchmark1.hwp` | benchmark | 일치 | 18 | 18 | 99.2 | 98.5 | nested_table, multipage_table |
-| `benchmarks/benchmark1.hwpx` | benchmark | 쪽격차 | 32 | 25 | 92.9 | — | nested_table, multipage_table |
-| `benchmarks/benchmark2.hwp` | benchmark | 일치 | 24 | 24 | 99.7 | 98.4 | nested_table, multipage_table |
+| `benchmarks/benchmark1.hwp` | benchmark | 일치 | 18 | 18 | 99.2 | 99.8 | nested_table, multipage_table |
+| `benchmarks/benchmark1.hwpx` | benchmark | 쪽격차 | 33 | 25 | 92 | — | nested_table, multipage_table |
+| `benchmarks/benchmark2.hwp` | benchmark | 일치 | 24 | 24 | 99.7 | 99.2 | nested_table, multipage_table |
 | `corpus/hwp/draw-group.hwp` | corpus-hwp | 일치 | 1 | 1 | 100 | — | shape_ole |
 | `corpus/hwp/field-01.hwp` | corpus-hwp | 일치 | 3 | 3 | 100 | — | shape_ole |
-| `corpus/hwp/hwp-multi-001.hwp` | corpus-hwp | 줄격차 | 9 | 9 | 98.4 | 81.6 | multipage_table, shape_ole |
-| `corpus/hwp/issue_265.hwp` | corpus-hwp | 쪽격차 | 17 | 16 | 91.3 | 98 | header_footer |
+| `corpus/hwp/hwp-multi-001.hwp` | corpus-hwp | 줄격차 | 9 | 9 | 98.4 | 91.1 | multipage_table, shape_ole |
+| `corpus/hwp/issue_265.hwp` | corpus-hwp | 쪽격차 | 17 | 16 | 98.5 | 99 | header_footer |
 | `corpus/hwp/issue-505-equations.hwp` | corpus-hwp | 일치 | 4 | 4 | 100 | — | equation |
-| `corpus/hwp/k-water-rfp.hwp` | corpus-hwp | 줄격차 | 27 | 27 | 93.8 | 98 | header_footer, nested_table, multipage_table, shape_ole |
+| `corpus/hwp/k-water-rfp.hwp` | corpus-hwp | 쪽격차 | 28 | 27 | 96.6 | 96.3 | header_footer, nested_table, multipage_table, shape_ole |
 | `corpus/hwp/math-001.hwp` | corpus-hwp | 일치 | 1 | 1 | 100 | — | equation |
 | `corpus/hwp/shape-001.hwp` | corpus-hwp | 일치 | 1 | 1 | 100 | — | shape_ole |
-| `corpus/hwp/tac-img-02.hwp` | corpus-hwp | 쪽격차 | 65 | 66 | 98 | 98.8 | nested_table, multipage_table, shape_ole |
+| `corpus/hwp/tac-img-02.hwp` | corpus-hwp | 쪽격차 | 65 | 66 | 98.5 | 99.5 | nested_table, multipage_table, shape_ole |
 | `corpus/hwp/test-image.hwp` | corpus-hwp | 일치 | 5 | 5 | 100 | — | — |
-| `corpus/hwp/복학원서.hwp` | corpus-hwp | 일치 | 1 | 1 | 100 | 100 | shape_ole |
+| `corpus/hwp/복학원서.hwp` | corpus-hwp | 줄격차 | 1 | 1 | 94.1 | 100 | shape_ole |
 | `corpus/hwp/한셀OLE.hwp` | corpus-hwp | 일치 | 1 | 1 | 100 | — | shape_ole |
 | `corpus/hwpx/00_smoke_min.hwpx` | corpus-hwpx | 일치 | 1 | 1 | 100 | — | — |
 | `corpus/hwpx/footnote-01.hwpx` | corpus-hwpx | 쪽격차 | 5 | 7 | 90 | 100 | footnote |
@@ -73,19 +73,19 @@
 | `corpus/hwpx/Skeleton.hwpx` | corpus-hwpx | 일치 | 1 | 1 | 100 | — | — |
 | `corpus/hwpxlib_corpus/error/20230413/test.hwpx` | hwpxlib | 줄격차 | 2 | 2 | 47.8 | — | — |
 | `corpus/hwpxlib_corpus/error/20230426/HwpxTest1.hwpx` | hwpxlib | 일치 | 3 | 3 | 99 | 100 | chart, shape_ole |
-| `corpus/hwpxlib_corpus/error/20230728/test.hwpx` | hwpxlib | 쪽격차 | 40 | 39 | 98 | 99.3 | nested_table, multipage_table, shape_ole |
+| `corpus/hwpxlib_corpus/error/20230728/test.hwpx` | hwpxlib | 쪽격차 | 40 | 39 | 99.1 | 99.2 | nested_table, multipage_table, shape_ole |
 | `corpus/hwpxlib_corpus/error/20230809/test.hwpx` | hwpxlib | 줄격차 | 1 | 1 | 83.3 | — | header_footer, multicolumn, shape_ole |
-| `corpus/hwpxlib_corpus/error/20230818/test.hwpx` | hwpxlib | 일치 | 5 | 5 | 100 | 95.7 | nested_table, multipage_table, shape_ole |
+| `corpus/hwpxlib_corpus/error/20230818/test.hwpx` | hwpxlib | 일치 | 5 | 5 | 100 | 97.5 | nested_table, multipage_table, shape_ole |
 | `corpus/hwpxlib_corpus/error/20231219/test1.hwpx` | hwpxlib | 일치 | 1 | 1 | 100 | — | — |
 | `corpus/hwpxlib_corpus/error/20240305/2022.hwpx` | hwpxlib | 일치 | 1 | 1 | 100 | — | shape_ole |
 | `corpus/hwpxlib_corpus/error/20240416/presentation오류.hwpx` | hwpxlib | 일치 | 1 | 1 | 100 | — | — |
-| `corpus/hwpxlib_corpus/error/20240626/no_manifest.hwpx` | hwpxlib | 줄격차 | 4 | 4 | 96.2 | 75 | — |
+| `corpus/hwpxlib_corpus/error/20240626/no_manifest.hwpx` | hwpxlib | 일치 | 4 | 4 | 100 | 83.3 | — |
 | `corpus/hwpxlib_corpus/error/20240919/테스트문서.hwpx` | hwpxlib | 일치 | 1 | 1 | 100 | — | — |
 | `corpus/hwpxlib_corpus/error/20241104/mot.hwpx` | hwpxlib | 일치 | 2 | 2 | 100 | 100 | multipage_table, shape_ole |
 | `corpus/hwpxlib_corpus/error/20250523/프로젝트 계획서.hwpx` | hwpxlib | 채점불가 | — | — | — | — | multipage_table |
-| `corpus/hwpxlib_corpus/error/20250808/2015년_12월_재난안전종합상황_분석_및_전망.hwpx` | hwpxlib | 쪽격차 | 72 | 76 | 98.8 | 99.5 | header_footer, nested_table, shape_ole |
-| `corpus/hwpxlib_corpus/error/20251107/test_re.hwpx` | hwpxlib | 줄격차 | 15 | 15 | 98.1 | 87.3 | multipage_table |
-| `corpus/hwpxlib_corpus/error/20251107/test.hwpx` | hwpxlib | 줄격차 | 15 | 15 | 98.1 | 87.3 | multipage_table |
+| `corpus/hwpxlib_corpus/error/20250808/2015년_12월_재난안전종합상황_분석_및_전망.hwpx` | hwpxlib | 쪽격차 | 73 | 76 | 99.2 | 99.7 | header_footer, nested_table, shape_ole |
+| `corpus/hwpxlib_corpus/error/20251107/test_re.hwpx` | hwpxlib | 일치 | 15 | 15 | 100 | 89.4 | multipage_table |
+| `corpus/hwpxlib_corpus/error/20251107/test.hwpx` | hwpxlib | 일치 | 15 | 15 | 100 | 89.4 | multipage_table |
 | `corpus/hwpxlib_corpus/error/20260805/고정폭빈칸_문서.hwpx` | hwpxlib | 일치 | 1 | 1 | 100 | — | — |
 | `corpus/hwpxlib_corpus/error/20260806/표전체 형광색인 경우 오류.hwpx` | hwpxlib | 줄격차 | 1 | 1 | 75 | 100 | — |
 | `corpus/hwpxlib_corpus/reader_writer/ChangeTrack.hwpx` | hwpxlib | 일치 | 1 | 1 | 100 | — | — |
@@ -115,7 +115,7 @@
 | `corpus/hwpxlib_corpus/reader_writer/SimpleVideo.hwpx` | hwpxlib | 일치 | 1 | 1 | 100 | — | shape_ole |
 | `corpus/hwpxlib_corpus/tool/blank.hwpx` | hwpxlib | 일치 | 1 | 1 | 100 | — | — |
 | `corpus/hwpxlib_corpus/tool/finder/TestFinder.hwpx` | hwpxlib | 일치 | 1 | 1 | 100 | 100 | shape_ole |
-| `corpus/hwpxlib_corpus/tool/textextractor/multipara.hwpx` | hwpxlib | 줄격차 | 1 | 1 | 94.4 | — | — |
+| `corpus/hwpxlib_corpus/tool/textextractor/multipara.hwpx` | hwpxlib | 일치 | 1 | 1 | 100 | — | — |
 | `corpus/hwpxlib_corpus/tool/textextractor/ParaHead.hwpx` | hwpxlib | 일치 | 1 | 1 | 100 | — | — |
 | `corpus/hwpxlib_corpus/tool/textextractor/RectInPara.hwpx` | hwpxlib | 일치 | 1 | 1 | 100 | — | shape_ole |
 | `corpus/hwpxlib_corpus/tool/textextractor/RectInRect.hwpx` | hwpxlib | 일치 | 1 | 1 | 100 | — | shape_ole |

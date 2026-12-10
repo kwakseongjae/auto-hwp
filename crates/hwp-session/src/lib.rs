@@ -3311,7 +3311,10 @@ mod tests {
         )) else {
             return; // 폰트 자산이 없는 환경(체크아웃 부분) — 조용히 skip
         };
-        let doc = body_para_doc(&"가나다라마바사 abcdefg ".repeat(60), 20_000);
+        let mut doc = body_para_doc(&"가나다라마바사 abcdefg ".repeat(60), 20_000);
+        // #610: 문서가 선언한 글꼴이 호스트가 등록한 글꼴과 같을 때만 그 글꼴의 메트릭을 쓴다(대체 · 미등록 글꼴은
+        // 한컴 실측 근사 표). 그래서 이 문서는 등록 글꼴 이름을 선언해야 「주입 face 가 메트릭을 정한다」 를 잠글 수 있다.
+        doc.char_shapes[0].font_family = Some("Nanum Myeongjo".to_string());
         let injected = vec![("Nanum Myeongjo".to_string(), myeongjo)];
 
         // 화면과 같은 provider 로 조판된 PDF == 명시적으로 그 provider 를 넘긴 export 와 바이트 동일.
@@ -3709,15 +3712,21 @@ mod tests {
             );
         }
 
-        // 줄 경계 빈칸(오프셋 30)은 둘째 줄 머리(x 0)에 있고, 그 뒤 글자(31)와 같은 줄이다(리뷰 r2 「참고 2」).
+        // 줄 경계 빈칸(오프셋 30)은 첫 줄 끝에 매달리고(#610 — 줄 끝 공백은 폭에 안 세고 줄 끝에 둔다), 그 뒤
+        // 글자(31)가 둘째 줄 머리다. 한컴도 줄 끝 공백을 줄 끝에 둔다(줄 끝 위치 지표 · 한컴 PDF 28쌍).
         let text = format!("{} {}", "가".repeat(30), "가".repeat(9));
         let doc = shape_text_para_doc(30_000, &text, None);
         let space = body_caret_rect(&doc, 0, 0, 0, 30).expect("줄 경계 빈칸 캐럿");
         let next = body_caret_rect(&doc, 0, 0, 0, 31).expect("빈칸 뒤 글자 캐럿");
         let first = body_caret_rect(&doc, 0, 0, 0, 0).expect("첫 글자 캐럿");
-        assert!(space.y > first.y, "빈칸은 둘째 줄");
-        assert_eq!(space.y, next.y, "빈칸과 뒤 글자는 같은 줄");
-        assert!(space.x.abs() < 0.01, "빈칸 캐럿 x {} — 줄 머리", space.x);
+        assert_eq!(space.y, first.y, "빈칸은 첫 줄 끝에 매달림");
+        assert!(next.y > first.y, "빈칸 뒤 글자는 둘째 줄");
+        assert!(
+            next.x.abs() < 0.01,
+            "빈칸 뒤 글자 캐럿 x {} — 둘째 줄 머리",
+            next.x
+        );
+        assert!(space.x > 0.0, "빈칸 캐럿 x {} — 첫 줄 끝쪽", space.x);
 
         // 도형 바로 뒤 빈칸은 도형 오른쪽(30,000)에서 시작한다 — 줄 머리(0)가 아니다.
         let doc = shape_text_para_doc(30_000, " 가", None);

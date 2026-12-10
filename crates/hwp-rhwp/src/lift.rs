@@ -1510,6 +1510,26 @@ fn lift_para_shape(p: &RParaShape) -> ParaShape {
         indent: fix(p.indent),
         space_before: fix(p.spacing_before),
         space_after: fix(p.spacing_after),
+        // HWPX 경로는 rhwp 가 `break_latin_word` 원문을 싣고, HWP5 경로는 `attr1` bit 5..6
+        // (0=단어, 1=하이픈, 2=글자; 그 외 기본 KeepWord) 에 담는다.
+        break_latin: match p.break_latin_word.as_deref() {
+            Some("KEEP_WORD") => LineBreakLatin::KeepWord,
+            Some("HYPHENATION") => LineBreakLatin::Hyphenation,
+            Some("BREAK_WORD") => LineBreakLatin::BreakWord,
+            Some(_) => LineBreakLatin::KeepWord,
+            None => match (p.attr1 >> 5) & 0x03 {
+                1 => LineBreakLatin::Hyphenation,
+                2 => LineBreakLatin::BreakWord,
+                _ => LineBreakLatin::KeepWord,
+            },
+        },
+        // `attr1` bit 7: 0=어절(KeepWord), 1=글자(BreakWord).
+        // HWP5 이진 비트와 rhwp HWPX 파서(`KEEP_WORD`→1, `BREAK_WORD`→0)가 같은 규약을 쓴다.
+        break_non_latin: if (p.attr1 >> 7) & 0x01 != 0 {
+            LineBreakNonLatin::BreakWord
+        } else {
+            LineBreakNonLatin::KeepWord
+        },
         // attr1 bit 19 = "쪽 나누기 앞에서" (page-break-before) — needed for faithful pagination.
         page_break_before: (p.attr1 >> 19) & 1 == 1,
         ..Default::default()
@@ -2321,5 +2341,60 @@ mod tests {
             })
             .count();
         assert_eq!(paint_equations, 44);
+    }
+
+    /// #610: rhwp `ParaShape` 의 줄 나눔 기준(HWP5 attr1 비트 · HWPX `break_latin_word`)을
+    /// 우리 IR(`break_latin` · `break_non_latin`)로 매핑한다.
+    #[test]
+    fn lift_para_shape_maps_break_units_from_hwp5_bits_and_hwpx_strings() {
+        let bit_cases = [
+            (
+                0u32,
+                0u32,
+                LineBreakLatin::KeepWord,
+                LineBreakNonLatin::KeepWord,
+            ),
+            (
+                1,
+                0,
+                LineBreakLatin::Hyphenation,
+                LineBreakNonLatin::KeepWord,
+            ),
+            (2, 0, LineBreakLatin::BreakWord, LineBreakNonLatin::KeepWord),
+            (3, 0, LineBreakLatin::KeepWord, LineBreakNonLatin::KeepWord),
+            (0, 1, LineBreakLatin::KeepWord, LineBreakNonLatin::BreakWord),
+            (
+                2,
+                1,
+                LineBreakLatin::BreakWord,
+                LineBreakNonLatin::BreakWord,
+            ),
+        ];
+        for (lat_bits, non_bit, exp_lat, exp_non) in bit_cases {
+            let raw = RParaShape {
+                attr1: (lat_bits << 5) | (non_bit << 7),
+                ..Default::default()
+            };
+            let ps = lift_para_shape(&raw);
+            assert_eq!(ps.break_latin, exp_lat, "hwp5 lat_bits={lat_bits}");
+            assert_eq!(ps.break_non_latin, exp_non, "hwp5 non_bit={non_bit}");
+        }
+
+        // HWPX 경로: rhwp 가 `break_latin_word` 원문을 싣고, `breakNonLatinWord` 는 attr1 bit7 에 담는다.
+        for (raw_str, exp_lat) in [
+            ("KEEP_WORD", LineBreakLatin::KeepWord),
+            ("HYPHENATION", LineBreakLatin::Hyphenation),
+            ("BREAK_WORD", LineBreakLatin::BreakWord),
+            ("UNKNOWN", LineBreakLatin::KeepWord),
+        ] {
+            let raw = RParaShape {
+                attr1: 1 << 7,
+                break_latin_word: Some(raw_str.to_string()),
+                ..Default::default()
+            };
+            let ps = lift_para_shape(&raw);
+            assert_eq!(ps.break_latin, exp_lat, "hwpx break_latin_word={raw_str}");
+            assert_eq!(ps.break_non_latin, LineBreakNonLatin::BreakWord);
+        }
     }
 }

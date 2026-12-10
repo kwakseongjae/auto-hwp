@@ -2456,8 +2456,9 @@ mod cell_lineseg_gate_tests {
     #[test]
     fn canonical_hwp_cell_lineseg_baselines() {
         check("benchmark", (261, 261, 261, 291, 291, 0));
-        check("benchmark1", (839, 826, 839, 969, 978, 0));
-        check("benchmark2", (1059, 1042, 1059, 1185, 1190, 0));
+        // 줄 나눔 기준(어절/글자)을 읽어 쓰면서 정확 일치 826 → 837, 총 줄 969 → 978(한컴과 같음) (#610).
+        check("benchmark1", (839, 837, 839, 978, 978, 0));
+        check("benchmark2", (1059, 1050, 1059, 1195, 1190, 0));
     }
 }
 
