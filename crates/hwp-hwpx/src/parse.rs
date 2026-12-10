@@ -1769,7 +1769,7 @@ pub(crate) fn parse_section(
                                 f.table.row_heights = stored;
                                 // #613: `<hp:tbl noAdjust="1">` 플래그는 왕복 직렬화(`noAdjust="1"`)와
                                 // 사용자 행 높이 편집(`geometry_edited`) 보존을 위해 유지한다. 조판은
-                                // 한컴 PDF 실측(fixed-height-cells)에 따라 저장 줄 범위가 없는 HWPX
+                                // 한컴 PDF 실측(18쌍 · 798칸)에 따라 저장 줄 범위가 없는 HWPX
                                 // `noAdjust="1"` 행의 선언 높이를 바닥값으로 써서 넘치는 내용을 자르지 않는다.
                                 f.table.fixed_row_heights = true;
                             } else {

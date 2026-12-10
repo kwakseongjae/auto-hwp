@@ -1914,7 +1914,7 @@ fn continued_text_row_height(
 /// Whether `t`'s [`Table::row_heights`] act as EXACT heights (before [`Table::grow_fixed_rows`])
 /// rather than a floor (#613, [`declared_floor_rows`] · [`floor_row_heights`]).
 ///
-/// Hancom PDF measurements (18 pairs · 798 cells, `fixed-height-cells`) show Hancom uses declared
+/// Hancom PDF measurements (18 pairs · 798 cells) show Hancom uses declared
 /// `<hp:tbl noAdjust="1">` row heights as a **floor**: rows keep the declared height when content
 /// fits and grow to content when it overflows. Only two `fixed_row_heights` cases keep exact row
 /// clamping here:
@@ -3621,7 +3621,7 @@ mod tests {
         assert_eq!(table_height(&t, 40000.0, &doc, &ApproxFontMetrics), 12000.0);
     }
 
-    /// #613 (이슈 080/247 갱신) — 한컴 PDF 실측으로 바닥값이 맞음(fixed-height-cells, 18쌍 · 798칸):
+    /// #613 (이슈 080/247 갱신) — 한컴 PDF 실측으로 바닥값이 맞음(18쌍 · 798칸):
     /// 저장 줄 범위가 없고 행 높이를 편집하지 않은 `noAdjust="1"` 표는 선언 높이를 **바닥값**으로 써서
     /// 내용이 넘치면 행을 키운다.
     ///

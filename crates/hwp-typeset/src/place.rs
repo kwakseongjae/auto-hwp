@@ -7382,7 +7382,7 @@ mod tests {
         assert_eq!(block_pages(&doc, &ApproxFontMetrics)[0], vec![0, 1, 1]);
     }
 
-    /// #613 (이슈 080 갱신) — 한컴 PDF 실측으로 바닥값이 맞음(fixed-height-cells, 18쌍 · 798칸):
+    /// #613 (이슈 080 갱신) — 한컴 PDF 실측으로 바닥값이 맞음(18쌍 · 798칸):
     /// 저장 줄 범위가 없고 행 높이를 편집하지 않은 `<hp:tbl noAdjust="1">` 표는 선언 높이를 **바닥값**으로
     /// 써서 내용이 넘치면 행을 키운다. 정확값은 저장 줄 범위(`stored_line_extent`, `.hwp` 표) 또는
     /// 사용자 행 높이 편집(`geometry_edited`) 표에만 남는다.
@@ -7578,6 +7578,43 @@ mod tests {
         assert!(placed.pages[0].clipped_cells.is_empty());
         let naive = crate::NaiveLayout.layout(&doc, &ApproxFontMetrics).unwrap();
         assert_eq!(naive.pages.len(), placed.pages.len());
+    }
+
+    /// #613 — 바닥값 칸의 내용이 선언 높이보다 커도 넘친 것이 **빈 줄뿐**이면(그리는 줄은 모두 칸 안) 행은 선언 높이
+    /// 그대로다. 선언 높이는 저장할 때의 한컴 조판이고, 빈 자리만 넘친 행을 키우면 `.hwp` → HWPX 변환본이 한 쪽 늘었다.
+    #[test]
+    fn a_floor_row_keeps_its_declared_height_when_only_blank_lines_overflow() {
+        use crate::LayoutEngine;
+        let mut t = fixed_height_table(1, 1_500, false);
+        t.cells[0].blocks = vec![
+            Block::Paragraph(para("글")),
+            Block::Paragraph(para("")),
+            Block::Paragraph(para("")),
+        ];
+        let doc = doc_with_page(vec![Block::Table(t.clone())], 800_000);
+        let width = crate::table_cell_text_width(&t, 60_000.0, 0);
+        assert!(
+            crate::cell_blocks_height(&t.cells[0].blocks, &doc, width, &ApproxFontMetrics)
+                > 1_500.0,
+            "내용(빈 줄 포함)은 선언 높이보다 크다"
+        );
+        assert_eq!(
+            crate::table_height(&t, 60_000.0, &doc, &ApproxFontMetrics),
+            1_500.0
+        );
+        let placed = place_doc(&doc, &ApproxFontMetrics);
+        assert_eq!(placed.pages[0].tables[0].h, 1_500.0);
+        assert!(placed.pages[0].clipped_cells.is_empty(), "잃은 글이 없다");
+        assert!(placed.pages[0].glyphs.iter().any(|glyph| glyph.ch == '글'));
+        let naive = crate::NaiveLayout.layout(&doc, &ApproxFontMetrics).unwrap();
+        assert_eq!(naive.pages.len(), placed.pages.len());
+        let fits = table_cell_fits(&doc, &placed, &ApproxFontMetrics, 0, 0).expect("fits");
+        assert!(!fits[0].fixed && !fits[0].overflow, "{:?}", fits[0]);
+
+        // 같은 칸에 그리는 줄이 칸 밖으로 밀리면 자란다.
+        let mut inked = t;
+        inked.cells[0].blocks.push(Block::Paragraph(para("끝")));
+        assert!(crate::table_height(&inked, 60_000.0, &doc, &ApproxFontMetrics) > 1_500.0);
     }
 
     /// #613 — 내용이 저장 높이에 들어가면 `noAdjust="1"` 표의 행 높이는 선언값 그대로(±0) 유지된다.
