@@ -127,6 +127,33 @@ const LATIN_FONT_CANDIDATES: &[(&str, u32)] = &[
     ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 0),
 ];
 
+/// Bundled drawing faces matching the 4 OFL fonts in `assets/fonts/` (#618). Queried only by
+/// `drawn_advance` (never layout advances) so horizontal glyph compression measures the exact
+/// face the drawing side selects via [`bundled_face`].
+const GOTHIC_BOLD_CANDIDATES: &[(&str, u32)] = &[(
+    concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/fonts/NanumGothic-Bold.ttf"
+    ),
+    0,
+)];
+
+const MYEONGJO_CANDIDATES: &[(&str, u32)] = &[(
+    concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/fonts/NanumMyeongjo-Regular.ttf"
+    ),
+    0,
+)];
+
+const MYEONGJO_BOLD_CANDIDATES: &[(&str, u32)] = &[(
+    concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/fonts/NanumMyeongjo-Bold.ttf"
+    ),
+    0,
+)];
+
 /// Real font metrics in font units, normalized to the EM (`units_per_em`). Advances/line metrics
 /// scale by `size_hwpunit` at query time so one loaded face serves every point size.
 struct LoadedFont {
@@ -205,6 +232,11 @@ pub struct RealFontMetrics {
     /// Proportional Latin/serif face for Latin/digit/punctuation. `None` → route Latin to `font`
     /// (the old single-face behavior), so a machine without a Latin face is never worse than before.
     latin: Option<LoadedFont>,
+    /// Bundled drawing faces for `drawn_advance` (#618): GothicBold, Myeongjo, MyeongjoBold
+    /// (Gothic Regular reuses `latin` → `font`).
+    gothic_bold: Option<LoadedFont>,
+    myeongjo: Option<LoadedFont>,
+    myeongjo_bold: Option<LoadedFont>,
     /// Explicit host-provided faces. Unlike the legacy first-face mapping, these are selected by the
     /// requested family/style so layout and PDF realization cannot silently disagree.
     registered: Vec<RegisteredFace>,
@@ -233,6 +265,9 @@ impl RealFontMetrics {
         RealFontMetrics {
             font: LoadedFont::discover(),
             latin: LoadedFont::discover_from(LATIN_FONT_CANDIDATES),
+            gothic_bold: LoadedFont::discover_from(GOTHIC_BOLD_CANDIDATES),
+            myeongjo: LoadedFont::discover_from(MYEONGJO_CANDIDATES),
+            myeongjo_bold: LoadedFont::discover_from(MYEONGJO_BOLD_CANDIDATES),
             registered: Vec::new(),
             cache: RefCell::new(AdvanceCache::default()),
         }
@@ -275,6 +310,9 @@ impl RealFontMetrics {
         RealFontMetrics {
             font: None,
             latin: None,
+            gothic_bold: None,
+            myeongjo: None,
+            myeongjo_bold: None,
             registered,
             cache: RefCell::new(AdvanceCache::default()),
         }
@@ -494,6 +532,33 @@ impl FontMetricsProvider for RealFontMetrics {
         size_hwpunit.max(1) as f64
     }
 
+    fn drawn_advance(
+        &self,
+        font: &FontKey,
+        drawn_font: Option<&str>,
+        ch: char,
+        size_hwpunit: i32,
+    ) -> Option<f64> {
+        let em = size_hwpunit.max(1) as f64;
+        let face = if self.registered.is_empty() {
+            let gothic = || self.latin.as_ref().or(self.font.as_ref());
+            match bundled_face(drawn_font, font.bold) {
+                BundledFace::Gothic => gothic()?,
+                BundledFace::GothicBold => self.gothic_bold.as_ref().or_else(gothic)?,
+                BundledFace::Myeongjo => self.myeongjo.as_ref().or_else(gothic)?,
+                BundledFace::MyeongjoBold => self
+                    .myeongjo_bold
+                    .as_ref()
+                    .or(self.myeongjo.as_ref())
+                    .or_else(gothic)?,
+            }
+        } else {
+            self.registered_face(font)?
+        };
+        let raw = face.raw_advance(ch);
+        (raw > 0.0).then(|| raw / face.units_per_em * em)
+    }
+
     fn has_family(&self, family: &str) -> bool {
         // No host-registered face (the default wasm/native path) → nothing to match; skip the
         // allocating normalization (#350 — it ran per glyph in 0.0.6).
@@ -559,6 +624,9 @@ mod tests {
         let m = RealFontMetrics {
             font: None,
             latin: None,
+            gothic_bold: None,
+            myeongjo: None,
+            myeongjo_bold: None,
             registered: Vec::new(),
             cache: RefCell::new(AdvanceCache::default()),
         };
@@ -746,6 +814,9 @@ mod tests {
         let no_font = RealFontMetrics {
             font: None,
             latin: None,
+            gothic_bold: None,
+            myeongjo: None,
+            myeongjo_bold: None,
             registered: Vec::new(),
             cache: RefCell::new(AdvanceCache::default()),
         };

@@ -163,6 +163,31 @@ pub fn substitute_family_with_panose(
     }
 }
 
+/// Which of the 4 bundled OFL faces (`assets/fonts/Nanum{Gothic,Myeongjo}-{Regular,Bold}.ttf`)
+/// draws a substituted glyph given its display font name and bold flag (#618). Shared between the
+/// drawing side (PDF/SVG) and the shaper's `drawn_advance` so horizontal scaling always measures
+/// the exact face that paints the glyph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BundledFace {
+    Gothic,
+    GothicBold,
+    Myeongjo,
+    MyeongjoBold,
+}
+
+/// Select the bundled OFL face for a glyph from its display `font` name (`PlacedGlyph.font`) and
+/// `bold` weight: `font` classifying as [`FontCategory::Serif`] picks the Myeongjo family,
+/// everything else (`None`, Gothic, Other) picks Gothic; `bold` selects the Bold variant.
+pub fn bundled_face(font: Option<&str>, bold: bool) -> BundledFace {
+    let is_serif = font.is_some_and(|n| classify(n) == FontCategory::Serif);
+    match (is_serif, bold) {
+        (true, true) => BundledFace::MyeongjoBold,
+        (true, false) => BundledFace::Myeongjo,
+        (false, true) => BundledFace::GothicBold,
+        (false, false) => BundledFace::Gothic,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,6 +320,56 @@ mod tests {
             substitute_family_with_panose("웹명조고딕", Some(&sans_panose)),
             None,
             "definitive sans PANOSE overrides a serif-looking name"
+        );
+    }
+
+    #[test]
+    fn bundled_face_selects_all_four_faces() {
+        // Gothic regular: None, Gothic names, and unrecognized names with bold=false.
+        assert_eq!(bundled_face(None, false), BundledFace::Gothic);
+        assert_eq!(
+            bundled_face(Some(GOTHIC_DEFAULT), false),
+            BundledFace::Gothic
+        );
+        assert_eq!(bundled_face(Some("함초롬돋움"), false), BundledFace::Gothic);
+        assert_eq!(
+            bundled_face(Some("UnknownFace"), false),
+            BundledFace::Gothic
+        );
+
+        // Gothic bold: non-serif + bold=true.
+        assert_eq!(bundled_face(None, true), BundledFace::GothicBold);
+        assert_eq!(
+            bundled_face(Some(GOTHIC_DEFAULT), true),
+            BundledFace::GothicBold
+        );
+        assert_eq!(
+            bundled_face(Some("함초롬돋움"), true),
+            BundledFace::GothicBold
+        );
+        assert_eq!(
+            bundled_face(Some("UnknownFace"), true),
+            BundledFace::GothicBold
+        );
+
+        // Myeongjo regular: serif + bold=false.
+        assert_eq!(
+            bundled_face(Some(SERIF_SUBSTITUTE), false),
+            BundledFace::Myeongjo
+        );
+        assert_eq!(
+            bundled_face(Some("함초롬바탕"), false),
+            BundledFace::Myeongjo
+        );
+
+        // Myeongjo bold: serif + bold=true.
+        assert_eq!(
+            bundled_face(Some(SERIF_SUBSTITUTE), true),
+            BundledFace::MyeongjoBold
+        );
+        assert_eq!(
+            bundled_face(Some("함초롬바탕"), true),
+            BundledFace::MyeongjoBold
         );
     }
 }

@@ -133,6 +133,7 @@ impl Page {
                 font: None,
                 // PDF-ingest is Latin/plain text — no Hanyang-PUA 옛한글 cluster substitution.
                 cluster: None,
+                scale_x: 1.0,
             })
             .collect();
         PageLayerTree {

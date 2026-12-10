@@ -1,7 +1,7 @@
 //! PDF export from OUR OWN layout — the paint-IR → krilla bridge (feature `pdf`).
 //!
 //! Pipeline (so PDF == own-render, NOT a browser print): a [`SemanticDoc`] is paginated + positioned
-//! by `hwp-render`/`hwp-typeset` into per-page [`PageLayerTree`]s (paint IR, schemaVersion 1); this
+//! by `hwp-render`/`hwp-typeset` into per-page [`PageLayerTree`]s (paint IR, schemaVersion 2); this
 //! module replays each tree's [`PaintOp`]s onto a krilla page — `Glyph` → real text (font subset
 //! embedded), `Rect` → filled/stroked path, `Image` → embedded PNG/JPEG (else a stub box). Page size
 //! and margins come from the section's [`PageSetup`] (already baked into the placed coordinates and
@@ -19,7 +19,7 @@
 //! `HWPUNIT_PER_PT` (1in = 7200 HWPUNIT = 72pt ⇒ 100 HWPUNIT/pt). No y-flip needed.
 
 use hwp_model::document::{Block, Inline, LineStyle, Paragraph, SemanticDoc};
-use hwp_model::font_class::{classify, FontCategory};
+use hwp_model::font_class::{bundled_face, classify, BundledFace, FontCategory};
 use hwp_model::layout::{PageLayerTree, PaintOp};
 use hwp_model::prelude::FontMetricsProvider;
 use hwp_model::types::{Color, HwpUnit};
@@ -1168,6 +1168,7 @@ fn lower_tree_to_page(
                 italic,
                 font,
                 cluster,
+                scale_x,
             } => {
                 // Issue 058: the IR `font` is the OFL substitute family the own-render resolved (Some(
                 // "Noto Serif KR") for 명조 glyphs, `None` for 고딕/기타). `paint_glyph` routes serif-
@@ -1186,6 +1187,7 @@ fn lower_tree_to_page(
                     *italic,
                     font.as_deref(),
                     cluster.as_deref(),
+                    *scale_x,
                     embed,
                 );
                 if embed.is_some() || ch.is_whitespace() {
@@ -1708,6 +1710,7 @@ fn paint_glyph(
     italic: bool,
     font: Option<&str>,
     cluster: Option<&str>,
+    scale_x: f64,
     embed: Option<&EmbedFont>,
 ) {
     if ch.is_whitespace() {
@@ -1731,10 +1734,10 @@ fn paint_glyph(
             // embedded serif face when present; else it falls through to the bold/regular gothic body
             // (pre-058 behavior). Serif+bold now prefers an injected serif-bold (이슈 6) and only falls
             // back to the serif regular when the host injected none.
-            let is_serif = font
-                .map(|n| classify(n) == FontCategory::Serif)
-                .unwrap_or(false)
-                && f.serif.is_some();
+            let is_serif = matches!(
+                bundled_face(font, bold),
+                BundledFace::Myeongjo | BundledFace::MyeongjoBold
+            ) && f.serif.is_some();
             // 폰트 제공 (explicit-family embed): the own-render bypass stamps a REGISTERED family
             // verbatim — embed with exactly that face when we hold it; else the 058 serif/body route.
             // 이슈 6: a BOLD run first looks for that family's registered BOLD companion ("<family>
@@ -1799,10 +1802,26 @@ fn paint_glyph(
                 _ => face,
             };
             let (bx, by) = (pt(x), pt(y));
+            let has_scale_x = scale_x.is_finite() && scale_x > 0.0 && (scale_x - 1.0).abs() > 1e-6;
+            let has_faux_italic = italic && !realized_italic;
+            if has_scale_x {
+                let sx = scale_x as f32;
+                // #618: compress wider substituted glyphs horizontally about their left edge `bx`
+                // (`x' = bx + sx * (x - bx) = sx * x + bx * (1 - sx)`). Pushed before the faux-italic
+                // shear so oblique glyphs scale around `bx` identically to SVG's `<text transform=...>`.
+                surface.push_transform(&krilla::geom::Transform::from_row(
+                    sx,
+                    0.0,
+                    0.0,
+                    1.0,
+                    bx * (1.0 - sx),
+                    0.0,
+                ));
+            }
             // Italic: NanumGothic has no italic face, so synthesize an oblique by shearing the glyph
             // about its baseline (x' = x - SLANT*y + SLANT*baseline) — ascenders lean right, the
             // baseline origin stays put. Matches the webview's font-style:italic synthesis.
-            if italic && !realized_italic {
+            if has_faux_italic {
                 const SLANT: f32 = 0.21; // ≈ 12°, the conventional faux-italic angle
                 surface.push_transform(&krilla::geom::Transform::from_row(
                     1.0,
@@ -1822,7 +1841,10 @@ fn paint_glyph(
                 false,
                 TextDirection::Auto,
             );
-            if italic && !realized_italic {
+            if has_faux_italic {
+                surface.pop();
+            }
+            if has_scale_x {
                 surface.pop();
             }
         }
@@ -1997,6 +2019,7 @@ mod tests {
             font: None,
             cluster: None,
             origin: hwp_typeset::PlacedGlyphOrigin::SourceText,
+            scale_x: 1.0,
         };
         let first_fragment = hwp_typeset::PlacedPage {
             glyphs: vec![glyph(120.0, 250.0)],
@@ -2050,6 +2073,7 @@ mod tests {
             font: None,
             cluster: None,
             origin,
+            scale_x: 1.0,
         };
         let page = |glyphs| hwp_typeset::PlacedPage {
             width: 1_000.0,
@@ -3120,6 +3144,71 @@ mod tests {
                 kind: "table-caption".into(),
                 code: "table-caption-not-drawn".into(),
             }]
+        );
+    }
+
+    /// #618 — `PaintOp::Glyph.scale_x != 1.0` 이면 PDF 내용 스트림에 글자 왼쪽 x 기준 가로 스케일
+    /// 행렬(`sx 0 0 -1 tx H cm`)이 들어가고, `scale_x == 1.0` 이면 추가 변환 없이 이전과 바이트 동일하다.
+    #[test]
+    fn pdf_glyph_scale_x_emits_scale_matrix_and_keeps_unit_scale_byte_identical() {
+        let embed = EmbedFont::discover().expect("번들 NanumGothic 임베드 가능");
+        let empty_doc = SemanticDoc::default();
+        let render_uncompressed = |scale_x: f64, italic: bool| -> Vec<u8> {
+            let tree = PageLayerTree {
+                schema_version: hwp_model::layout::PAINT_SCHEMA_VERSION,
+                width: 20_000.0,  // 200 pt
+                height: 20_000.0, // 200 pt
+                ops: vec![PaintOp::Glyph {
+                    x: 10_000.0, // 100 pt
+                    y: 10_000.0, // 100 pt
+                    ch: ':',
+                    size: 1_000.0, // 10 pt
+                    color: Color::default(),
+                    bold: false,
+                    italic,
+                    font: None,
+                    cluster: None,
+                    scale_x,
+                }],
+            };
+            let mut document = Document::new_with(krilla::SerializeSettings {
+                compress_content_streams: false,
+                ..Default::default()
+            });
+            lower_tree_to_page(&mut document, &tree, &empty_doc, Some(&embed), 0);
+            document.finish().expect("krilla finish")
+        };
+
+        // scale_x == 1.0: 루트 변환 `1 0 0 -1 0 200 cm` 만 나오고 가로 스케일 행렬이 없다.
+        let unscaled = render_uncompressed(1.0, false);
+        let unscaled_text = String::from_utf8_lossy(&unscaled);
+        assert!(
+            unscaled_text.contains("1 0 0 -1 0 200 cm"),
+            "unscaled glyph keeps plain root CTM"
+        );
+        assert!(
+            !unscaled_text.contains("0.75 0 0 -1"),
+            "unscaled glyph emits no horizontal scale matrix"
+        );
+        // 결정성/바이트 동일 확인: 같은 scale_x=1.0 트리 재실행 시 바이트 완전 일치.
+        assert_eq!(unscaled, render_uncompressed(1.0, false));
+
+        // scale_x == 0.75 at x=100pt, page_h=200pt → tx = 100 * (1 - 0.75) = 25pt → `0.75 0 0 -1 25 200 cm`.
+        let scaled = render_uncompressed(0.75, false);
+        let scaled_text = String::from_utf8_lossy(&scaled);
+        assert!(
+            scaled_text.contains("0.75 0 0 -1 25 200 cm"),
+            "scaled glyph must emit horizontal scale CTM anchored at bx=100pt"
+        );
+        assert_ne!(unscaled, scaled);
+
+        // italic + scale_x 합성 시 스택 불균형 없이 유효한 PDF 생성 + sx=0.75 적용.
+        let scaled_italic = render_uncompressed(0.75, true);
+        let scaled_italic_text = String::from_utf8_lossy(&scaled_italic);
+        assert!(scaled_italic.starts_with(b"%PDF-"));
+        assert!(
+            scaled_italic_text.contains("0.75 0 "),
+            "scaled italic glyph keeps sx=0.75 in composed CTM"
         );
     }
 }
