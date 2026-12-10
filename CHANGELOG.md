@@ -90,9 +90,26 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
   전에는 HWPX `noAdjust="1"` 표의 저장 행 높이를 정확값으로 고정해 내용이 넘치면 칸 경계에서 잘라 냈다. 한컴 PDF 18쌍(칸
   798개) 실측에서 한컴은 내용이 들어가면 선언 높이(±1pt)를 유지하고 넘치면 내용만큼 행을 키우므로(`noAdjust` 0 · 1 공통),
   이제 저장 줄 범위(`Cell::stored_line_extent`)가 없고 행 높이를 직접 편집하지 않은 `noAdjust="1"` 표는 선언 높이를
-  바닥값(`slot.max(h)`)으로 적용한다(자란 행의 `clipped_cell_text` 신호는 0). `.hwp` 표(저장 줄 범위 보유 — `Table::grow_fixed_rows`
+  바닥값으로 적용한다: 선언 높이에서 그리는 줄(또는 안쪽 표)이 칸 밖으로 밀릴 때만 그 행을 내용만큼 키우고, 넘친 것이 빈 줄 ·
+  문단 간격 · 여백뿐이면 선언 높이 그대로 둔다(선언 높이는 저장할 때의 한컴 조판이고, 우리 칸 내용 높이는 고치지 않은 칸에서
+  한컴보다 큰 경우가 많아 그것으로 키우면 `.hwp` → HWPX 변환본이 한 쪽 늘었다). 선언 높이를 먼저 깔고 세로 병합 칸은 덮는 행의
+  합이 모자랄 때만 부족분을 더한다. 자란 행의 `clipped_cell_text` 신호는 0 이다. `.hwp` 표(저장 줄 범위 보유 — `Table::grow_fixed_rows`
   담당)와 사용자가 행 높이를 직접 편집한 표(`geometry_edited`, `SetTableRowHeights`)는 기존 정확값 규칙을 유지한다.
-  *(EN — Changed: unedited HWPX `<hp:tbl noAdjust="1">` tables without stored line extents now treat declared row heights as a floor (growing when content overflows, matching 18 measured Hancom PDF pairs / 798 cells) instead of exact clipping, so page counts and line positions may change and overflowing cell text is no longer clipped (`clipped_cell_text` = 0). Tables with `Cell::stored_line_extent` (`.hwp`) or explicit row-height edits (`geometry_edited`) keep exact row heights.)*
+  *(EN — Changed: unedited HWPX `<hp:tbl noAdjust="1">` tables without stored line extents now treat declared row heights as a floor (growing when content overflows, matching 18 measured Hancom PDF pairs / 798 cells) instead of exact clipping: a row grows to its content only where a painting line (or nested table) would otherwise fall outside the declared box — blank overflow keeps the declared height, and declared floors apply before row-spanning shortfall. Page counts and line positions may change and overflowing cell text is no longer clipped (`clipped_cell_text` = 0). Tables with `Cell::stored_line_extent` (`.hwp`) or explicit row-height edits (`geometry_edited`) keep exact row heights.)*
+
+- **HWPX 칸 안의 표 호스트 문단을 한 줄로 세어, 안쪽 표가 있는 칸의 높이 · 쪽 수가 한컴에 가까워진다 (#613).**
+  전에는 칸 안 `[표, 표만 품은 빈 호스트 문단]` 을 표 다음의 빈 글 줄(글자 크기 + 줄 간격)로 따로 세고 표의 바깥 위 · 아래
+  여백은 세지 않았다. 한컴이 저장한 칸 줄은 호스트 문단에 줄을 하나만 건다 — 공개 코퍼스와 한컴 원본 양식의 칸 안 호스트 줄
+  45개 전부 높이 = 표 높이 + 바깥 위 · 아래 여백, 다음 문단이 있는 21개 전부 다음 줄 위치 = 호스트 줄 + 줄 간격(= (비율 − 1) ×
+  호스트 글자 크기). 이제 그 규칙대로 세고(다음 문단이 없으면 줄 간격도 없다) 안쪽 표는 바깥 위 여백만큼 내려 그린다. 예약 ·
+  그리기 · 캐럿이 같은 공식을 쓴다. 한컴 PDF 16쌍에서 쪽 수 일치 3 → 5(바닥값 변경 뒤 기준), 조판 오라클 82건에서
+  `hwpxlib_corpus/error/20230728/test.hwpx` 가 40 → 39쪽으로 오라클과 일치한다. `.hwp` 경로(호스트가 표 앞에 오는 블록 순서)는
+  그대로다.
+  *(EN — Changed: in HWPX table cells, a nested table and its empty host paragraph now take ONE host line — table height +
+  outer top/bottom margins, plus (ratio − 1) × the host font size only when a paragraph follows — as Hancom's stored cell lines
+  show (45/45 host lines, 21/21 next-line positions), instead of the table followed by a separate empty text line without
+  margins. Cell heights and page counts move toward Hancom; reserve, placement and caret walk share one formula. `.hwp` paths are
+  unchanged.)*
 
 - **문단의 줄 나눔 기준(어절/글자 · 라틴 단어/글자)을 읽고 적용하며 줄 끝 공백을 매달아, 쪽 수 · 줄바꿈이 달라질 수 있다 (#610).**
   전에는 HWPX 파서 · HWP5 자체 파서 · HWP5 rhwp lift 어느 경로도 `ParaShape.break_latin` · `break_non_latin` 을 채우지 않아
