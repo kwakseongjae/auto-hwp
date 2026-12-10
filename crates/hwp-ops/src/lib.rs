@@ -3152,6 +3152,7 @@ pub fn apply(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
             }
             t.row_heights = heights.clone();
             t.geometry_edited = true;
+            t.row_heights_edited = true; // #613: pins a fixed-height table even after a width edit
             t.dirty.mark();
             sec.dirty.mark();
             Ok(())
@@ -7042,6 +7043,49 @@ mod tests {
             }
         )
         .is_err());
+    }
+
+    /// #613 검수 — 열 너비를 고친 뒤 행 높이를 고쳐도 「행 높이를 직접 고쳤다」 가 남는다(`col_widths_edited` 와 따로).
+    /// 조판은 이 표시로 고정 높이 표의 행을 정확값으로 묶는다(`exact_fixed_row_heights`).
+    #[test]
+    fn a_row_height_edit_after_a_width_edit_is_recorded_on_its_own() {
+        let mut doc = doc_with(vec![simple_para(1, "앞")]);
+        let cell = |t: &str| CellSpec {
+            text: t.into(),
+            ..Default::default()
+        };
+        apply(
+            &mut doc,
+            &Op::InsertTableAt {
+                opts: Default::default(),
+                section: 0,
+                index: 1,
+                rows: vec![vec![cell("a"), cell("b")]],
+            },
+        )
+        .unwrap();
+        apply(
+            &mut doc,
+            &Op::SetTableColWidths {
+                section: 0,
+                index: 1,
+                widths: vec![3000, 5000],
+            },
+        )
+        .unwrap();
+        apply(
+            &mut doc,
+            &Op::SetTableRowHeights {
+                section: 0,
+                index: 1,
+                heights: vec![1500],
+            },
+        )
+        .unwrap();
+        let Block::Table(t) = &doc.sections[0].blocks[1] else {
+            panic!("table")
+        };
+        assert!(t.col_widths_edited && t.row_heights_edited);
     }
 
     #[test]

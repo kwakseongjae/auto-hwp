@@ -845,6 +845,10 @@ pub struct Table {
     /// set it: they mark the cells they move or resize dirty instead (every cell when the table's widths
     /// are known). A row-height edit sets [`Table::geometry_edited`] but not this.
     pub col_widths_edited: bool,
+    /// RENDER-IR ONLY (never serialized): an op set this table's row heights explicitly
+    /// (`SetTableRowHeights`). Independent of [`Table::col_widths_edited`] — a row-height edit made
+    /// after a column-width edit still pins a fixed-height table's rows (#613).
+    pub row_heights_edited: bool,
     /// Outer vertical margins (바깥 여백, HWPUNIT) above/below the table object — the gap HWP keeps
     /// between a table and its neighbours. Lifted from the binary; 0 when unknown. Without these,
     /// consecutive tables abut with no breathing room (the "tables stuck together" artifact).

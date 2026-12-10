@@ -59,10 +59,11 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 - **`tableCellFits` 의 `fixed` · `overflow` 의미가 저장 줄 없는 `noAdjust="1"` HWPX 표에서 바뀌었다 (#613).**
   이제 저장 줄 범위(`Cell::stored_line_extent`)가 없고 행 높이를 편집하지 않은 HWPX `<hp:tbl noAdjust="1">` 표는
-  선언 높이를 바닥값으로 읽어 행이 내용만큼 자라므로, `fixed` 가 `false` · `overflow` 가 `false` 를 돌려주고
+  선언 높이를 바닥값으로 읽어 그리는 줄이 가려질 행은 내용만큼 자라므로, `fixed` 가 `false` 를 돌려주고 `overflow` 는 그리는 줄 ·
+  개체 · 안쪽 표가 칸 밖으로 나가는지로 바뀐다(배치 뒤에는 보통 `false` — 빈 줄 · 간격만 넘치면 `false`),
   `height` · `available_height` · `line_capacity` 도 자란 행 기준으로 계산된다. 정확값 고정(`fixed: true`)과 넘침
   판정(`overflow: true`)은 `.hwp` 저장 줄 표와 사용자가 `SetTableRowHeights` 로 행 높이를 직접 편집한 고정 표에만
-  남는다. 마이그레이션: HWPX `noAdjust="1"` 표의 칸 길이 맞춤에 `fixed` · `overflow` 를 쓰던 호스트는 행이 내용에 맞춰
+  남는다(`SetTableRowHeights` 는 `SetTableColWidths` 뒤에 불러도 행을 묶는다 — `Table::row_heights_edited`). 마이그레이션: HWPX `noAdjust="1"` 표의 칸 길이 맞춤에 `fixed` · `overflow` 를 쓰던 호스트는 행이 내용에 맞춰
   자라는 동작을 전제로 분기를 갱신한다(고정 상한이 필요하면 `SetTableRowHeights` 로 행 높이를 고정한다).
   *(EN — Breaking: for unedited HWPX `<hp:tbl noAdjust="1">` tables without stored line extents, `tableCellFits` now reports `fixed: false` and `overflow: false` (with `height`/`available_height`/`line_capacity` reflecting the grown row) because rows grow as a floor matching Hancom PDF; only `.hwp` stored-line tables and explicitly row-height-edited fixed tables report `fixed: true` and clip overflow. Hosts using `fixed`/`overflow` to cap cell text length should adjust or pin row heights via `SetTableRowHeights`.)*
 
@@ -97,6 +98,16 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
   담당)와 사용자가 행 높이를 직접 편집한 표(`geometry_edited`, `SetTableRowHeights`)는 기존 정확값 규칙을 유지한다.
   *(EN — Changed: unedited HWPX `<hp:tbl noAdjust="1">` tables without stored line extents now treat declared row heights as a floor (growing when content overflows, matching 18 measured Hancom PDF pairs / 798 cells) instead of exact clipping: a row grows to its content only where a painting line (or nested table) would otherwise fall outside the declared box — blank overflow keeps the declared height, and declared floors apply before row-spanning shortfall. Page counts and line positions may change and overflowing cell text is no longer clipped (`clipped_cell_text` = 0). Tables with `Cell::stored_line_extent` (`.hwp`) or explicit row-height edits (`geometry_edited`) keep exact row heights.)*
 
+- **바닥값 표는 잘라 내지 않고, 밑줄만 있는 빈칸 줄 · 칸 아래로 나가는 글자처럼 취급 개체도 그리는 줄로 센다 (#613).**
+  저장 줄 없는 HWPX `noAdjust="1"` 표는 칸 밖으로 나가는 내용을 더는 잘라 내지 않는다(잘라 내기는 `.hwp` 저장 줄 표 · 행 높이를
+  직접 고친 표에만). 행을 키울지 고르는 판정은 그리는 쪽과 같은 시작 자리(칸보다 짧은 내용은 가운데)에서 재고, 밑줄 · 음영만 있는
+  빈칸 줄과 기준선은 칸 안이어도 아래가 칸 밖으로 나가는 그림 · 수식 · 차트 · 사각형 줄도 그리는 줄로 센다. 반복 머리 행이 쪽 높이
+  이상으로 자라면 이어지는 쪽에서 되풀이하지 않는다(되풀이하면 뒤 행이 1 HWPUNIT 조각으로 쪼개져 쪽이 폭증했다).
+  *(EN — Changed: declared-floor HWPX `noAdjust="1"` tables no longer clip (clipping stays for `.hwp` stored-line tables and explicit
+  row-height edits); the grow test starts where the placer starts (centered when shorter than the box), and underlined/shaded
+  blank lines and inline-object/rectangle lines whose bottom passes the box count as ink. A repeated header row as tall as the page
+  is not repeated (it split later rows into 1-HWPUNIT slices).)*
+
 - **HWPX 칸 안의 표 호스트 문단을 한 줄로 세어, 안쪽 표가 있는 칸의 높이 · 쪽 수가 한컴에 가까워진다 (#613).**
   전에는 칸 안 `[표, 표만 품은 빈 호스트 문단]` 을 표 다음의 빈 글 줄(글자 크기 + 줄 간격)로 따로 세고 표의 바깥 위 · 아래
   여백은 세지 않았다. 한컴이 저장한 칸 줄은 호스트 문단에 줄을 하나만 건다 — 공개 코퍼스와 한컴 원본 양식의 칸 안 호스트 줄
@@ -104,7 +115,7 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
   호스트 글자 크기). 이제 그 규칙대로 세고(다음 문단이 없으면 줄 간격도 없다) 안쪽 표는 바깥 위 여백만큼 내려 그린다. 예약 ·
   그리기 · 캐럿이 같은 공식을 쓴다. 한컴 PDF 16쌍에서 쪽 수 일치 3 → 5(바닥값 변경 뒤 기준), 조판 오라클 82건에서
   `hwpxlib_corpus/error/20230728/test.hwpx` 가 40 → 39쪽으로 오라클과 일치한다. `.hwp` 경로(호스트가 표 앞에 오는 블록 순서)는
-  그대로다.
+  그대로다(HWPX 출처의 호스트만 이 규칙을 탄다). 그림 · 수식 · 차트 · 도형을 함께 품은 호스트 문단은 예전처럼 제 줄을 그린다.
   *(EN — Changed: in HWPX table cells, a nested table and its empty host paragraph now take ONE host line — table height +
   outer top/bottom margins, plus (ratio − 1) × the host font size only when a paragraph follows — as Hancom's stored cell lines
   show (45/45 host lines, 21/21 next-line positions), instead of the table followed by a separate empty text line without

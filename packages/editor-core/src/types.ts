@@ -669,6 +669,8 @@ export interface CellFit {
    *  keeps the row height and does not draw the overflow. Unedited HWPX `noAdjust="1"` tables
    *  without stored lines grow as a floor (#613) and report `false`. */
   fixed: boolean;
+  /** Exact-height table: content exceeds the available height (clipped). Declared-floor table: ink would
+   *  reach past the placed box — normally `false` after layout because such rows grow (#613). */
   overflow: boolean;
 }
 

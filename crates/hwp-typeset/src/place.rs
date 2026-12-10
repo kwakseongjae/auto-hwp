@@ -1474,11 +1474,11 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
                         vert = 0.0;
                     }
                     let table_start = page_idx; // the table starts here (where its first row lands)
-                    let repeated_header = if t.repeat_first_row {
-                        row_h.first().copied().unwrap_or(0.0)
-                    } else {
-                        0.0
-                    };
+                    let repeated_header = crate::repeated_header_height(
+                        t,
+                        row_h.first().copied().unwrap_or(0.0),
+                        body_h,
+                    );
                     for (r, rh) in row_h.iter().enumerate() {
                         let header = if r > 0 { repeated_header } else { 0.0 };
                         if let Some(fragments) = crate::over_tall_cell_fragments(
@@ -2377,11 +2377,8 @@ fn place_table(
     let mut frag_first = 0usize; // first row index of the current page fragment
     let mut frag_top = mt + vert; // absolute y of the current fragment's top edge
     let mut y = mt + vert; // absolute running top of the next row
-    let repeated_header = if t.repeat_first_row {
-        row_h.first().copied().unwrap_or(0.0)
-    } else {
-        0.0
-    };
+    let repeated_header =
+        crate::repeated_header_height(t, row_h.first().copied().unwrap_or(0.0), body_h);
     for r in 0..t.rows {
         let header = if r > 0 { repeated_header } else { 0.0 };
         if let Some(fragments) = crate::over_tall_cell_fragments(
@@ -2787,12 +2784,13 @@ fn flush_fragment(
             };
             let (pad_left, pad_right) = crate::cell_horizontal_padding(t, c);
             // #347 / #613: clip overflowing content at the cell box when the whole cell lies in
-            // this fragment (a cell split across a page keeps the historical draw). For HWPX
-            // `noAdjust="1"` tables without stored lines or explicit row-height edits,
-            // `apply_row_overrides` treats the declared height as a floor so rows grow to fit and
-            // nothing clips; exact-height tables (`.hwp` stored-line tables, `geometry_edited`
-            // rows) still rely on this clip so overflow does not paint over the next row.
-            let clip = t.fixed_row_heights && r1 == c.row + c.row_span.max(1);
+            // this fragment (a cell split across a page keeps the historical draw) — on an
+            // exact-height table only (`.hwp` stored-line tables, explicit row-height edits), so
+            // overflow does not paint over the next row. A declared-floor table
+            // (`crate::floor_row_heights`) grows the rows where ink would be hidden and never
+            // clips: whatever its rows still cannot hold is drawn, not dropped.
+            let clip =
+                crate::exact_fixed_row_heights(t) && r1 == c.row.saturating_add(c.row_span.max(1));
             place_cell_content(
                 pg, &c.blocks, cx, cy, cw, ch, pad_left, pad_right, doc, fonts, &ctx, c.row, c.col,
                 clip,
@@ -3069,7 +3067,8 @@ fn place_nested_table(
             ctx,
             c.row,
             c.col,
-            t.fixed_row_heights,
+            // Same rule as `flush_fragment`: only an exact-height table clips (#613).
+            crate::exact_fixed_row_heights(t),
         );
     }
     // Attach the per-cell rects to the nested fragment we pushed (by its pinned index — the recursion may
@@ -3093,15 +3092,42 @@ pub(crate) fn cell_hides_ink(
     fonts: &dyn FontMetricsProvider,
     box_h: f64,
 ) -> bool {
+    let advances = cell_block_advances(blocks, doc, textw, fonts);
+    cell_hides_ink_measured(blocks, &advances, doc, textw, fonts, box_h)
+}
+
+/// How far each block of a cell stack moves the cursor ([`crate::cell_block_advance`]) — one typeset of
+/// every nested table, shared by the row need and [`cell_hides_ink_measured`].
+pub(crate) fn cell_block_advances(
+    blocks: &[Block],
+    doc: &SemanticDoc,
+    textw: f64,
+    fonts: &dyn FontMetricsProvider,
+) -> Vec<f64> {
+    (0..blocks.len())
+        .map(|bi| crate::cell_block_advance(blocks, bi, doc, textw, fonts))
+        .collect()
+}
+
+/// [`cell_hides_ink`] over the block advances [`cell_block_advances`] already measured. The stack starts
+/// where [`place_cell_content`] starts it (vertically centered when it is shorter than the box — a line
+/// under tight spacing can still reach past the box), and ink is a painting text line's baseline or the
+/// bottom of an object / rectangle line or of a nested table.
+pub(crate) fn cell_hides_ink_measured(
+    blocks: &[Block],
+    advances: &[f64],
+    doc: &SemanticDoc,
+    textw: f64,
+    fonts: &dyn FontMetricsProvider,
+    box_h: f64,
+) -> bool {
     let clip_y = box_h + 0.5;
-    if crate::cell_blocks_height(blocks, doc, textw, fonts) <= box_h {
-        return false;
-    }
-    let mut vy = 0.0;
+    let content_h: f64 = advances.iter().sum();
+    let mut vy = ((box_h - content_h) / 2.0).max(0.0);
     for (bi, b) in blocks.iter().enumerate() {
+        let advance = advances.get(bi).copied().unwrap_or(0.0);
         let Block::Paragraph(p) = b else {
             // A nested table below the box is not drawn; one that runs past it paints over the next row.
-            let advance = crate::cell_block_advance(blocks, bi, doc, textw, fonts);
             let (_, host_bottom) = crate::cell_table_host_margins(blocks, bi);
             if vy + advance - host_bottom > clip_y {
                 return true;
@@ -3110,7 +3136,7 @@ pub(crate) fn cell_hides_ink(
             continue;
         };
         if crate::cell_table_host(blocks, bi) {
-            vy += crate::cell_block_advance(blocks, bi, doc, textw, fonts);
+            vy += advance;
             continue;
         }
         let atoms = paragraph_atoms(p, doc, fonts);
@@ -3123,12 +3149,14 @@ pub(crate) fn cell_hides_ink(
                 .get(li + 1)
                 .map(|n| n.text_pos as usize)
                 .unwrap_or(atoms.len());
-            let paints = atoms
-                .get(start..end.min(atoms.len()))
-                .unwrap_or(&[])
+            let line_atoms = atoms.get(start..end.min(atoms.len())).unwrap_or(&[]);
+            let text_ink = line_atoms
                 .iter()
-                .any(ParagraphAtom::paints);
-            if paints && vy + ls.baseline > clip_y {
+                .any(|atom| matches!(atom, ParagraphAtom::Glyph(_)) && atom.paints());
+            let box_ink = line_atoms
+                .iter()
+                .any(|atom| !matches!(atom, ParagraphAtom::Glyph(_)) && atom.paints());
+            if (text_ink && vy + ls.baseline > clip_y) || (box_ink && vy + ls.vert_size > clip_y) {
                 return true;
             }
             vy += crate::line_advance(ls, ratio);
@@ -3772,10 +3800,13 @@ pub struct CellFit {
     /// without stored lines use declared heights as a floor (#613, matching Hancom PDF), so their
     /// rows grow on overflow and report `fixed: false`.
     pub fixed: bool,
-    /// `content_height > available_height` — the content needs more room than the placed cell box
-    /// gives it. On an exact-height (`fixed: true`) table this text is (partly) not drawn by our
-    /// render; when rows grow as a floor (`fixed: false`, including HWPX `noAdjust="1"` without
-    /// stored lines) this is `false`, except in a row-spanning cell whose rows are pinned elsewhere.
+    /// On an exact-height (`fixed: true`) table: `content_height > available_height` — this text is
+    /// (partly) not drawn by our render. On a declared-floor table (`crate::declared_floor_rows`,
+    /// HWPX `noAdjust="1"` without stored lines): [`cell_hides_ink`] at the placed box — a painting
+    /// line, object or nested table would reach past it. Such rows grow, so this is normally `false`
+    /// after layout even when blank lines or spacing overflow. On other tables (rows grow with their
+    /// content) it is `content_height > available_height`, true only in a row-spanning cell whose rows
+    /// are pinned elsewhere.
     pub overflow: bool,
 }
 
@@ -4230,7 +4261,12 @@ impl ParagraphAtom<'_> {
     /// an object, or a drawn 도형 (`rect`).
     fn paints(&self) -> bool {
         match self {
-            Self::Glyph(glyph) => glyph_paints(glyph.ch),
+            // A blank with an underline or a text shade still paints (a signature line) — only a line
+            // break draws nothing (#613 review).
+            Self::Glyph(glyph) => {
+                glyph.ch != '\n'
+                    && (glyph_paints(glyph.ch) || glyph.underline || glyph.shade.is_some())
+            }
             Self::Object { .. } => true,
             Self::Shape(shape) => shape.kind == ShapeKind::Rect,
         }
@@ -7482,15 +7518,7 @@ mod tests {
         let mut nested = fixed_height_table(1, 3_000, false);
         nested.outer_margin_top = 141;
         nested.outer_margin_bottom = 141;
-        let anchor = Paragraph {
-            is_table_anchor: true,
-            runs: vec![Run {
-                char_shape: 0,
-                content: vec![],
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
+        let anchor = hwpx_host_anchor(vec![]);
         // 한컴: 3,000 + 282 + 600(1.6 × 1,000 − 1,000) + 1,000 = 4,882 + 칸 여백 280 = 5,162 ≤ 5,400.
         let mut t = fixed_height_table(1, 5_400, false);
         t.cells[0].blocks = vec![
@@ -7615,6 +7643,259 @@ mod tests {
         let mut inked = t;
         inked.cells[0].blocks.push(Block::Paragraph(para("끝")));
         assert!(crate::table_height(&inked, 60_000.0, &doc, &ApproxFontMetrics) > 1_500.0);
+    }
+
+    /// #613 검수 — HWPX 칸 안 표 호스트 문단(`[표, 호스트]` 순서, HWPX 출처)의 꼴.
+    fn hwpx_host_anchor(content: Vec<Inline>) -> Paragraph {
+        Paragraph {
+            is_table_anchor: true,
+            runs: vec![Run {
+                char_shape: 0,
+                content,
+                ..Default::default()
+            }],
+            provenance: Provenance {
+                source: Some(SourceFormat::Hwpx),
+                raw: None,
+            },
+            ..Default::default()
+        }
+    }
+
+    /// #613 검수(막는 것 1) — `.hwp` 칸 `[호스트1, 표1, 호스트2, 표2]` 에서 호스트2 를 표1 의 HWPX 호스트로 오인하지
+    /// 않는다. `.hwp` 경로는 호스트 줄 규칙 전과 같은 높이(빈 줄 + 표, 바깥 여백 없음)다.
+    #[test]
+    fn hwp_order_consecutive_nested_tables_keep_the_old_cell_stack() {
+        let mut nested = fixed_height_table(1, 3_000, false);
+        nested.outer_margin_top = 141;
+        nested.outer_margin_bottom = 141;
+        let anchor = Paragraph {
+            is_table_anchor: true,
+            runs: vec![Run {
+                char_shape: 0,
+                content: vec![],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let blocks = vec![
+            Block::Paragraph(anchor.clone()),
+            Block::Table(nested.clone()),
+            Block::Paragraph(anchor.clone()),
+            Block::Table(nested.clone()),
+        ];
+        let doc = doc_with_page(vec![], 800_000);
+        let w = 40_000.0;
+        let f = &ApproxFontMetrics;
+        let old: f64 = crate::cell_paragraph_height(&anchor, &doc, w, f) * 2.0
+            + crate::table_height(&nested, w, &doc, f) * 2.0;
+        assert_eq!(crate::cell_blocks_height(&blocks, &doc, w, f), old);
+        assert!(!(0..blocks.len()).any(|i| crate::cell_table_host(&blocks, i)));
+    }
+
+    /// #613 검수(막는 것 2) — 표와 같은 호스트 문단에 든 글자처럼 취급 그림은 사라지지 않는다(그 문단은 호스트 줄로
+    /// 접지 않고 예전처럼 그린다).
+    #[test]
+    fn a_host_paragraph_holding_an_inline_object_still_draws_it() {
+        let mut nested = fixed_height_table(1, 3_000, false);
+        nested.outer_margin_top = 141;
+        nested.outer_margin_bottom = 141;
+        let picture = Inline::Image(ImageRef {
+            bin_ref: "pic".into(),
+            width: 2_000,
+            height: 1_000,
+            treat_as_char: true,
+        });
+        let mut t = fixed_height_table(1, 20_000, false);
+        t.cells[0].blocks = vec![
+            Block::Table(nested),
+            Block::Paragraph(hwpx_host_anchor(vec![picture])),
+            Block::Paragraph(para("본문")),
+        ];
+        let placed = place_doc(
+            &doc_with_page(vec![Block::Table(t)], 800_000),
+            &ApproxFontMetrics,
+        );
+        assert_eq!(placed.pages[0].images.len(), 1, "그림이 그려진다");
+    }
+
+    /// #613 검수(막는 것 3) — 호스트 문단이 명시적 0% 줄 간격이어도 표 아래 글이 표 위로 올라가지 않는다.
+    #[test]
+    fn a_zero_percent_host_paragraph_never_moves_the_cursor_up() {
+        let mut nested = fixed_height_table(1, 3_000, false);
+        nested.outer_margin_top = 141;
+        nested.outer_margin_bottom = 141;
+        let mut doc = doc_with_page(vec![], 800_000);
+        doc.para_shapes.push(ParaShape {
+            line_spacing_type: LineSpacingType::Percent,
+            line_spacing_value: 0,
+            zero_line_spacing: true,
+            ..Default::default()
+        });
+        let mut anchor = hwpx_host_anchor(vec![]);
+        anchor.para_shape = 1;
+        let blocks = vec![
+            Block::Table(nested),
+            Block::Paragraph(anchor),
+            Block::Paragraph(para("본문")),
+        ];
+        let f = &ApproxFontMetrics;
+        assert!(crate::cell_block_advance(&blocks, 1, &doc, 40_000.0, f) >= 0.0);
+        let mut t = fixed_height_table(1, 20_000, false);
+        t.cells[0].blocks = blocks;
+        doc.sections[0].blocks = vec![Block::Table(t)];
+        let placed = place_doc(&doc, f);
+        let inner = placed.pages[0]
+            .tables
+            .iter()
+            .find(|x| x.h == 3_000.0)
+            .expect("안쪽 표");
+        let glyph = placed.pages[0]
+            .glyphs
+            .iter()
+            .find(|g| g.ch == '본')
+            .expect("본문");
+        assert!(glyph.baseline > inner.y + inner.h, "글은 안쪽 표 아래");
+    }
+
+    /// #613 검수(막는 것 4) — 줄 간격 50% 칸(줄 상자보다 진행이 짧음)의 바닥값 행에서 글이 잘려 사라지지 않는다.
+    #[test]
+    fn a_floor_row_never_drops_text_under_tight_line_spacing() {
+        for declared in [600, 400] {
+            let mut doc = doc_with_page(vec![], 800_000);
+            doc.para_shapes.push(ParaShape {
+                line_spacing_type: LineSpacingType::Percent,
+                line_spacing_value: 50,
+                ..Default::default()
+            });
+            let mut p = para("가");
+            p.para_shape = 1;
+            let mut t = fixed_height_table(1, declared, false);
+            t.cells[0].blocks = vec![Block::Paragraph(p)];
+            doc.sections[0].blocks = vec![Block::Table(t)];
+            let placed = place_doc(&doc, &ApproxFontMetrics);
+            assert!(
+                placed.pages[0].clipped_cells.is_empty(),
+                "{declared}: 잘린 칸 없음"
+            );
+            assert!(
+                placed.pages[0].glyphs.iter().any(|g| g.ch == '가'),
+                "{declared}: 글이 그려진다"
+            );
+        }
+    }
+
+    /// #613 검수(막는 것 5) — 열 너비를 고친 뒤 행 높이를 고친 고정 높이 표는 정확값(`fixed: true`)이다.
+    #[test]
+    fn a_row_height_edit_after_a_column_width_edit_pins_the_rows() {
+        let mut t = fixed_height_table(1, 1_500, false);
+        t.geometry_edited = true;
+        t.col_widths_edited = true;
+        t.row_heights_edited = true;
+        assert!(crate::exact_fixed_row_heights(&t));
+        let doc = doc_with_page(vec![Block::Table(t)], 800_000);
+        let placed = place_doc(&doc, &ApproxFontMetrics);
+        let fits = table_cell_fits(&doc, &placed, &ApproxFontMetrics, 0, 0).expect("fits");
+        assert!(fits[0].fixed, "{:?}", fits[0]);
+    }
+
+    /// #613 검수(막는 것 6) — 중첩된 바닥값 표의 행 높이 계산은 깊이마다 같은 칸을 여러 번 다시 조판하지 않는다
+    /// (깊이 하나가 늘 때 글자 폭 측정 횟수가 두 배를 넘지 않는다 — 전에는 세 배씩 늘었다).
+    #[test]
+    fn nested_floor_tables_do_not_re_typeset_exponentially() {
+        use std::cell::Cell as Counter;
+        struct Counting(Counter<usize>);
+        impl FontMetricsProvider for Counting {
+            fn advance_width(&self, _font: &FontKey, _ch: char, size: i32) -> f64 {
+                self.0.set(self.0.get() + 1);
+                size as f64
+            }
+        }
+        fn nest(depth: usize) -> Table {
+            let mut t = fixed_height_table(1, 500, false);
+            t.cells[0].blocks = if depth == 0 {
+                vec![
+                    Block::Paragraph(para("가나다")),
+                    Block::Paragraph(para("라마바")),
+                ]
+            } else {
+                vec![Block::Table(nest(depth - 1)), Block::Paragraph(para("끝"))]
+            };
+            t
+        }
+        let doc = doc_with_page(vec![], 800_000);
+        let calls = |depth: usize| {
+            let fonts = Counting(Counter::new(0));
+            crate::table_height(&nest(depth), 40_000.0, &doc, &fonts);
+            fonts.0.get()
+        };
+        let (a, b) = (calls(5), calls(6));
+        assert!(b <= a * 2, "깊이 5 → 6: {a} → {b}");
+    }
+
+    /// #613 검수(권장 1) — 칸 아래로 삐져나가는 글자처럼 취급 그림(기준선은 칸 안)은 행을 키운다.
+    #[test]
+    fn a_floor_row_grows_for_an_inline_object_running_past_it() {
+        let mut t = fixed_height_table(1, 9_000, false);
+        t.cells[0].blocks = vec![Block::Paragraph(Paragraph {
+            runs: vec![Run {
+                char_shape: 0,
+                content: vec![Inline::Image(ImageRef {
+                    bin_ref: "pic".into(),
+                    width: 2_000,
+                    height: 10_000,
+                    treat_as_char: true,
+                })],
+                ..Default::default()
+            }],
+            ..Default::default()
+        })];
+        let placed = place_doc(
+            &doc_with_page(vec![Block::Table(t)], 800_000),
+            &ApproxFontMetrics,
+        );
+        let table = &placed.pages[0].tables[0];
+        let image = &placed.pages[0].images[0];
+        assert!(
+            image.y + image.h <= table.y + table.h + 0.5,
+            "그림이 칸 안: {} > {}",
+            image.y + image.h,
+            table.y + table.h
+        );
+    }
+
+    /// #613 검수(권장 2) — 밑줄만 있는 빈칸 줄(서명란)도 그리는 줄이다: 칸 밖으로 밀리면 행이 자란다.
+    #[test]
+    fn an_underlined_blank_line_counts_as_ink() {
+        let mut doc = doc_with_page(vec![], 800_000);
+        doc.char_shapes.push(CharShape {
+            underline: true,
+            ..Default::default()
+        });
+        let mut blank = para("        ");
+        blank.runs[0].char_shape = 1;
+        let mut t = fixed_height_table(1, 1_500, false);
+        t.cells[0].blocks = vec![Block::Paragraph(para("서명")), Block::Paragraph(blank)];
+        doc.sections[0].blocks = vec![Block::Table(t)];
+        let placed = place_doc(&doc, &ApproxFontMetrics);
+        assert!(
+            placed.pages[0].tables[0].h > 1_500.0,
+            "밑줄 줄을 담으려 행이 자란다"
+        );
+        assert!(placed.pages[0].clipped_cells.is_empty());
+    }
+
+    /// #613 검수(권장 4) — 반복 머리 행이 바닥값으로 쪽 높이 이상 자라도 쪽이 폭증하지 않는다.
+    #[test]
+    fn a_header_row_taller_than_the_page_does_not_explode_pages() {
+        let mut t = fixed_height_table(3, 1_000, false);
+        t.split_over_tall_cells = true;
+        t.repeat_first_row = true;
+        t.cells[0].blocks = vec![Block::Paragraph(para(&["가"; 12].join("\n")))];
+        t.cells[1].blocks = vec![Block::Paragraph(para(&["나"; 5].join("\n")))];
+        let doc = doc_with_page(vec![Block::Table(t)], 8_000);
+        let placed = place_doc(&doc, &ApproxFontMetrics);
+        assert!(placed.pages.len() <= 6, "{}쪽", placed.pages.len());
     }
 
     /// #613 — 내용이 저장 높이에 들어가면 `noAdjust="1"` 표의 행 높이는 선언값 그대로(±0) 유지된다.

@@ -767,11 +767,8 @@ impl LayoutEngine for NaiveLayout {
                             );
                             vert += t.caption.as_ref().unwrap().spacing.max(0) as f64;
                         }
-                        let repeated_header = if t.repeat_first_row {
-                            rows.first().copied().unwrap_or(0.0)
-                        } else {
-                            0.0
-                        };
+                        let repeated_header =
+                            repeated_header_height(t, rows.first().copied().unwrap_or(0.0), body_h);
                         for (row, rh) in rows.into_iter().enumerate() {
                             let header = if row > 0 { repeated_header } else { 0.0 };
                             let continued = (body_h - header).max(1.0);
@@ -1358,8 +1355,22 @@ pub(crate) fn cell_blocks_height(
 /// (`[호스트, Table]`) and keep the earlier sizing — their cells carry Hangul's stored lines (#537).
 pub(crate) fn cell_table_host(blocks: &[Block], i: usize) -> bool {
     i > 0
-        && matches!(blocks.get(i), Some(Block::Paragraph(p)) if p.is_table_anchor)
+        && matches!(blocks.get(i), Some(Block::Paragraph(p)) if is_bare_hwpx_host(p))
         && matches!(blocks.get(i - 1), Some(Block::Table(t)) if !table_floats_over_text(t))
+}
+
+/// A table host paragraph the HWPX parser emitted AFTER its table (`[Table, 호스트]` — only that parser
+/// uses this order; the `.hwp` paths put the host first, so a `.hwp` host must never pair with the table
+/// before it) that holds nothing but blank text. A host that also holds a picture, equation, chart or
+/// shape keeps its own line — folding it into the table's line would drop the object (#613 review).
+fn is_bare_hwpx_host(p: &Paragraph) -> bool {
+    p.is_table_anchor
+        && p.provenance.source == Some(SourceFormat::Hwpx)
+        && p.runs.iter().all(|run| {
+            run.content
+                .iter()
+                .all(|inline| matches!(inline, Inline::Text(text) if text.trim().is_empty()))
+        })
 }
 
 /// The outer margins (top, bottom) cell table `blocks[i]` takes on its host line ([`cell_table_host`]),
@@ -1390,8 +1401,10 @@ pub(crate) fn cell_block_advance(
             let ps = doc.para_shapes.get(p.para_shape);
             let sb = ps.map(|s| s.space_before).unwrap_or(0).max(0) as f64;
             let sa = ps.map(|s| s.space_after).unwrap_or(0).max(0) as f64;
+            // Never negative: an explicit 0% host (#557's negative trim) must not pull the next
+            // paragraph up over the table.
             let leading = if keeps_trailing_leading(blocks, i) {
-                cell_paragraph_height_parts(p, doc, width, fonts).1
+                cell_paragraph_height_parts(p, doc, width, fonts).1.max(0.0)
             } else {
                 0.0
             };
@@ -1602,7 +1615,7 @@ pub(crate) fn table_row_heights(
         cell_blocks_height(&c.blocks, doc, tw, fonts) + CELL_PAD
     };
     if declared_floor_rows(t) {
-        return floor_row_heights(t, avail_w, doc, fonts, need);
+        return floor_row_heights(t, avail_w, doc, fonts);
     }
     // ① 한 행짜리 셀만으로 각 행 높이를 정한다.
     for (i, c) in t.cells.iter().enumerate() {
@@ -1640,6 +1653,18 @@ pub(crate) fn table_row_heights(
     row_h
 }
 
+/// The repeated header row's height on a continuation page: the first row of a `repeat_first_row` table,
+/// unless it no longer fits a page — a header as tall as the body (a declared-floor row can grow that tall,
+/// #613) leaves no room under it, and repeating it split every later row into 1-HWPUNIT slices (one page
+/// each). Shared by every pagination walk (LOCKSTEP).
+pub(crate) fn repeated_header_height(t: &Table, first_row: f64, body_h: f64) -> f64 {
+    if t.repeat_first_row && first_row < body_h {
+        first_row
+    } else {
+        0.0
+    }
+}
+
 /// #613 — whether `t`'s declared row heights are FLOORS ([`floor_row_heights`]): a fixed-height table
 /// (`noAdjust="1"`) that is not exact ([`exact_fixed_row_heights`]).
 pub(crate) fn declared_floor_rows(t: &Table) -> bool {
@@ -1660,13 +1685,47 @@ fn floor_row_heights(
     avail_w: f64,
     doc: &SemanticDoc,
     fonts: &dyn FontMetricsProvider,
-    need: impl Fn(usize) -> f64,
 ) -> Vec<f64> {
     let declared = |r: usize| t.row_heights.get(r).copied().unwrap_or(0).max(0) as f64;
     let mut row_h: Vec<f64> = (0..t.rows).map(declared).collect();
+    // Each cell's stack is typeset ONCE here (its nested tables included) and reused by the ink test,
+    // the row need and the span step — measuring it per question re-typeset a nested floor table three
+    // times per level (3^depth, #613 review). The text widths share one column/box computation too.
+    let widths: Vec<f64> = if t.cols == 0 {
+        vec![1.0; t.cells.len()]
+    } else {
+        let xs = crate::place::column_offsets(t, avail_w);
+        let boxes = crate::place::cell_boxes(t, avail_w);
+        (0..t.cells.len())
+            .map(|i| {
+                let (_, cw) = crate::place::cell_box_at(t, &boxes, &xs, i);
+                let (left, right) = cell_horizontal_padding(t, &t.cells[i]);
+                (cw - left - right).max(1.0)
+            })
+            .collect()
+    };
+    let advances: Vec<Vec<f64>> = t
+        .cells
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            if c.active && c.row < t.rows {
+                crate::place::cell_block_advances(&c.blocks, doc, widths[i], fonts)
+            } else {
+                Vec::new()
+            }
+        })
+        .collect();
+    let need = |i: usize| advances[i].iter().sum::<f64>() + CELL_PAD;
     let hides = |i: usize, box_h: f64| {
-        let tw = table_cell_text_width(t, avail_w, i);
-        crate::place::cell_hides_ink(&t.cells[i].blocks, doc, tw, fonts, box_h)
+        crate::place::cell_hides_ink_measured(
+            &t.cells[i].blocks,
+            &advances[i],
+            doc,
+            widths[i],
+            fonts,
+            box_h,
+        )
     };
     for (i, c) in t.cells.iter().enumerate() {
         if !c.active || c.row_span.max(1) != 1 || c.row >= t.rows {
@@ -1683,7 +1742,7 @@ fn floor_row_heights(
     spans.sort_by_key(|&i| t.cells[i].row_span);
     for i in spans {
         let c = &t.cells[i];
-        let end = (c.row + c.row_span.max(1)).min(t.rows);
+        let end = c.row.saturating_add(c.row_span.max(1)).min(t.rows);
         if end <= c.row {
             continue;
         }
@@ -1853,8 +1912,8 @@ pub(crate) fn table_page_flow_row_heights(
     if !table.split_over_tall_cells || rows.is_empty() {
         return rows;
     }
-    let header = if table.repeat_first_row && table.rows > 1 {
-        rows[0]
+    let header = if table.rows > 1 {
+        repeated_header_height(table, rows[0], body_h)
     } else {
         0.0
     };
@@ -1921,13 +1980,14 @@ fn continued_text_row_height(
 ///
 /// 1. Tables carrying stored line extents (`Cell::stored_line_extent`, i.e. `.hwp` tables), where
 ///    [`Table::grow_fixed_rows`] (#537) already owns Hancom's stored-line growth rule.
-/// 2. Tables whose row heights the user explicitly edited (`Table::geometry_edited` without
-///    `Table::col_widths_edited`, i.e. `SetTableRowHeights` — distinct from parser-populated
-///    `noAdjust="1"` `row_heights`; a `SetTableColWidths` edit also sets `col_widths_edited`, so
-///    rows re-expand to the rewrapped content).
+/// 2. Tables whose row heights the user explicitly edited (`Table::row_heights_edited`, set by
+///    `SetTableRowHeights` even after a `SetTableColWidths`; or, for IR built without that flag,
+///    `Table::geometry_edited` without `Table::col_widths_edited`) — distinct from parser-populated
+///    `noAdjust="1"` `row_heights`. A width edit alone re-expands rows to the rewrapped content.
 pub(crate) fn exact_fixed_row_heights(t: &Table) -> bool {
     t.fixed_row_heights
-        && ((t.geometry_edited && !t.col_widths_edited)
+        && (t.row_heights_edited
+            || (t.geometry_edited && !t.col_widths_edited)
             || t.cells.iter().any(|c| c.stored_line_extent.is_some()))
 }
 

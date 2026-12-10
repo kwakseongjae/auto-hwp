@@ -229,10 +229,12 @@ export class HwpDoc {
   cellBoxes(page) {
     return this.#call((r) => JSON.parse(r.cellBoxes(page))); // wasm returns "[]" on a miss
   }
-  /** Per-cell FIT / overflow report (#347) of the table at `(section, block)` — `CellFit[]` in own-render
-   *  px, or `null` when the block is not a placed table. `overflow` = the content needs more height than
-   *  the cell gives it; on a fixed-height (`fixed`, HWPX `noAdjust="1"`) table that text is clipped (as in
-   *  Hancom), so re-write the cell to at most `line_capacity` lines × `chars_per_line` 한글. */
+  /** Per-cell FIT / overflow report (#347 / #613) of the table at `(section, block)` — `CellFit[]` in
+   *  own-render px, or `null` when the block is not a placed table. On an exact-height (`fixed: true`)
+   *  table (`.hwp` stored-line tables, explicit row-height edits) `overflow` = the content needs more
+   *  height than the cell gives it and that text is clipped, so re-write the cell to at most
+   *  `line_capacity` lines × `chars_per_line` 한글. HWPX `noAdjust="1"` tables without stored lines grow
+   *  where ink would be hidden (`fixed: false`, `overflow` normally `false` after layout). */
   tableCellFits(section, block) {
     return this.#call((r) => {
       const s = r.tableCellFits(section, block); // Option<String> → JSON string | null/undefined
