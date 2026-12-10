@@ -1169,8 +1169,9 @@ pub fn serialize_hwpx(doc: &SemanticDoc) -> Result<Vec<u8>> {
 ///   patch); a whole-table re-emit writes back the value the parser read. This option never changes it.
 /// - **`.hwp` input** (converted to HWPX): since 0.0.6 (#247/#275) every lifted table is written with
 ///   `noAdjust="1"`, because a `.hwp`'s stored row heights are the layout Hancom actually saved — that
-///   keeps a round-trip on the same page count. But a table whose cells you FILL with longer text then
-///   stays at the original height in this engine and the overflow is not drawn.
+///   keeps a round-trip on the same page count. Reopened as HWPX (no stored lines), a row keeps that
+///   height and grows only where filled text would otherwise be hidden (#613) — so longer filled text
+///   is drawn, and the page count can grow.
 /// - **Tables inserted by an edit**: always `noAdjust="0"`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum HwpRowHeights {

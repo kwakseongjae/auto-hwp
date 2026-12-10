@@ -1205,6 +1205,7 @@ fn parse_table(el: &JsxElement) -> Result<Table> {
         // A JSX projection carries no op-edit history — geometry re-emit fidelity is the HWPX lane's.
         geometry_edited: false,
         col_widths_edited: false,
+        row_heights_edited: false,
         outer_margin_top: el
             .attrs
             .get("data-omt")

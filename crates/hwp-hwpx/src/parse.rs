@@ -1767,10 +1767,10 @@ pub(crate) fn parse_section(
                             let stored = stored_row_heights_hwpx(&f.geoms, f.table.rows);
                             if f.no_adjust {
                                 f.table.row_heights = stored;
-                                // 자동 맞춤 안 함 = 저장 높이가 **정확값**이다(바닥이 아니라). 한컴은
-                                // 넘치는 내용을 잘라내지 행을 늘리지 않는다 — 바닥으로만 쓰면 우리
-                                // 내용맞춤 높이가 이겨 표가 부풀고 쪽이 일찍 넘어간다(이슈 080 실측:
-                                // bizinfo-mss 붙임1 표지표 19×7 이 68040 vs 한컴 65356, +4.5%).
+                                // #613: `<hp:tbl noAdjust="1">` 플래그는 왕복 직렬화(`noAdjust="1"`)와
+                                // 사용자 행 높이 편집(`geometry_edited`) 보존을 위해 유지한다. 조판은
+                                // 한컴 PDF 실측(18쌍 · 798칸)에 따라 저장 줄 범위가 없는 HWPX
+                                // `noAdjust="1"` 행의 선언 높이를 바닥값으로 써서 넘치는 내용을 자르지 않는다.
                                 f.table.fixed_row_heights = true;
                             } else {
                                 f.table.stored_row_heights = stored;
@@ -3216,8 +3216,8 @@ pub(crate) mod tests {
             vec![800],
             "fixed table keeps the cellSz height floor"
         );
-        // 이슈 080: 자동 맞춤 안 함 = 저장 높이가 **정확값**이라는 표시도 함께 선다
-        // (조판은 이걸 보고 바닥 대신 고정으로 쓴다 — `hwp_typeset::apply_row_overrides`).
+        // `<hp:tbl noAdjust="1">` 표식은 왕복 직렬화 및 행 높이 편집 판별용으로 보존한다
+        // (#613: 저장 줄 범위가 없는 HWPX 표는 조판에서 선언 높이를 바닥값으로 사용).
         assert!(t.fixed_row_heights, "noAdjust=1 → 고정 행 높이 표시");
     }
 

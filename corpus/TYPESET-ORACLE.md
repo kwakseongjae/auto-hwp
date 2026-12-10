@@ -4,7 +4,7 @@
 >
 > 변환 .hwpx의 빈 `linesegarray`는 **채점 불가**이지 0점이 아니다.
 
-재현: `node scripts/oracle-sweep.mjs` (이슈 #72). 생성 2026-12-09. CLI: `auto-hwp layout-check --json` (features rhwp,shaper). 태그는 `corpus/typeset-coverage.json`(#71)과 조인.
+재현: `node scripts/oracle-sweep.mjs` (이슈 #72). 생성 2026-12-10. CLI: `auto-hwp layout-check --json` (features rhwp,shaper). 태그는 `corpus/typeset-coverage.json`(#71)과 조인.
 
 전수 재실행은 **로컬 전용**. CI는 `--check-committed`(요약 정합)만 본다. 기존 게이트 8==8 · 18==18 · 24==24 · 줄바꿈 98.9%+ 는 이 파일과 별개다.
 
@@ -17,9 +17,9 @@
 | 채점 불가 (lineseg 없음) | 3 |
 | 실패 | 0 |
 | 미반입 (GOV) | 0 |
-| 일치 (쪽수 + 줄 98.9%+) | 59 |
+| 일치 (쪽수 + 줄 98.9%+) | 60 |
 | 줄격차 | 11 |
-| 쪽격차 | 9 |
+| 쪽격차 | 8 |
 | 본문 줄정확 평균 (채점 가능·본문 오라클만) | 97.7% |
 | 셀 줄정확 평균 (채점 가능·셀 오라클만) | 97.6% |
 
@@ -30,13 +30,13 @@
 | `header_footer` | 머리말/꼬리말 | 5 | 5 | 0 | 40 | 95.5 | 98.3 |
 | `form_control` | 폼 컨트롤 | 4 | 4 | 0 | 100 | 100 | — |
 | `mixed_orientation` | 가로세로 혼합 | 0 | 0 | 0 | — | — | — |
-| `nested_table` | 중첩 표 | 10 | 10 | 0 | 50 | 98.3 | 99 |
-| `multipage_table` | 다쪽 표 | 16 | 15 | 1 | 66.7 | 98 | 96.5 |
+| `nested_table` | 중첩 표 | 10 | 10 | 0 | 60 | 98.3 | 99 |
+| `multipage_table` | 다쪽 표 | 16 | 15 | 1 | 73.3 | 98 | 96.5 |
 | `footnote` | 각주 | 1 | 1 | 0 | 0 | 90 | 100 |
 | `multicolumn` | 다단 | 2 | 2 | 0 | 50 | 91.7 | — |
 | `chart` | 차트 | 1 | 1 | 0 | 100 | 99 | 100 |
 | `equation` | 수식 | 3 | 2 | 1 | 100 | 100 | — |
-| `shape_ole` | 도형/OLE | 33 | 33 | 0 | 84.8 | 98.6 | 98.1 |
+| `shape_ole` | 도형/OLE | 33 | 33 | 0 | 87.9 | 98.6 | 98.1 |
 
 ## 가장 낮은 요소 축 (다음 수리 티켓 근거)
 
@@ -73,7 +73,7 @@
 | `corpus/hwpx/Skeleton.hwpx` | corpus-hwpx | 일치 | 1 | 1 | 100 | — | — |
 | `corpus/hwpxlib_corpus/error/20230413/test.hwpx` | hwpxlib | 줄격차 | 2 | 2 | 47.8 | — | — |
 | `corpus/hwpxlib_corpus/error/20230426/HwpxTest1.hwpx` | hwpxlib | 일치 | 3 | 3 | 99 | 100 | chart, shape_ole |
-| `corpus/hwpxlib_corpus/error/20230728/test.hwpx` | hwpxlib | 쪽격차 | 40 | 39 | 99.1 | 99.2 | nested_table, multipage_table, shape_ole |
+| `corpus/hwpxlib_corpus/error/20230728/test.hwpx` | hwpxlib | 일치 | 39 | 39 | 99.1 | 99.2 | nested_table, multipage_table, shape_ole |
 | `corpus/hwpxlib_corpus/error/20230809/test.hwpx` | hwpxlib | 줄격차 | 1 | 1 | 83.3 | — | header_footer, multicolumn, shape_ole |
 | `corpus/hwpxlib_corpus/error/20230818/test.hwpx` | hwpxlib | 일치 | 5 | 5 | 100 | 97.5 | nested_table, multipage_table, shape_ole |
 | `corpus/hwpxlib_corpus/error/20231219/test1.hwpx` | hwpxlib | 일치 | 1 | 1 | 100 | — | — |

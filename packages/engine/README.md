@@ -225,7 +225,7 @@ the overflow). When the engine writes it:
 | Source of the table | `noAdjust` written |
 |---|---|
 | HWPX input | the file's own value, unchanged (untouched tables and cell edits keep the original bytes) |
-| binary `.hwp` input, `toHwpx()` / `hwpRowHeights: "exact"` (0.0.6+) | `1` — a `.hwp`'s saved row heights are Hancom's real layout, so the page count round-trips |
+| binary `.hwp` input, `toHwpx()` / `hwpRowHeights: "exact"` (0.0.6+) | `1` — a `.hwp`'s saved row heights are Hancom's real layout, so the page count round-trips (reopened, a row grows only where filled text would otherwise be hidden — #613) |
 | binary `.hwp` input, `hwpRowHeights: "auto"` | `0` — rows grow with filled content in Hancom (pre-0.0.6 behaviour) |
 | table inserted by an edit | `0` |
 

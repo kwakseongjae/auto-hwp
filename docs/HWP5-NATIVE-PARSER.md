@@ -185,7 +185,7 @@ bounded heuristic. Second, the explicit-column caption path now applies `TableCa
 the same wrapping, alignment, and object-width calculations as the flat path. The bounded discriminator
 is 143 HWPUNIT, whose half produced the former 71.5-HWPUNIT centered-glyph shift. Finally, HWP5 TABLE
 bits 0–1/2 are kept as page-break/repeat-header semantics rather than being mistaken for HWPX
-`noAdjust`; HWP5 stored row heights remain floors, while only the HWPX parser may request exact clipping.
+`noAdjust`; HWP5 stored row heights remain floors, while only the HWPX parser may request exact clipping (later superseded by #247/#537/#613: `.hwp` tables with `stored_line_extent` and `geometry_edited` fixed rows keep exact heights, whereas unedited HWPX `noAdjust="1"` tables without stored lines treat declared heights as floors).
 
 After those corrections, all eight pages are exact against the raw rhwp oracle for body glyphs, blocks,
 tables, cells, rectangles, lines, images, and body-only SVG. The first-party page-number decoration is

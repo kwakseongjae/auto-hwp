@@ -803,14 +803,19 @@ pub struct Table {
     /// serializer (issue 054, F2): `<hp:cellSz>` re-emits these stored heights so a reopened
     /// conversion lifts back the SAME floors (round-trip pagination stability).
     pub row_heights: Vec<HwpUnit>,
-    /// RENDER-IR ONLY (never serialized): this table declared `<hp:tbl noAdjust="1">` = **자동 맞춤 안
-    /// 함**, so this engine uses its stored [`Table::row_heights`] as EXACT row heights, not a floor —
-    /// content taller than a row is not drawn, the row does not grow (이슈 080). How Hancom lays out such
-    /// a row is the open S1(b) item.
+    /// RENDER-IR ONLY (never serialized directly — HWPX export emits `noAdjust="1"` when set):
+    /// this table declared `<hp:tbl noAdjust="1">` or came from a binary `.hwp` table with saved
+    /// row heights.
     ///
-    /// Only the HWPX parser sets this. The `.hwp` lift/synth paths leave it `false` and keep the
-    /// historical FLOOR semantics, so the .hwp 게이트(8==8/18==18/24==24)는 구조적으로 무영향이다.
-    /// Never serialized (`noAdjust` rides the verbatim `src_span` round trip).
+    /// #613 — Hancom PDF measurements (18 pairs · 798 cells) show Hancom treats declared
+    /// `noAdjust="1"` row heights as a **floor**: rows keep the declared height when content fits
+    /// and grow to content when it overflows. Accordingly the typesetter (`floor_row_heights`)
+    /// uses [`Table::row_heights`] as a floor for HWPX `noAdjust="1"` tables without stored lines —
+    /// growing a row only where a painting line or nested table would otherwise fall outside the
+    /// declared box — and keeps exact height clamping only for:
+    /// 1. `.hwp` tables carrying [`Cell::stored_line_extent`] (where [`Table::grow_fixed_rows`]
+    ///    owns Hancom's stored-line growth rule, #537), and
+    /// 2. tables whose row heights the user explicitly edited (`geometry_edited && !col_widths_edited`).
     pub fixed_row_heights: bool,
     /// RENDER-IR ONLY (never serialized): the stored `<hp:cellSz height>` floor for an AUTO-FIT
     /// (`noAdjust="0"`) HWPX table — `rows` entries, or EMPTY for fixed/lift/synth tables. The HWPX
@@ -840,6 +845,10 @@ pub struct Table {
     /// set it: they mark the cells they move or resize dirty instead (every cell when the table's widths
     /// are known). A row-height edit sets [`Table::geometry_edited`] but not this.
     pub col_widths_edited: bool,
+    /// RENDER-IR ONLY (never serialized): an op set this table's row heights explicitly
+    /// (`SetTableRowHeights`). Independent of [`Table::col_widths_edited`] — a row-height edit made
+    /// after a column-width edit still pins a fixed-height table's rows (#613).
+    pub row_heights_edited: bool,
     /// Outer vertical margins (바깥 여백, HWPUNIT) above/below the table object — the gap HWP keeps
     /// between a table and its neighbours. Lifted from the binary; 0 when unknown. Without these,
     /// consecutive tables abut with no breathing room (the "tables stuck together" artifact).

@@ -767,11 +767,8 @@ impl LayoutEngine for NaiveLayout {
                             );
                             vert += t.caption.as_ref().unwrap().spacing.max(0) as f64;
                         }
-                        let repeated_header = if t.repeat_first_row {
-                            rows.first().copied().unwrap_or(0.0)
-                        } else {
-                            0.0
-                        };
+                        let repeated_header =
+                            repeated_header_height(t, rows.first().copied().unwrap_or(0.0), body_h);
                         for (row, rh) in rows.into_iter().enumerate() {
                             let header = if row > 0 { repeated_header } else { 0.0 };
                             let continued = (body_h - header).max(1.0);
@@ -1287,9 +1284,10 @@ pub fn unwrap_frame_table(t: &Table) -> Option<(Table, Option<CellEdge>)> {
 /// of thousands of HWPUNIT across benchmark1's page-1 checklist grid and spilled it to a 19th page
 /// (issue 020; measured in docs/BENCHMARK1-ROW-AUDIT.md). The last line's leading is empty space BELOW
 /// its ink, so dropping it from the reserve never clips the glyphs — it just tightens the row to the
-/// text the way 한글 does. Shared by both sizing twins ([`block_height`] + `place::block_height_for_place`)
-/// so the pagination reserve and the drawn cell stay in LOCKSTEP. Body pagination does NOT use this
-/// (NaiveLayout stacks body lines directly), so this change is scoped to table-cell content only.
+/// text the way 한글 does. The cell stack sizes through [`cell_block_advance`] (reserve, placer and caret
+/// walk in LOCKSTEP); this one-paragraph form stays for the tests that pin the rule. Body pagination does
+/// NOT use this (NaiveLayout stacks body lines directly), so this rule is scoped to table-cell content only.
+#[cfg(test)]
 pub(crate) fn cell_paragraph_height(
     p: &Paragraph,
     doc: &SemanticDoc,
@@ -1342,21 +1340,89 @@ pub(crate) fn cell_blocks_height(
     width: f64,
     fonts: &dyn FontMetricsProvider,
 ) -> f64 {
-    blocks
-        .iter()
-        .enumerate()
-        .map(|(i, b)| match b {
-            Block::Paragraph(p) => {
-                let (height, leading) = cell_paragraph_height_parts(p, doc, width, fonts);
-                if keeps_trailing_leading(blocks, i) {
-                    height + leading
-                } else {
-                    height
-                }
-            }
-            Block::Table(t) => table_height(t, width, doc, fonts),
-        })
+    (0..blocks.len())
+        .map(|i| cell_block_advance(blocks, i, doc, width, fonts))
         .sum()
+}
+
+/// #613 — whether `blocks[i]` is the empty host paragraph of the table right before it in a cell stack
+/// (`[Table, 표만 품은 호스트 문단]`, the HWPX parser's block order). Hangul hangs ONE line on such a host:
+/// the table sits in it. Its saved cell lines say so — every host line in the public corpus and the
+/// Hancom-authored original forms (45 of 45) is `vertsize = 표 높이 + 바깥 위 · 아래 여백`, the next paragraph
+/// starts at `vertpos + vertsize + spacing` (21 of 21) and `spacing = (비율 − 1) × 호스트 글자 크기`. So the pair
+/// takes the table plus its outer margins plus that leading — not the table, then a separate empty text line.
+/// A floating table (#544) takes no flow, so it hosts nothing here. The `.hwp` paths put the host FIRST
+/// (`[호스트, Table]`) and keep the earlier sizing — their cells carry Hangul's stored lines (#537).
+pub(crate) fn cell_table_host(blocks: &[Block], i: usize) -> bool {
+    i > 0
+        && matches!(blocks.get(i), Some(Block::Paragraph(p)) if is_bare_hwpx_host(p))
+        && matches!(blocks.get(i - 1), Some(Block::Table(t)) if !table_floats_over_text(t))
+}
+
+/// A table host paragraph the HWPX parser emitted AFTER its table (`[Table, 호스트]` — only that parser
+/// uses this order; the `.hwp` paths put the host first, so a `.hwp` host must never pair with the table
+/// before it) that holds nothing but blank text. A host that also holds a picture, equation, chart or
+/// shape keeps its own line — folding it into the table's line would drop the object (#613 review).
+fn is_bare_hwpx_host(p: &Paragraph) -> bool {
+    p.is_table_anchor
+        && p.provenance.source == Some(SourceFormat::Hwpx)
+        && p.runs.iter().all(|run| {
+            run.content
+                .iter()
+                .all(|inline| matches!(inline, Inline::Text(text) if text.trim().is_empty()))
+        })
+}
+
+/// The outer margins (top, bottom) cell table `blocks[i]` takes on its host line ([`cell_table_host`]),
+/// `(0, 0)` for a table without one.
+pub(crate) fn cell_table_host_margins(blocks: &[Block], i: usize) -> (f64, f64) {
+    match blocks.get(i) {
+        Some(Block::Table(t)) if cell_table_host(blocks, i + 1) => (
+            t.outer_margin_top.max(0) as f64,
+            t.outer_margin_bottom.max(0) as f64,
+        ),
+        _ => (0.0, 0.0),
+    }
+}
+
+/// How far `blocks[i]` moves the cell cursor (HWPUNIT) — the ONE per-block formula behind
+/// [`cell_blocks_height`]. LOCKSTEP: the row reserve, the cell placer and the caret walk all advance by it.
+pub(crate) fn cell_block_advance(
+    blocks: &[Block],
+    i: usize,
+    doc: &SemanticDoc,
+    width: f64,
+    fonts: &dyn FontMetricsProvider,
+) -> f64 {
+    match &blocks[i] {
+        Block::Paragraph(p) if cell_table_host(blocks, i) => {
+            // The host line's box is the table's (counted at the table): only its leading, when a
+            // paragraph follows, and its paragraph spacing remain.
+            let ps = doc.para_shapes.get(p.para_shape);
+            let sb = ps.map(|s| s.space_before).unwrap_or(0).max(0) as f64;
+            let sa = ps.map(|s| s.space_after).unwrap_or(0).max(0) as f64;
+            // Never negative: an explicit 0% host (#557's negative trim) must not pull the next
+            // paragraph up over the table.
+            let leading = if keeps_trailing_leading(blocks, i) {
+                cell_paragraph_height_parts(p, doc, width, fonts).1.max(0.0)
+            } else {
+                0.0
+            };
+            sb + sa + leading
+        }
+        Block::Paragraph(p) => {
+            let (height, leading) = cell_paragraph_height_parts(p, doc, width, fonts);
+            if keeps_trailing_leading(blocks, i) {
+                height + leading
+            } else {
+                height
+            }
+        }
+        Block::Table(t) => {
+            let (top, bottom) = cell_table_host_margins(blocks, i);
+            table_height(t, width, doc, fonts) + top + bottom
+        }
+    }
 }
 
 /// Whether a caption participates in today's vertical table flow. Side captions are preserved in
@@ -1548,6 +1614,9 @@ pub(crate) fn table_row_heights(
         let tw = table_cell_text_width(t, avail_w, i);
         cell_blocks_height(&c.blocks, doc, tw, fonts) + CELL_PAD
     };
+    if declared_floor_rows(t) {
+        return floor_row_heights(t, avail_w, doc, fonts);
+    }
     // ① 한 행짜리 셀만으로 각 행 높이를 정한다.
     for (i, c) in t.cells.iter().enumerate() {
         if c.active && c.row_span.max(1) == 1 && c.row < t.rows {
@@ -1580,6 +1649,110 @@ pub(crate) fn table_row_heights(
         }
     }
     apply_row_overrides(&mut row_h, t);
+    grow_fixed_rows(&mut row_h, t, need);
+    row_h
+}
+
+/// The repeated header row's height on a continuation page: the first row of a `repeat_first_row` table,
+/// unless it no longer fits a page — a header as tall as the body (a declared-floor row can grow that tall,
+/// #613) leaves no room under it, and repeating it split every later row into 1-HWPUNIT slices (one page
+/// each). Shared by every pagination walk (LOCKSTEP).
+pub(crate) fn repeated_header_height(t: &Table, first_row: f64, body_h: f64) -> f64 {
+    if t.repeat_first_row && first_row < body_h {
+        first_row
+    } else {
+        0.0
+    }
+}
+
+/// #613 — whether `t`'s declared row heights are FLOORS ([`floor_row_heights`]): a fixed-height table
+/// (`noAdjust="1"`) that is not exact ([`exact_fixed_row_heights`]).
+pub(crate) fn declared_floor_rows(t: &Table) -> bool {
+    t.fixed_row_heights && !exact_fixed_row_heights(t)
+}
+
+/// #613 — row heights of a declared-floor table ([`declared_floor_rows`]). Hangul keeps a declared row height
+/// and grows the row when its content no longer fits (Hancom PDF: 18 pairs · 798 cells). The declared
+/// height is Hangul's own layout of the file as saved, so a row grows only where THIS engine would
+/// otherwise drop ink at that height ([`crate::place::cell_hides_ink`] — the placer's clip test) and then
+/// to its whole content ([`table_row_heights`]' `need`); a cell whose overflow is only blank (a trailing
+/// empty line or spacing) keeps the declared height. Rows without a declared height are content-sized.
+/// Floors come FIRST, then row-spanning cells add only their shortfall to the last row they cover (the
+/// order of [`table_row_heights`] ① → ②) — the other order grew a row by a spanning cell's whole height
+/// when the rows it covers were declared tall enough.
+fn floor_row_heights(
+    t: &Table,
+    avail_w: f64,
+    doc: &SemanticDoc,
+    fonts: &dyn FontMetricsProvider,
+) -> Vec<f64> {
+    let declared = |r: usize| t.row_heights.get(r).copied().unwrap_or(0).max(0) as f64;
+    let mut row_h: Vec<f64> = (0..t.rows).map(declared).collect();
+    // Each cell's stack is typeset ONCE here (its nested tables included) and reused by the ink test,
+    // the row need and the span step — measuring it per question re-typeset a nested floor table three
+    // times per level (3^depth, #613 review). The text widths share one column/box computation too.
+    let widths: Vec<f64> = if t.cols == 0 {
+        vec![1.0; t.cells.len()]
+    } else {
+        let xs = crate::place::column_offsets(t, avail_w);
+        let boxes = crate::place::cell_boxes(t, avail_w);
+        (0..t.cells.len())
+            .map(|i| {
+                let (_, cw) = crate::place::cell_box_at(t, &boxes, &xs, i);
+                let (left, right) = cell_horizontal_padding(t, &t.cells[i]);
+                (cw - left - right).max(1.0)
+            })
+            .collect()
+    };
+    let advances: Vec<Vec<f64>> = t
+        .cells
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            if c.active && c.row < t.rows {
+                crate::place::cell_block_advances(&c.blocks, doc, widths[i], fonts)
+            } else {
+                Vec::new()
+            }
+        })
+        .collect();
+    let need = |i: usize| advances[i].iter().sum::<f64>() + CELL_PAD;
+    let hides = |i: usize, box_h: f64| {
+        crate::place::cell_hides_ink_measured(
+            &t.cells[i].blocks,
+            &advances[i],
+            doc,
+            widths[i],
+            fonts,
+            box_h,
+        )
+    };
+    for (i, c) in t.cells.iter().enumerate() {
+        if !c.active || c.row_span.max(1) != 1 || c.row >= t.rows {
+            continue;
+        }
+        let r = c.row;
+        if declared(r) <= 0.0 || hides(i, declared(r)) {
+            row_h[r] = row_h[r].max(need(i));
+        }
+    }
+    let mut spans: Vec<usize> = (0..t.cells.len())
+        .filter(|&i| t.cells[i].active && t.cells[i].row_span.max(1) > 1 && t.cells[i].row < t.rows)
+        .collect();
+    spans.sort_by_key(|&i| t.cells[i].row_span);
+    for i in spans {
+        let c = &t.cells[i];
+        let end = c.row.saturating_add(c.row_span.max(1)).min(t.rows);
+        if end <= c.row {
+            continue;
+        }
+        let sum: f64 = row_h[c.row..end].iter().sum();
+        let undeclared = (c.row..end).any(|r| declared(r) <= 0.0);
+        let want = need(i);
+        if want > sum && (undeclared || hides(i, sum)) {
+            row_h[end - 1] += want - sum;
+        }
+    }
     grow_fixed_rows(&mut row_h, t, need);
     row_h
 }
@@ -1739,8 +1912,8 @@ pub(crate) fn table_page_flow_row_heights(
     if !table.split_over_tall_cells || rows.is_empty() {
         return rows;
     }
-    let header = if table.repeat_first_row && table.rows > 1 {
-        rows[0]
+    let header = if table.rows > 1 {
+        repeated_header_height(table, rows[0], body_h)
     } else {
         0.0
     };
@@ -1797,12 +1970,33 @@ fn continued_text_row_height(
     seen.then_some(maximum)
 }
 
-/// Apply per-row MINIMUM-height overrides (HWPUNIT) from [`Table::row_heights`] as a FLOOR on the
-/// content-derived heights (drag-to-resize 행 높이). An empty vec or a `0` slot leaves the content
-/// size untouched — so the default path (every parsed table, which never sets `row_heights`) is
-/// byte-for-byte identical and the layout oracle is unaffected. Used by both the pagination
-/// reservation (`table_height`) and the cell placer (`place::row_heights`) so they stay in lockstep.
+/// Whether `t`'s [`Table::row_heights`] act as EXACT heights (before [`Table::grow_fixed_rows`])
+/// rather than a floor (#613, [`declared_floor_rows`] · [`floor_row_heights`]).
+///
+/// Hancom PDF measurements (18 pairs · 798 cells) show Hancom uses declared
+/// `<hp:tbl noAdjust="1">` row heights as a **floor**: rows keep the declared height when content
+/// fits and grow to content when it overflows. Only two `fixed_row_heights` cases keep exact row
+/// clamping here:
+///
+/// 1. Tables carrying stored line extents (`Cell::stored_line_extent`, i.e. `.hwp` tables), where
+///    [`Table::grow_fixed_rows`] (#537) already owns Hancom's stored-line growth rule.
+/// 2. Tables whose row heights the user explicitly edited (`Table::row_heights_edited`, set by
+///    `SetTableRowHeights` even after a `SetTableColWidths`; or, for IR built without that flag,
+///    `Table::geometry_edited` without `Table::col_widths_edited`) — distinct from parser-populated
+///    `noAdjust="1"` `row_heights`. A width edit alone re-expands rows to the rewrapped content.
+pub(crate) fn exact_fixed_row_heights(t: &Table) -> bool {
+    t.fixed_row_heights
+        && (t.row_heights_edited
+            || (t.geometry_edited && !t.col_widths_edited)
+            || t.cells.iter().any(|c| c.stored_line_extent.is_some()))
+}
+
+/// Apply per-row height overrides (HWPUNIT) from [`Table::row_heights`] / [`Table::stored_row_heights`]
+/// to content-derived heights. An empty vec or a `0` slot leaves the content size untouched. Used by
+/// both the pagination reservation (`table_height`) and the cell placer (`place::row_heights`) so they
+/// stay in lockstep.
 pub(crate) fn apply_row_overrides(row_h: &mut [f64], t: &Table) {
+    let exact = exact_fixed_row_heights(t);
     for (r, slot) in row_h.iter_mut().enumerate() {
         // 명시 행 높이(드래그 리사이즈/noAdjust=1)가 우선, 없으면 **저장된 행 높이**를 바닥으로.
         //
@@ -1819,10 +2013,11 @@ pub(crate) fn apply_row_overrides(row_h: &mut [f64], t: &Table) {
             _ => t.stored_row_heights.get(r).copied().unwrap_or(0),
         };
         if h > 0 {
-            // 자동 맞춤 안 함(`<hp:tbl noAdjust="1">`, HWPX 파서만 세운다)이면 저장 높이가 **정확값**
-            // 이다 — 한컴은 넘치는 내용을 자르지 행을 늘리지 않는다(이슈 080). 그 외에는 종전대로
-            // 바닥(floor): 드래그 리사이즈 · 자동 맞춤 표의 저장 높이 · .hwp lift 전부 여기로 온다.
-            *slot = if t.fixed_row_heights && t.row_heights.get(r).is_some_and(|&v| v > 0) {
+            // 고정 높이 표(`fixed_row_heights`)는 여기 오면 정확값이다 — ① 저장 줄 범위가 있는 표
+            // (= `.hwp`, `Table::grow_fixed_rows` 가 키우기 담당) ② 사용자가 행 높이를 직접 편집한 표.
+            // 그 밖의 고정 높이 표(HWPX `noAdjust="1"`)는 #613 바닥값 규칙(`floor_row_heights`)으로
+            // 이 함수에 오지 않는다. 나머지(드래그 리사이즈 · 자동 맞춤 표의 저장 높이)는 바닥이다.
+            *slot = if exact && t.row_heights.get(r).is_some_and(|&v| v > 0) {
                 h as f64
             } else {
                 slot.max(h as f64)
@@ -1873,6 +2068,10 @@ fn cell_term_breakdown(
     let mut first_ratio: Option<f64> = None;
     for (index, blk) in c.blocks.iter().enumerate() {
         match blk {
+            // #613: a table's empty host paragraph adds no line of its own ([`cell_table_host`]).
+            Block::Paragraph(_) if cell_table_host(&c.blocks, index) => {
+                b.spaced += cell_block_advance(&c.blocks, index, doc, tw, fonts);
+            }
             Block::Paragraph(p) => {
                 let ps = doc.para_shapes.get(p.para_shape);
                 b.space_ba += ps.map(|s| s.space_before).unwrap_or(0).max(0) as f64;
@@ -1899,8 +2098,8 @@ fn cell_term_breakdown(
             }
             // Nested table: fold its whole height into `spaced` as one "line" so the totals reconcile
             // (it is measured, not text — the audit flags it via a jump in raw_em vs spaced).
-            Block::Table(nt) => {
-                let h = table_height(nt, tw, doc, fonts);
+            Block::Table(_) => {
+                let h = cell_block_advance(&c.blocks, index, doc, tw, fonts);
                 b.spaced += h;
                 b.raw_em += h;
                 b.lines += 1;
@@ -3482,12 +3681,14 @@ mod tests {
         assert_eq!(table_height(&t, 40000.0, &doc, &ApproxFontMetrics), 12000.0);
     }
 
-    /// 이슈 247 — `fixed_row_heights` 면 저장 높이가 **정확값**이다: 내용이 더 커도 행을 키우지
-    /// 않는다(한컴은 넘치는 내용을 자르지 행을 늘리지 않는다).
+    /// #613 (이슈 080/247 갱신) — 한컴 PDF 실측으로 바닥값이 맞음(18쌍 · 798칸):
+    /// 저장 줄 범위가 없고 행 높이를 편집하지 않은 `noAdjust="1"` 표는 선언 높이를 **바닥값**으로 써서
+    /// 내용이 넘치면 행을 키운다.
     ///
-    /// 이게 풀리면 정부 배포 PDF 1쪽 문서가 2쪽이 된다 — law.go.kr T1 쌍에서 55행 표 하나가
-    /// +2,474 HWPUNIT 과다 예약돼 쪽 경계를 넘었다. 바닥(floor) 의미와의 차이는 **내용이 저장
-    /// 높이보다 클 때만** 드러나므로, 그 경우를 직접 잠근다.
+    /// 정확값(내용이 커도 저장 높이를 지킴)은 다음 둘에만 남는다:
+    /// ① 저장 줄 범위(`Cell::stored_line_extent`)가 있는 표(= `.hwp` — `Table::grow_fixed_rows` 가
+    ///    한컴 저장 줄 기준 키우기를 담당)
+    /// ② 사용자가 행 높이를 직접 편집한 표(`geometry_edited`, `SetTableRowHeights`).
     #[test]
     fn fixed_row_heights_clamp_instead_of_growing() {
         let mut doc = SemanticDoc::default();
@@ -3516,12 +3717,30 @@ mod tests {
             "자동 맞춤 표는 내용만큼 커져야 한다: {floored}"
         );
 
-        // 정확값(자동 맞춤 안 함 · .hwp 저장 레이아웃): 내용이 커도 저장 높이를 지킨다.
+        // #613: 저장 줄 범위가 없는 HWPX `noAdjust="1"` 표도 선언 높이가 바닥값이다.
         t.fixed_row_heights = true;
         assert_eq!(
             table_height(&t, 40_000.0, &doc, &ApproxFontMetrics),
+            floored,
+            "저장 줄 없는 noAdjust=1 은 한컴 PDF 실측대로 바닥값 — 내용만큼 행을 키운다"
+        );
+
+        // ① 저장 줄 범위가 있는 표(.hwp 꼴): 정확값을 유지한다(`grow_fixed_rows` 가 담당).
+        let mut with_stored_lines = t.clone();
+        with_stored_lines.cells[0].stored_line_extent = Some(700);
+        assert_eq!(
+            table_height(&with_stored_lines, 40_000.0, &doc, &ApproxFontMetrics),
             1_324.0,
-            "저장 높이가 정확값이면 내용이 넘쳐도 행을 키우지 않는다"
+            "저장 줄 범위가 있는 표는 이전과 같은 정확값 규칙"
+        );
+
+        // ② 사용자가 행 높이를 직접 편집한 표(`geometry_edited`): 사용자 지정 정확값을 유지한다.
+        let mut user_edited = t;
+        user_edited.geometry_edited = true;
+        assert_eq!(
+            table_height(&user_edited, 40_000.0, &doc, &ApproxFontMetrics),
+            1_324.0,
+            "행 높이 편집(geometry_edited) 표는 사용자 지정 정확값을 유지한다"
         );
     }
 

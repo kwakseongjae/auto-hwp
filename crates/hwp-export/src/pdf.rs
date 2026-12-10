@@ -2400,11 +2400,12 @@ mod tests {
         assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
     }
 
-    /// #534 — 고정 높이 칸에서 그리지 않은 글은 시각 증거 v5 와 알림으로 남는다(진단은 아니다). 글 · 칸 주소는
-    /// 싣지 않는다.
+    /// #534 / #613 — 정확값 고정 높이 칸(`geometry_edited` 또는 저장 줄 범위가 있는 표)에서 그리지 않은 글은
+    /// 시각 증거 v5 와 알림으로 남는다(진단은 아니다). 글 · 칸 주소는 싣지 않는다. 저장 줄 없는 미편집
+    /// `noAdjust="1"` 표는 바닥값으로 행이 자라므로 `clipped_cell_text` 가 0 이다.
     #[test]
     fn clipped_cell_text_is_reported_in_evidence_and_notices() {
-        let table = |text: &str| Table {
+        let table = |text: &str, geometry_edited: bool| Table {
             rows: 1,
             cols: 1,
             cells: vec![Cell {
@@ -2414,10 +2415,12 @@ mod tests {
             col_widths: vec![8_000],
             row_heights: vec![1_000],
             fixed_row_heights: true,
+            geometry_edited,
             ..Default::default()
         };
         let clipped = doc_with(vec![Block::Table(table(
             "잘림가\n잘림나\n잘림다\n잘림라\n잘림마\n잘림바",
+            true,
         ))]);
         let out = export_pdf(&clipped, &ApproxFontMetrics, &PdfOptions::default()).unwrap();
         assert_eq!(out.visual_evidence.schema_version, 5);
@@ -2441,6 +2444,17 @@ mod tests {
         );
         assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
 
+        // #613: 저장 줄 없는 미편집 `noAdjust="1"` 표는 행이 내용만큼 자라 잘림 증거·알림이 0 이다.
+        let grown = doc_with(vec![Block::Table(table(
+            "잘림가\n잘림나\n잘림다\n잘림라\n잘림마\n잘림바",
+            false,
+        ))]);
+        let out_grown = export_pdf(&grown, &ApproxFontMetrics, &PdfOptions::default()).unwrap();
+        assert!(out_grown.visual_evidence.pages[0]
+            .clipped_cell_text
+            .is_empty());
+        assert!(out_grown.notices.is_empty(), "{:?}", out_grown.notices);
+
         // 쪽 크기가 0 · 음수인 문서(깨졌거나 일부러 만든 파일)는 패닉하지 않고 신호 없이 끝난다.
         for width in [0, -59_528] {
             let mut broken = clipped.clone();
@@ -2457,7 +2471,7 @@ mod tests {
             assert!(out.notices.iter().all(|n| n.kind != "cell-text-clipped"));
         }
 
-        let fits = doc_with(vec![Block::Table(table("한 줄"))]);
+        let fits = doc_with(vec![Block::Table(table("한 줄", true))]);
         let out = export_pdf(&fits, &ApproxFontMetrics, &PdfOptions::default()).unwrap();
         assert!(out.visual_evidence.pages[0].clipped_cell_text.is_empty());
         assert!(out.notices.is_empty(), "{:?}", out.notices);
