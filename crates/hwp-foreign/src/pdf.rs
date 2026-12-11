@@ -438,4 +438,31 @@ mod tests {
             assert!((*y - 9200.0).abs() < 1.0, "y={y}");
         }
     }
+
+    /// A crafted PDF whose catalog nests arrays ~10k deep must come back as an error (or a document),
+    /// never abort the process. lopdf < 0.42 recursed without a bound and overflowed the stack — an
+    /// abort that `catch_unwind` cannot stop (GHSA-6fj4-rcr3-r7rr).
+    #[test]
+    fn a_deeply_nested_object_does_not_abort_the_reader() {
+        const DEPTH: usize = 10_380;
+        let mut pdf: Vec<u8> = b"%PDF-1.4\n".to_vec();
+        let catalog_at = pdf.len();
+        pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R /X ");
+        pdf.extend(std::iter::repeat_n(b'[', DEPTH));
+        pdf.extend(std::iter::repeat_n(b']', DEPTH));
+        pdf.extend_from_slice(b" >>\nendobj\n");
+        let pages_at = pdf.len();
+        pdf.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n");
+        let xref_at = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "xref\n0 3\n0000000000 65535 f \n{catalog_at:010} 00000 n \n{pages_at:010} 00000 n \ntrailer\n<< /Size 3 /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+        // Reaching these lines at all is the point; the page tree is empty either way.
+        let _ = read(&pdf);
+        let pages = page_trees(&pdf).map(|trees| trees.len()).unwrap_or(0);
+        assert_eq!(pages, 0);
+    }
 }
