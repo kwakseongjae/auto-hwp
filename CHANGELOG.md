@@ -40,6 +40,15 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 아직 릴리스되지 않은 사용자 가시 변경은 여기에 기록한다.
 
+---
+
+## [0.0.24] — 2026-12-11
+
+4패키지(`@auto-hwp/engine` · `editor-core` · `ai-protocol` · `react`) lockstep. JS 표면의 타입은 그대로이고, JS 에서 보이는 파괴 변경은
+`tableCellFits` 의 `fixed` · `overflow` 의미(저장 줄 없는 HWPX `noAdjust="1"` 표) 하나다. 나머지 파괴 변경은 Rust 크레이트 전용이다.
+조판이 바뀌어(고정 높이 칸의 바닥값 · 칸 안 표 호스트 줄 · 근사 글자 폭 · 줄 나눔 기준 · 칸 안 문단 간격) 쪽 수 · 줄바꿈 · 그려지는
+모양이 달라지는 문서가 있다.
+
 ### 파괴 변경 (Breaking)
 
 - **`FontMetricsProvider::drawn_advance` 에 `drawn_font: Option<&str>` 인자가 늘었다 (#618).**
@@ -66,6 +75,13 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
   남는다(`SetTableRowHeights` 는 `SetTableColWidths` 뒤에 불러도 행을 묶는다 — `Table::row_heights_edited`). 마이그레이션: HWPX `noAdjust="1"` 표의 칸 길이 맞춤에 `fixed` · `overflow` 를 쓰던 호스트는 행이 내용에 맞춰
   자라는 동작을 전제로 분기를 갱신한다(고정 상한이 필요하면 `SetTableRowHeights` 로 행 높이를 고정한다).
   *(EN — Breaking: for unedited HWPX `<hp:tbl noAdjust="1">` tables without stored line extents, `tableCellFits` now reports `fixed: false` and `overflow: false` (with `height`/`available_height`/`line_capacity` reflecting the grown row) because rows grow as a floor matching Hancom PDF; only `.hwp` stored-line tables and explicitly row-height-edited fixed tables report `fixed: true` and clip overflow. Hosts using `fixed`/`overflow` to cap cell text length should adjust or pin row heights via `SetTableRowHeights`.)*
+
+- **`Table.row_heights_edited: bool` 공개 필드가 늘었다 (#613).** 행 높이를 `SetTableRowHeights` 로 직접 고친 표를 열 너비 편집과
+  따로 기록한다(렌더 IR 전용 — 저장하지 않는다). 마이그레이션: `Table` 을 구조체 리터럴로 만드는 코드는 `row_heights_edited: false` 를
+  적거나 `..Default::default()` 를 쓴다. Rust 크레이트 전용.
+  *(EN — Breaking: new public field `Table.row_heights_edited: bool` (render-IR only, never serialized) recording an explicit
+  `SetTableRowHeights` edit independently of column-width edits; code building `Table` with a struct literal adds
+  `row_heights_edited: false` or uses `..Default::default()`. Rust only.)*
 
 - **`FontKey.substituted` 필드가 늘었다 (#610).** 이 키의 글꼴 이름이 호스트가 등록한 실제 글꼴이 아닌지(대체 · 근사)를 나타낸다
   (기본 `true`). 마이그레이션: `FontKey` 를 직접 만드는 코드는 `substituted` 를 명시한다(호스트 등록 글꼴이면 `false`, 대체 · 근사면
@@ -155,6 +171,20 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
   없는 손실 변환본 `benchmark1.hwpx` 는 30 → 32쪽이 된다.
   *(EN — Fixed: inside a table cell, a paragraph followed by another paragraph keeps its last line's line-spacing leading as the gap,
   as Hangul stores it; only the cell's last line drops it. Auto-height rows may grow; fixed rows saved too small may clip their last line.)*
+
+- **상자(1×1) 칸의 글을 비우거나 바꿔도 칸 안 표를 구역 끝에 다시 쓰지 않는다 (#607).** 1×1 상자 칸에 칸 안 표와 글이 함께 있을 때
+  칸 글을 비우면, 저장한 HWPX 에서 상자 전체가 구역 끝에 한 번 더 붙었다(원래 자리는 편집 전 그대로). 이제 다시 쓸 표를 고친 자리로
+  고르고, 편집하지 않은 칸 안 표는 원본 바이트 그대로 둔다.
+  *(EN — Fixed: emptying or replacing the text of a 1×1 box cell that also holds a nested table no longer appends a copy of the
+  whole box at the end of the section on HWPX save; the rewritten table is chosen by where the edit happened and untouched nested
+  tables keep their original bytes.)*
+
+- **PDF 읽기(`pdfin` 기능)가 아주 깊게 중첩된 객체에서 프로세스를 멈추지 않는다 (#628).** `lopdf` 를 0.42 로 올렸다
+  (GHSA-6fj4-rcr3-r7rr — 0.41 은 약 1만 겹 배열에서 스택이 넘쳐 프로세스가 중단됐다). 소스에서 `--features pdfin` 으로 빌드한
+  CLI 만 해당하고, npm 패키지에는 들어 있지 않다.
+  *(EN — Fixed: the opt-in PDF reader (`pdfin` feature) now uses `lopdf` 0.42, so a deeply nested object returns an error instead
+  of aborting the process (GHSA-6fj4-rcr3-r7rr). Applies to the CLI built from source with `--features pdfin`; not in the npm
+  packages.)*
 
 ---
 

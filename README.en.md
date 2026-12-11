@@ -61,7 +61,7 @@ Finish the no-AI local document path first, then verify opening, editing, and ex
 ### npm — 60 seconds
 
 ```bash
-npm i @auto-hwp/react@0.0.23 @auto-hwp/ai-protocol@0.0.23
+npm i @auto-hwp/react@0.0.24 @auto-hwp/ai-protocol@0.0.24
 # react pulls in the engine + headless core; the BYOK bridge below imports ai-protocol directly
 ```
 
@@ -224,7 +224,7 @@ The longer version is in [WHY](./docs/WHY.md#english).
 | Chat-driven ("vibe") editing | 19 typed edit commands · preview cards before apply · per-card revert                         | MCP hosts can read, search, fill and convert; preview before apply not found                                                               | not found                        |
 | Automated fidelity gate      | page count + line-break match rate checked on every commit ([accuracy](#accuracy-and-limits)) | 3,400+ Rust tests · studio unit/e2e/visual-regression CI · 2% hard gate on selected direct/compatibility PDF rasters (per upstream README) | not found                        |
 | Distribution surface         | npm · CLI · MCP server · Claude Code skill · web demo                                         | browser extensions · VS Code extension · npm (`@rhwp/core` · `@rhwp/editor`) · crates.io · CLI · MCP server · web demo                     | npm                              |
-| Latest npm release           | `@auto-hwp/engine` 0.0.23 (2026-11)                                                           | `@rhwp/core` · `@rhwp/editor` 0.9.2 (2026-12)                                                                                              | `hwp.js` 0.0.3 (2020-10)         |
+| Latest npm release           | `@auto-hwp/engine` 0.0.24 (2026-12)                                                           | `@rhwp/core` · `@rhwp/editor` 0.9.2 (2026-12)                                                                                              | `hwp.js` 0.0.3 (2020-10)         |
 
 <sub>As of 2026-12-08, from each project's public repository, release notes, and package metadata only. "Not found" means we could not
 find it in public material — not that it is impossible. rhwp is also the upstream auto-hwp bootstraps its `.hwp` parsing
