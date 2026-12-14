@@ -90,6 +90,21 @@ pub trait FontMetricsProvider {
     ) -> Option<f64> {
         None
     }
+
+    /// The horizontal INK extent `(left, right)` in HWPUNIT, measured from the glyph origin, of the
+    /// face that will DRAW `ch` (same face choice as [`Self::drawn_advance`]). `None` = unknown
+    /// (default). Used only by the drawing step to pull a glyph whose ink sits to the right of its
+    /// origin (a 명조 전각 여는 괄호 such as `【`) back inside a layout slot narrower than the face's
+    /// own advance — layout never reads it.
+    fn drawn_ink_x(
+        &self,
+        _font: &FontKey,
+        _drawn_font: Option<&str>,
+        _ch: char,
+        _size_hwpunit: i32,
+    ) -> Option<(f64, f64)> {
+        None
+    }
 }
 
 /// Result of the editor-open-safety acceptance gate.

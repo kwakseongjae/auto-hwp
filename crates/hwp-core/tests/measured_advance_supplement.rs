@@ -145,3 +145,49 @@ fn fixed_width_space_takes_its_measured_quarter_em() {
         lines[0].horz_size
     );
 }
+
+/// `.hwp` 의 같은 빈칸(제어 문자 → U+2007) — 읽개가 올리는 글자가 달라도 한컴 실측 폭(0.239 em)이 같다. 근사 표 경로와
+/// 호스트가 다른 글꼴만 등록한 `substituted` 경로 둘 다에서 한 줄이다.
+#[test]
+fn hwp_fixed_width_space_u2007_takes_its_measured_quarter_em() {
+    let doc = hwp_core::Engine::open(&tiny_hwpx("가나다라마바사아\u{2007}(자차)"))
+        .expect("최소 HWPX 열기");
+    let p = first_paragraph(&doc);
+    assert!(
+        doc.plain_text().contains("가나다라마바사아\u{2007}(자차)"),
+        "U+2007 은 그대로 실린다"
+    );
+    let lines = hwp_typeset::layout_paragraph(p, &doc, 11_000.0, &hwp_typeset::ApproxFontMetrics);
+    assert_eq!(lines.len(), 1, "한컴처럼 한 줄: {lines:?}");
+    assert!(
+        (lines[0].horz_size - 10_844.0).abs() < 1e-6,
+        "U+2007 = 0.239 em: {}",
+        lines[0].horz_size
+    );
+}
+
+#[cfg(feature = "shaper")]
+#[test]
+fn fixed_width_spaces_keep_their_measured_width_when_only_another_face_is_registered() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/fonts/NanumGothic-Regular.ttf"
+    );
+    let Ok(bytes) = std::fs::read(path) else {
+        let _ = writeln!(std::io::stderr(), "건너뜀: 번들 글꼴 없음 {path}");
+        return;
+    };
+    let metrics = hwp_typeset::RealFontMetrics::from_registry(&[("NanumGothic".into(), bytes)]);
+    for blank in ['\u{3000}', '\u{2007}'] {
+        let text = format!("가나다라마바사아{blank}(자차)");
+        let doc = hwp_core::Engine::open(&tiny_hwpx(&text)).expect("최소 HWPX 열기");
+        let lines = hwp_typeset::layout_paragraph(first_paragraph(&doc), &doc, 11_000.0, &metrics);
+        assert_eq!(lines.len(), 1, "U+{:04X}: 한 줄 {lines:?}", blank as u32);
+        assert!(
+            (lines[0].horz_size - 10_844.0).abs() < 1e-6,
+            "U+{:04X}: {}",
+            blank as u32,
+            lines[0].horz_size
+        );
+    }
+}

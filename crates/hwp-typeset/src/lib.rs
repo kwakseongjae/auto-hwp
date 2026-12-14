@@ -2464,7 +2464,7 @@ fn scaled_advance(
     } as f64
         / 100.0;
     let spacing = (*cs.spacing.get(script)).clamp(-50, 50) as f64 / 100.0;
-    base * ratio + spacing * size as f64
+    (base * ratio + spacing * size as f64).max(0.0)
 }
 
 /// Coarse Unicode → [`ScriptClass`] for picking the per-script 장평/자간 slot (mirrors the shaper's
@@ -3274,6 +3274,24 @@ mod tests {
         let dot = scaled_advance('.', 1000, Some(&cs), &f, &ApproxFontMetrics);
         assert!((space - (500.0 * 1.5 - 100.0)).abs() < 1e-9, "got {space}");
         assert!((dot - (220.0 * 1.5 - 100.0)).abs() < 1e-9, "got {dot}");
+    }
+
+    #[test]
+    fn scaled_advance_never_goes_negative_with_tight_letter_spacing() {
+        let f = plain_font();
+        let cs = CharShape {
+            ratio: PerScript::uniform(100),
+            spacing: PerScript::uniform(-50),
+            ..Default::default()
+        };
+        // U+3000 · U+2007 are 0.239 em: 239 − 500 would be −261 without the floor.
+        for ch in ['\u{3000}', '\u{2007}'] {
+            let adv = scaled_advance(ch, 1000, Some(&cs), &f, &ApproxFontMetrics);
+            assert_eq!(adv, 0.0, "U+{:04X}", ch as u32);
+        }
+        // A wide glyph still shrinks by the spacing and keeps its positive width.
+        let adv = scaled_advance('가', 1000, Some(&cs), &f, &ApproxFontMetrics);
+        assert!((adv - 500.0).abs() < 1e-9);
     }
 
     #[test]

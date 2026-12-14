@@ -4275,8 +4275,11 @@ impl ParagraphAtom<'_> {
     fn advance(&self, fonts: &dyn FontMetricsProvider) -> f64 {
         match self {
             Self::Glyph(glyph) => {
-                fonts.advance_width(&glyph.metric_font, glyph.ch, glyph.size as i32) * glyph.ratio
-                    + glyph.spacing_em * glyph.size
+                // Never negative: a negative 자간 on a narrow blank (U+3000 · U+2007 at 0.239 em) would
+                // otherwise walk the pen backwards (#638).
+                (fonts.advance_width(&glyph.metric_font, glyph.ch, glyph.size as i32) * glyph.ratio
+                    + glyph.spacing_em * glyph.size)
+                    .max(0.0)
             }
             Self::Object {
                 width,
@@ -4297,6 +4300,36 @@ impl ParagraphAtom<'_> {
 /// Spaces, tabs, and line breaks advance the pen but place no glyph.
 fn glyph_paints(ch: char) -> bool {
     !matches!(ch, ' ' | '\t' | '\n')
+}
+
+/// #638 — drawing-only x shift that keeps the ink of a full-width glyph inside a layout slot the measured
+/// table narrowed below 1 EM (`【` `】` `「`, [`crate::advance_table`]). A 명조 substitute draws `【` with
+/// its ink in the right half of a ~1 EM advance (ink x ≈ 0.57–0.90 EM), so in the 0.508 EM slot the ink
+/// would land on the next glyph. The origin moves left just far enough that the ink's right edge meets the
+/// slot's right edge, and never past the point where the ink's left edge crosses the slot start. A glyph
+/// whose ink already fits (`】` ink on the left, 고딕 faces) gets 0, as does anything the provider cannot
+/// measure. Layout, carets and line breaks never read this; only the drawn `x` moves.
+fn ink_pull_dx(glyph: &GlyphInfo, fonts: &dyn FontMetricsProvider) -> f64 {
+    if !glyph.metric_font.substituted || !crate::is_full_width(glyph.ch) {
+        return 0.0;
+    }
+    let size_i32 = glyph.size as i32;
+    let slot = fonts.advance_width(&glyph.metric_font, glyph.ch, size_i32);
+    if !(slot.is_finite() && slot > 0.0 && slot < glyph.size * 0.999) {
+        return 0.0;
+    }
+    let Some((left, right)) = fonts.drawn_ink_x(
+        &glyph.metric_font,
+        glyph.font.as_deref(),
+        glyph.ch,
+        size_i32,
+    ) else {
+        return 0.0;
+    };
+    if !(left.is_finite() && right.is_finite()) || right <= slot {
+        return 0.0;
+    }
+    (slot - right).max(-left).min(0.0)
 }
 
 /// Minimum horizontal compression factor for a wider substituted glyph (#618).
@@ -4357,8 +4390,9 @@ fn place_atom(
                 if floor_hit {
                     page.glyph_scale_floor_hits += 1;
                 }
+                let ink_dx = ink_pull_dx(glyph, fonts);
                 page.glyphs.push(PlacedGlyph {
-                    x,
+                    x: x + ink_dx,
                     baseline,
                     ch: glyph.ch,
                     size: glyph.size,
@@ -12600,6 +12634,88 @@ mod tests {
                 "굵은 숫자 '{}' 는 GothicBold 면 폭 기준 scale_x({expected}) 여야 한다: got {}",
                 g.ch,
                 g.scale_x
+            );
+        }
+    }
+
+    /// #638 — a narrowed 전각 여는 괄호 (`【` `「`, slot < 1 em) drawn with a 명조 substitute keeps its ink off the
+    /// next glyph: ink x spans [0.572, 0.900] em at origin, the slot is 0.508 em. SVG/PDF draw each glyph at
+    /// `PlacedGlyph.x`, so interval overlap of consecutive glyphs' ink is overlap on the page.
+    #[cfg(feature = "shaper")]
+    #[test]
+    fn narrowed_brackets_keep_their_ink_off_the_next_glyph_on_both_faces() {
+        let fonts = crate::RealFontMetrics::new();
+        assert!(fonts.is_real(), "번들 글꼴이 로드돼야 한다");
+        let key = FontKey::default();
+        let text = "【가나다】「가나」";
+        for face in [None, Some("함초롬바탕")] {
+            let mut doc = doc_with(vec![Block::Paragraph(para(text))]);
+            doc.char_shapes[0].font_family = face.map(str::to_string);
+            let placed = place_doc(&doc, &fonts);
+            let glyphs = &placed.pages[0].glyphs;
+            assert_eq!(glyphs.len(), text.chars().count());
+            let ink = |g: &PlacedGlyph| {
+                let (l, r) = fonts
+                    .drawn_ink_x(&key, g.font.as_deref(), g.ch, g.size as i32)
+                    .expect("ink bbox");
+                (g.x + l, g.x + r)
+            };
+            for pair in glyphs.windows(2) {
+                let (_, right) = ink(&pair[0]);
+                let (left, _) = ink(&pair[1]);
+                assert!(
+                    right <= left + 1e-6,
+                    "{face:?}: '{}' 의 잉크 오른쪽 {right} 이 '{}' 의 잉크 왼쪽 {left} 을 넘는다",
+                    pair[0].ch,
+                    pair[1].ch
+                );
+            }
+            // Every narrowed bracket's ink sits inside its own slot. The approximate placement carries no ink
+            // shift, so its x is the slot start.
+            let approx = place_doc(&doc, &ApproxFontMetrics);
+            for (g, a) in glyphs.iter().zip(&approx.pages[0].glyphs) {
+                if matches!(g.ch, '【' | '】' | '「') {
+                    let slot = fonts.advance_width(&key, g.ch, g.size as i32);
+                    let slot_start = a.x;
+                    let (l, r) = ink(g);
+                    assert!(
+                        l >= slot_start - 1e-6 && r <= slot_start + slot + 1e-6,
+                        "{face:?}: '{}' 잉크 [{l}, {r}] 가 칸 [{slot_start}, {}] 밖",
+                        g.ch,
+                        slot_start + slot
+                    );
+                }
+            }
+            // The closing brackets' ink is on the left of their origin box: no pull needed (x unchanged).
+            for (g, a) in glyphs.iter().zip(&approx.pages[0].glyphs) {
+                if !matches!(g.ch, '【' | '「') {
+                    assert_eq!(g.x, a.x, "{face:?}: '{}' 는 x 이동이 없어야 한다", g.ch);
+                }
+            }
+        }
+        // 명조 【 is actually pulled (the precondition of the test): ink right edge of the unshifted glyph
+        // is beyond the 0.508 em slot.
+        let (_, right) = fonts
+            .drawn_ink_x(&key, Some("Nanum Myeongjo"), '【', 1000)
+            .expect("명조 【 ink");
+        assert!(
+            right > 508.0,
+            "명조 【 잉크 오른쪽 {right} 이 칸(508)을 넘어야 시험이 의미 있다"
+        );
+    }
+
+    #[test]
+    fn negative_letter_spacing_never_walks_the_pen_backwards() {
+        // U+3000 · U+2007 are 0.239 em; with 자간 -50% the raw sum is negative.
+        for ch in ['\u{3000}', '\u{2007}'] {
+            let mut doc = doc_with(vec![Block::Paragraph(para(&format!("가{ch}나")))]);
+            doc.char_shapes[0].spacing = PerScript::uniform(-50);
+            let placed = place_doc(&doc, &ApproxFontMetrics);
+            let xs: Vec<f64> = placed.pages[0].glyphs.iter().map(|g| g.x).collect();
+            assert!(
+                xs.windows(2).all(|w| w[1] >= w[0]),
+                "U+{:04X}: 펜이 뒤로 간다 {xs:?}",
+                ch as u32
             );
         }
     }

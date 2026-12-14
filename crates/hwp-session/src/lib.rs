@@ -129,6 +129,15 @@ impl hwp_model::prelude::FontMetricsProvider for WithFamilies {
     ) -> Option<f64> {
         self.inner.drawn_advance(font, drawn_font, ch, size_hwpunit)
     }
+    fn drawn_ink_x(
+        &self,
+        font: &hwp_model::prelude::FontKey,
+        drawn_font: Option<&str>,
+        ch: char,
+        size_hwpunit: i32,
+    ) -> Option<(f64, f64)> {
+        self.inner.drawn_ink_x(font, drawn_font, ch, size_hwpunit)
+    }
 }
 
 /// Render every page of `doc` through OUR OWN engine (`place_doc` → paint IR → `SvgSink`), one

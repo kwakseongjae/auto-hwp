@@ -37,7 +37,7 @@ MEASURED_SUPPLEMENT = {
     # 고정폭 빈칸 — Hancom gives it about a quarter EM in every face measured (HWPX 8 docs n=130 · .hwp 5 docs
     # n=44, both median 0.239; gap between its neighbours in the Hancom PDF). The HWPX reader lifts
     # `<hp:fwSpace/>` to U+3000 and the .hwp reader lifts the same control to U+2007, so both carry
-    # it; a literal U+3000 typed into text was 1 in 98 corpus documents. At 1.0 EM it wrapped a
+    # it; a literal U+3000 typed into text is rare (2 of the 55 .hwpx corpus documents, 23 chars). At 1.0 EM it wrapped a
     # Hancom one-line table-of-contents cell and added a page.
     0x2007: (0.239, 44, "gap between neighbours in Hancom PDFs (.hwp)"),
     0x3000: (0.239, 130, "gap between neighbours in Hancom PDFs (HWPX fwSpace)"),
@@ -419,10 +419,16 @@ def generate_rust(data: dict, ascii_rows: list, extra_rows: list, font_label: st
         ),
         "//! 생성: `scripts/gen-advance-table.py` (손으로 고치지 말 것).",
     ]
-    if MEASURED_SUPPLEMENT:
+    # Only the glyphs the supplement actually filled (an input JSON that already measures one keeps its own).
+    supplemented = sorted(
+        row["cp"]
+        for row in all_rows
+        if row["json_entry"] is not None and row["json_entry"].get("supplement")
+    )
+    if supplemented:
         lines.append(
             "//! 보충 실측(생성기의 `MEASURED_SUPPLEMENT` · 입력 JSON 에 실측이 없는 글자): {}.".format(
-                " · ".join("U+{:04X}".format(cp) for cp in sorted(MEASURED_SUPPLEMENT))
+                " · ".join("U+{:04X}".format(cp) for cp in supplemented)
             )
         )
     lines += [
