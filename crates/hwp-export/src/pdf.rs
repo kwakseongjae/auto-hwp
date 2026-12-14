@@ -1,7 +1,7 @@
 //! PDF export from OUR OWN layout — the paint-IR → krilla bridge (feature `pdf`).
 //!
 //! Pipeline (so PDF == own-render, NOT a browser print): a [`SemanticDoc`] is paginated + positioned
-//! by `hwp-render`/`hwp-typeset` into per-page [`PageLayerTree`]s (paint IR, schemaVersion 2); this
+//! by `hwp-render`/`hwp-typeset` into per-page [`PageLayerTree`]s (paint IR, schemaVersion 3); this
 //! module replays each tree's [`PaintOp`]s onto a krilla page — `Glyph` → real text (font subset
 //! embedded), `Rect` → filled/stroked path, `Image` → embedded PNG/JPEG (else a stub box). Page size
 //! and margins come from the section's [`PageSetup`] (already baked into the placed coordinates and
@@ -1169,6 +1169,7 @@ fn lower_tree_to_page(
                 font,
                 cluster,
                 scale_x,
+                ink_dx,
             } => {
                 // Issue 058: the IR `font` is the OFL substitute family the own-render resolved (Some(
                 // "Noto Serif KR") for 명조 glyphs, `None` for 고딕/기타). `paint_glyph` routes serif-
@@ -1188,6 +1189,7 @@ fn lower_tree_to_page(
                     font.as_deref(),
                     cluster.as_deref(),
                     *scale_x,
+                    *ink_dx,
                     embed,
                 );
                 if embed.is_some() || ch.is_whitespace() {
@@ -1711,6 +1713,7 @@ fn paint_glyph(
     font: Option<&str>,
     cluster: Option<&str>,
     scale_x: f64,
+    ink_dx: f64,
     embed: Option<&EmbedFont>,
 ) {
     if ch.is_whitespace() {
@@ -1801,7 +1804,10 @@ fn paint_glyph(
                 }
                 _ => face,
             };
-            let (bx, by) = (pt(x), pt(y));
+            // #638: draw at the origin `x + ink_dx` (a drawing-only pull that keeps a substituted face's
+            // ink inside a narrowed slot); `scale_x` below anchors there, as in the SVG backend.
+            let draw_x = if ink_dx.is_finite() { x + ink_dx } else { x };
+            let (bx, by) = (pt(draw_x), pt(y));
             let has_scale_x = scale_x.is_finite() && scale_x > 0.0 && (scale_x - 1.0).abs() > 1e-6;
             let has_faux_italic = italic && !realized_italic;
             if has_scale_x {
@@ -2020,6 +2026,7 @@ mod tests {
             cluster: None,
             origin: hwp_typeset::PlacedGlyphOrigin::SourceText,
             scale_x: 1.0,
+            ink_dx: 0.0,
         };
         let first_fragment = hwp_typeset::PlacedPage {
             glyphs: vec![glyph(120.0, 250.0)],
@@ -2074,6 +2081,7 @@ mod tests {
             cluster: None,
             origin,
             scale_x: 1.0,
+            ink_dx: 0.0,
         };
         let page = |glyphs| hwp_typeset::PlacedPage {
             width: 1_000.0,
@@ -3183,6 +3191,7 @@ mod tests {
                     font: None,
                     cluster: None,
                     scale_x,
+                    ink_dx: 0.0,
                 }],
             };
             let mut document = Document::new_with(krilla::SerializeSettings {
@@ -3223,6 +3232,54 @@ mod tests {
         assert!(
             scaled_italic_text.contains("0.75 0 "),
             "scaled italic glyph keeps sx=0.75 in composed CTM"
+        );
+    }
+
+    /// #638 — `PaintOp::Glyph.ink_dx` moves the glyph's drawn origin and nothing else: a glyph at x = 100pt
+    /// with `ink_dx` = −5pt writes the same bytes as one at x = 95pt with no offset, also under a `scale_x`
+    /// (which anchors at the drawn origin, as in the SVG backend), and `ink_dx == 0` changes nothing.
+    #[test]
+    fn pdf_glyph_ink_dx_draws_at_x_plus_ink_dx() {
+        let embed = EmbedFont::discover().expect("번들 NanumGothic 임베드 가능");
+        let empty_doc = SemanticDoc::default();
+        let render_uncompressed = |x: f64, scale_x: f64, ink_dx: f64| -> Vec<u8> {
+            let tree = PageLayerTree {
+                schema_version: hwp_model::layout::PAINT_SCHEMA_VERSION,
+                width: 20_000.0,
+                height: 20_000.0,
+                ops: vec![PaintOp::Glyph {
+                    x,
+                    y: 10_000.0,
+                    ch: '【',
+                    size: 1_000.0,
+                    color: Color::default(),
+                    bold: false,
+                    italic: false,
+                    font: None,
+                    cluster: None,
+                    scale_x,
+                    ink_dx,
+                }],
+            };
+            let mut document = Document::new_with(krilla::SerializeSettings {
+                compress_content_streams: false,
+                ..Default::default()
+            });
+            lower_tree_to_page(&mut document, &tree, &empty_doc, Some(&embed), 0);
+            document.finish().expect("krilla finish")
+        };
+        let at_100 = render_uncompressed(10_000.0, 1.0, 0.0);
+        let pulled = render_uncompressed(10_000.0, 1.0, -500.0);
+        assert_ne!(at_100, pulled, "ink_dx 가 그리는 자리를 옮긴다");
+        assert_eq!(
+            pulled,
+            render_uncompressed(9_500.0, 1.0, 0.0),
+            "x + ink_dx 에 그린다"
+        );
+        assert_eq!(
+            render_uncompressed(10_000.0, 0.75, -500.0),
+            render_uncompressed(9_500.0, 0.75, 0.0),
+            "가로 비율도 옮긴 원점에서"
         );
     }
 }

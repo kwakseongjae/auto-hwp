@@ -146,10 +146,10 @@ fn fixed_width_space_takes_its_measured_quarter_em() {
     );
 }
 
-/// `.hwp` 의 같은 빈칸(제어 문자 → U+2007) — 읽개가 올리는 글자가 달라도 한컴 실측 폭(0.239 em)이 같다. 근사 표 경로와
-/// 호스트가 다른 글꼴만 등록한 `substituted` 경로 둘 다에서 한 줄이다.
+/// HWPX 글에 U+2007 을 직접 적은 경우 — `.hwp` 읽개가 고정폭 빈칸 제어(`0x001f`)를 올리는 바로 그 글자라 한컴 실측 폭
+/// (0.239 em)이 같다. 이진 `.hwp` 를 실제로 읽는 길은 아래 `tiny_hwp` 시험들이 지킨다.
 #[test]
-fn hwp_fixed_width_space_u2007_takes_its_measured_quarter_em() {
+fn literal_u2007_in_hwpx_text_takes_its_measured_quarter_em() {
     let doc = hwp_core::Engine::open(&tiny_hwpx("가나다라마바사아\u{2007}(자차)"))
         .expect("최소 HWPX 열기");
     let p = first_paragraph(&doc);
@@ -190,4 +190,166 @@ fn fixed_width_spaces_keep_their_measured_width_when_only_another_face_is_regist
             lines[0].horz_size
         );
     }
+}
+
+// ── 이진 `.hwp` 의 고정폭 빈칸 ─────────────────────────────────────────────────────────────────────────────
+
+const TAG_DOCUMENT_PROPERTIES: u16 = 0x10;
+const TAG_ID_MAPPINGS: u16 = 0x11;
+const TAG_FACE_NAME: u16 = 0x13;
+const TAG_CHAR_SHAPE: u16 = 0x15;
+const TAG_PARA_SHAPE: u16 = 0x19;
+const TAG_PARA_HEADER: u16 = 0x42;
+const TAG_PARA_TEXT: u16 = 0x43;
+const TAG_PARA_CHAR_SHAPE: u16 = 0x44;
+/// 한 단위짜리 고정폭 빈칸 제어(HWP 5.0 글자 표의 코드 31).
+const FIXED_WIDTH_SPACE: u16 = 0x001f;
+
+fn push_record(out: &mut Vec<u8>, tag: u16, level: u16, data: &[u8]) {
+    assert!(data.len() < 0x0fff);
+    let header = ((data.len() as u32) << 20) | ((level as u32) << 10) | tag as u32;
+    out.extend_from_slice(&header.to_le_bytes());
+    out.extend_from_slice(data);
+}
+
+fn utf16_bytes(units: &[u16]) -> Vec<u8> {
+    units.iter().flat_map(|unit| unit.to_le_bytes()).collect()
+}
+
+/// 최소 이진 `.hwp`(압축 없는 CFB: FileHeader · DocInfo · BodyText/Section0)를 손으로 짓는다 — 한 문단 · 한 글자 모양
+/// (10pt, 문서 글꼴 `FACE`, 장평 100 · 자간 0) · 한 문단 모양. `units` 는 본문 UTF-16 그대로라 제어 문자도 그대로 싣는다.
+fn tiny_hwp(units: &[u16]) -> Vec<u8> {
+    let mut file_header = vec![0; 256];
+    file_header[..hwp_hwp5::HWP_SIGNATURE.len()].copy_from_slice(hwp_hwp5::HWP_SIGNATURE);
+    file_header[32..36].copy_from_slice(&[0, 0, 0, 5]); // 5.0.0.0, 압축 · 암호 없음
+
+    let mut doc_info = Vec::new();
+    let mut properties = vec![0; 26];
+    properties[..2].copy_from_slice(&1u16.to_le_bytes()); // 구역 1
+    push_record(&mut doc_info, TAG_DOCUMENT_PROPERTIES, 0, &properties);
+    // 그림 0 · 글꼴(언어 7칸) 1씩 · 테두리 0 · 글자 모양 1 · 탭 0 · 번호 0 · 글머리 0 · 문단 모양 1 · 스타일 0
+    let mappings: Vec<u8> = [0u32, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 0, 0, 1, 0]
+        .iter()
+        .flat_map(|count| count.to_le_bytes())
+        .collect();
+    push_record(&mut doc_info, TAG_ID_MAPPINGS, 0, &mappings);
+    let face: Vec<u16> = FACE.encode_utf16().collect();
+    let mut face_name = vec![0]; // 대체 글꼴 · PANOSE · 기본 글꼴 없음
+    face_name.extend_from_slice(&(face.len() as u16).to_le_bytes());
+    face_name.extend(utf16_bytes(&face));
+    for _ in 0..7 {
+        push_record(&mut doc_info, TAG_FACE_NAME, 0, &face_name);
+    }
+    let mut char_shape = Vec::with_capacity(68);
+    char_shape.extend([0; 14]); // 언어 7칸의 글꼴 id 0
+    char_shape.extend([100; 7]); // 장평
+    char_shape.extend([0; 7]); // 자간
+    char_shape.extend([100; 7]); // 상대 크기
+    char_shape.extend([0; 7]); // 글자 위치
+    char_shape.extend_from_slice(&1_000i32.to_le_bytes()); // 10pt
+    char_shape.extend_from_slice(&0u32.to_le_bytes()); // 속성
+    char_shape.extend_from_slice(&0u16.to_le_bytes()); // 그림자 간격
+    char_shape.extend_from_slice(&0u32.to_le_bytes()); // 글자 색
+    char_shape.extend_from_slice(&0u32.to_le_bytes()); // 밑줄 색
+    char_shape.extend_from_slice(&0x00ff_ffffu32.to_le_bytes()); // 음영 없음
+    char_shape.extend_from_slice(&0u32.to_le_bytes()); // 그림자 색
+    assert_eq!(char_shape.len(), 68);
+    push_record(&mut doc_info, TAG_CHAR_SHAPE, 0, &char_shape);
+    let mut para_shape = vec![0; 42];
+    para_shape[..4].copy_from_slice(&(1u32 << 2).to_le_bytes()); // 왼쪽 정렬 · 비율 줄 간격
+    para_shape[24..28].copy_from_slice(&160i32.to_le_bytes());
+    push_record(&mut doc_info, TAG_PARA_SHAPE, 0, &para_shape);
+
+    let mut text = units.to_vec();
+    text.push(0x000d); // 문단 끝
+    let control_mask: u32 = if units.contains(&FIXED_WIDTH_SPACE) {
+        1 << FIXED_WIDTH_SPACE
+    } else {
+        0
+    };
+    let mut para_header = Vec::with_capacity(22);
+    para_header.extend_from_slice(&(text.len() as u32).to_le_bytes());
+    para_header.extend_from_slice(&control_mask.to_le_bytes());
+    para_header.extend_from_slice(&0u16.to_le_bytes()); // 문단 모양
+    para_header.push(0); // 스타일
+    para_header.push(0); // 나누기
+    para_header.extend_from_slice(&1u16.to_le_bytes()); // 글자 모양 1개
+    para_header.extend_from_slice(&0u16.to_le_bytes()); // 영역 태그
+    para_header.extend_from_slice(&0u16.to_le_bytes()); // 줄 정보
+    para_header.extend_from_slice(&0u32.to_le_bytes()); // 인스턴스 id
+    let mut body = Vec::new();
+    push_record(&mut body, TAG_PARA_HEADER, 0, &para_header);
+    push_record(&mut body, TAG_PARA_TEXT, 1, &utf16_bytes(&text));
+    let mut shape_refs = Vec::new();
+    shape_refs.extend_from_slice(&0u32.to_le_bytes());
+    shape_refs.extend_from_slice(&0u32.to_le_bytes());
+    push_record(&mut body, TAG_PARA_CHAR_SHAPE, 1, &shape_refs);
+
+    let mut compound = cfb::CompoundFile::create(Cursor::new(Vec::new())).unwrap();
+    compound
+        .create_stream("/FileHeader")
+        .unwrap()
+        .write_all(&file_header)
+        .unwrap();
+    compound
+        .create_stream("/DocInfo")
+        .unwrap()
+        .write_all(&doc_info)
+        .unwrap();
+    compound.create_storage("/BodyText").unwrap();
+    compound
+        .create_stream("/BodyText/Section0")
+        .unwrap()
+        .write_all(&body)
+        .unwrap();
+    compound.into_inner().into_inner()
+}
+
+/// "가나다라마바사아" + 고정폭 빈칸 제어 + "(자차)" — 한컴처럼 한 줄(10,844 HWPUNIT, 1 em 이면 11,605).
+fn fixed_width_space_hwp() -> Vec<u8> {
+    let mut units: Vec<u16> = "가나다라마바사아".encode_utf16().collect();
+    units.push(FIXED_WIDTH_SPACE);
+    units.extend("(자차)".encode_utf16());
+    tiny_hwp(&units)
+}
+
+/// 읽은 문서가 `0x001f` 를 U+2007 로 싣고, 그 빈칸이 한컴 실측 폭(0.239 em)을 받아 11,000 폭에서 한 줄인지.
+fn assert_fixed_width_space_one_line(doc: &SemanticDoc, reader: &str) {
+    assert!(
+        doc.plain_text().contains("가나다라마바사아\u{2007}(자차)"),
+        "{reader}: 0x001f 는 U+2007 로 실린다: {:?}",
+        doc.plain_text()
+    );
+    let p = first_paragraph(doc);
+    assert_eq!(
+        doc.char_shapes[p.runs[0].char_shape].height, 1000,
+        "{reader}: 10pt"
+    );
+    let lines = hwp_typeset::layout_paragraph(p, doc, 11_000.0, &hwp_typeset::ApproxFontMetrics);
+    assert_eq!(lines.len(), 1, "{reader}: 한컴처럼 한 줄 {lines:?}");
+    assert!(
+        (lines[0].horz_size - 10_844.0).abs() < 1e-6,
+        "{reader}: 고정폭 빈칸 = 0.239 em: {}",
+        lines[0].horz_size
+    );
+}
+
+/// 이진 `.hwp` 의 고정폭 빈칸 제어(`0x001f`) — 자체 읽개(`hwp-hwp5`)가 U+2007 로 올리고 한컴 실측 폭으로 한 줄에 든다.
+#[test]
+fn hwp_fixed_width_space_control_opens_as_u2007_at_quarter_em_with_the_own_reader() {
+    let doc = hwp_core::open_hwp5_own(&fixed_width_space_hwp()).expect("최소 .hwp 열기(자체 읽개)");
+    assert_fixed_width_space_one_line(&doc, "자체 읽개");
+}
+
+/// 앱이 `.hwp` 를 여는 길(`Engine::open` — 본문은 rhwp 가 읽는다)에서도 같다.
+#[cfg(feature = "rhwp")]
+#[test]
+fn hwp_fixed_width_space_control_opens_as_u2007_at_quarter_em_through_engine_open() {
+    let bytes = fixed_width_space_hwp();
+    assert_eq!(
+        hwp_core::Engine::detect(&bytes),
+        hwp_model::types::SourceFormat::Hwp5
+    );
+    let doc = hwp_core::Engine::open(&bytes).expect("최소 .hwp 열기(Engine::open)");
+    assert_fixed_width_space_one_line(&doc, "Engine::open");
 }

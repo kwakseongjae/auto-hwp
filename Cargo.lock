@@ -2040,6 +2040,7 @@ dependencies = [
 name = "hwp-core"
 version = "0.0.1"
 dependencies = [
+ "cfb 0.14.0",
  "hwp-foreign",
  "hwp-hwp5",
  "hwp-hwpx",
