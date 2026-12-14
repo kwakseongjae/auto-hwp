@@ -1,4 +1,5 @@
-//! 【 】(U+3010 · U+3011) 의 근사 전진 폭 — 직접 만든 최소 HWPX 로 「열기 → 문단 줄 나눔」 경로를 지킨다.
+//! 한컴 실측으로 보충한 근사 전진 폭(`scripts/gen-advance-table.py` 의 `MEASURED_SUPPLEMENT`) — 직접 만든 최소 HWPX 로
+//! 「열기 → 문단 줄 나눔」 경로를 지킨다. 【 】(U+3010 · U+3011) 와 고정폭 빈칸(`<hp:fwSpace/>` → U+3000).
 //!
 //! 한컴은 이 괄호를 반각에 가깝게 그린다(한컴이 만든 PDF 실측: 맑은 고딕 0.508 em · 함초롬바탕 0.500 em). 엔진이 문서
 //! 글꼴을 등록하지 않은 채(호스트가 다른 글꼴만 등록 · 근사 표 경로) 이 괄호를 전각(1 em)으로 재면, 한컴이 한 줄에 담는
@@ -120,4 +121,27 @@ fn lenticular_bracket_paragraph_stays_one_line_when_only_another_face_is_registe
     assert!(!metrics.has_family(FACE), "문서 글꼴은 등록되지 않았다");
     let doc = open_checked(TEXT);
     assert_one_line(&doc, &metrics);
+}
+
+/// 고정폭 빈칸 `<hp:fwSpace/>` — 한컴은 글꼴과 상관없이 약 1/4 em 으로 둔다(한컴 PDF 실측 0.239 em). 읽개가 U+3000 으로 올리는
+/// 이 빈칸을 전각(1 em)으로 재면 한컴이 한 줄에 담는 「…⎵(…)」 칸이 두 줄이 되어 표가 커지고 쪽이 는다.
+#[test]
+fn fixed_width_space_takes_its_measured_quarter_em() {
+    // "가나다라마바사아"(8 × 1000) + 고정폭 빈칸(239) + "(자차)"(304 + 2 × 1000 + 301) = 10,844 — 1 em 이면 11,605.
+    let doc = hwp_core::Engine::open(&tiny_hwpx(
+        "가나다라마바사아</hp:t><hp:fwSpace/><hp:t>(자차)",
+    ))
+    .expect("최소 HWPX 열기");
+    let p = first_paragraph(&doc);
+    assert!(
+        doc.plain_text().contains("가나다라마바사아\u{3000}(자차)"),
+        "읽개는 fwSpace 를 U+3000 으로 싣는다(글은 그대로)"
+    );
+    let lines = hwp_typeset::layout_paragraph(p, &doc, 11_000.0, &hwp_typeset::ApproxFontMetrics);
+    assert_eq!(lines.len(), 1, "한컴처럼 한 줄: {lines:?}");
+    assert!(
+        (lines[0].horz_size - 10_844.0).abs() < 1e-6,
+        "고정폭 빈칸 = 0.239 em: {}",
+        lines[0].horz_size
+    );
 }

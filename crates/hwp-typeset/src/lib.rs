@@ -3193,6 +3193,8 @@ mod tests {
         assert_eq!(approx_advance_em('\u{300C}'), 0.55); // 반각 꼴 「
         assert_eq!(approx_advance_em('\u{3010}'), 0.508); // 【 (한컴 실측 보충)
         assert_eq!(approx_advance_em('\u{3011}'), 0.508); // 】 (한컴 실측 보충)
+        assert_eq!(approx_advance_em('\u{3000}'), 0.239); // 고정폭 빈칸(HWPX fwSpace) (한컴 실측 보충)
+        assert_eq!(approx_advance_em('\u{2007}'), 0.239); // 고정폭 빈칸(.hwp) (한컴 실측 보충)
 
         // Bundled-font (NanumGothic-Regular) entries for sparse ASCII & punctuation.
         assert_eq!(approx_advance_em('b'), 0.606);

@@ -34,6 +34,13 @@ MEASURED_SUPPLEMENT = {
     # full-width wrapped a full Hancom line of the common "【…】" guidance text (#610 regression).
     0x3010: (0.508, 20, "single-glyph PDF advance, median over faces"),
     0x3011: (0.508, 17, "single-glyph PDF advance, median over faces"),
+    # 고정폭 빈칸 — Hancom gives it about a quarter EM in every face measured (HWPX 8 docs n=130 · .hwp 5 docs
+    # n=44, both median 0.239; gap between its neighbours in the Hancom PDF). The HWPX reader lifts
+    # `<hp:fwSpace/>` to U+3000 and the .hwp reader lifts the same control to U+2007, so both carry
+    # it; a literal U+3000 typed into text was 1 in 98 corpus documents. At 1.0 EM it wrapped a
+    # Hancom one-line table-of-contents cell and added a page.
+    0x2007: (0.239, 44, "gap between neighbours in Hancom PDFs (.hwp)"),
+    0x3000: (0.239, 130, "gap between neighbours in Hancom PDFs (HWPX fwSpace)"),
 }
 
 # Non-ASCII, non-full-width punctuation/symbols to include in the table when not
