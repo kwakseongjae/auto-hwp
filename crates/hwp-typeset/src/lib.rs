@@ -3191,6 +3191,8 @@ mod tests {
         assert_eq!(approx_advance_em('\u{25CB}'), 1.0); // 전각 ○
         assert_eq!(approx_advance_em('\u{318D}'), 1.0); // 전각 ㆍ
         assert_eq!(approx_advance_em('\u{300C}'), 0.55); // 반각 꼴 「
+        assert_eq!(approx_advance_em('\u{3010}'), 0.508); // 【 (한컴 실측 보충)
+        assert_eq!(approx_advance_em('\u{3011}'), 0.508); // 】 (한컴 실측 보충)
 
         // Bundled-font (NanumGothic-Regular) entries for sparse ASCII & punctuation.
         assert_eq!(approx_advance_em('b'), 0.606);
@@ -4293,6 +4295,22 @@ mod tests {
             ..Default::default()
         });
         doc
+    }
+
+    /// 【 】 는 한컴이 반각에 가깝게 그린다(실측 0.508 em). 전각(1 em)으로 재면 한컴이 한 줄에 담는 「【…】」 문단의
+    /// 끝 어절이 다음 줄로 넘어가고, 그 한 줄만큼 아래 내용이 밀린다(#610 의 공백 0.5 em 와 겹쳐 드러남).
+    #[test]
+    fn lenticular_brackets_use_measured_half_em_so_a_hancom_full_line_stays_one_line() {
+        // 【(508) + "가나다 라마바 사아자"(9 × 1000 + 2 × 500) + 】(508) = 11,016 — 전각으로 재면 12,000.
+        let p = para("【가나다 라마바 사아자】");
+        let doc = doc_with_break(LineBreakLatin::KeepWord, LineBreakNonLatin::KeepWord);
+        let lines = layout_paragraph(&p, &doc, 11_500.0, &ApproxFontMetrics);
+        assert_eq!(lines.len(), 1, "한 줄이어야 한다: {lines:?}");
+        assert!(
+            (lines[0].horz_size - 11_016.0).abs() < 1e-6,
+            "줄 폭 = 괄호 둘 0.508 em: {}",
+            lines[0].horz_size
+        );
     }
 
     /// #610: 한글 KeepWord 는 줄 끝 어절을 통째로 다음 줄로 넘기고, BreakWord 는 이전처럼 글자 단위로 끊는다.
