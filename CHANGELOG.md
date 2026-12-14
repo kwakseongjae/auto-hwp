@@ -40,6 +40,19 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 아직 릴리스되지 않은 사용자 가시 변경은 여기에 기록한다.
 
+### 바뀜 (Changed)
+
+- **근사 글자 폭 표에 【 】 와 고정폭 빈칸의 한컴 실측을 보탰다 — 이 글자가 든 문서의 줄바꿈 · 쪽 수가 달라질 수 있다.**
+  0.0.24 의 실측 표(#610)는 【 】(U+3010 · U+3011)를 전각 1.0em 으로, 고정폭 빈칸(HWPX `<hp:fwSpace/>` → U+3000 · .hwp → U+2007)을
+  1.0em · 0.5em 으로 쟀다. 한컴은 【 】 를 약 0.51em(맑은 고딕 0.508 · 함초롬바탕 0.500), 고정폭 빈칸을 글꼴과 상관없이 약 0.24em 으로
+  둔다(한컴이 만든 PDF 실측). 공백이 0.5em 이 된 뒤로 넓게 잰 이 글자들이 한컴이 한 줄에 담는 「【…】」 안내 문단 · 「⎵- …」 목차 칸을
+  두 줄로 넘겨, 그 아래 줄이 한 줄씩 밀리거나 쪽이 하나 늘었다. 대체 · 근사 경로(`substituted: true`)만 바뀌고, 호스트가 문서 글꼴을
+  등록한 경로는 그대로다. 글(U+3000 · U+2007)은 바뀌지 않는다 — 글에 직접 적은 U+3000 도 같은 폭이 된다.
+  *(EN — Changed: the approximate advance table adds Hancom-measured widths for 【 】 (~0.51em, was 1.0em) and the fixed-width space
+  (HWPX `<hp:fwSpace/>` → U+3000, .hwp → U+2007; ~0.24em, was 1.0em / 0.5em). With 0.0.24's 0.5em space these over-wide glyphs wrapped lines
+  Hancom keeps on one line, pushing later lines down or adding a page. Substituted/approximate path only; text is unchanged — a literal
+  U+3000 typed into text now takes the same width.)*
+
 ---
 
 ## [0.0.24] — 2026-12-11
