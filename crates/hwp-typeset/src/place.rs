@@ -5339,6 +5339,8 @@ fn place_section_decorations(
     let header_h = page.margin_top.max(0) as f64;
     let footer_h = page.margin_bottom.max(0) as f64;
     let footer_y = (ph as f64 - page.margin_footer.max(0) as f64 - footer_h).max(0.0);
+    // 아래쪽 쪽 번호는 꼬리말 띠가 아니라 아래 여백 선(쪽 높이 − 아래 여백)에 맞춘다 — [`place_page_number`].
+    let bottom_line = (ph as f64 - page.margin_bottom.max(0) as f64).max(0.0);
     let numbers = match sec.page_number {
         Some(number) if !marks.unresolved => page_number_plan(
             first_page,
@@ -5362,12 +5364,29 @@ fn place_section_decorations(
         }
         if let (Some(number), Some(Some(value))) = (sec.page_number, numbers.get(i - first_page)) {
             place_page_number(
-                pg, number, *value, fonts, left, header_y, footer_y, band_w, header_h, footer_h,
+                pg,
+                number,
+                *value,
+                fonts,
+                left,
+                band_w,
+                header_y,
+                header_h,
+                bottom_line,
             );
         }
     }
 }
 
+/// 아래쪽 쪽 번호의 기준선 = 아래 여백 선 − 글자 크기의 이 비율(#637).
+///
+/// 한컴이 만든 PDF 실측(아래쪽 가운데 「- N -」 · 10pt): 기준선이 꼬리말 띠 안의 자리가 아니라 **쪽 높이 − 아래 여백** 에서
+/// 늘 같은 거리만큼 위에 있다 — 한컴독스 4문서(아래 여백 10mm · 꼬리말 15mm 와 그 반대 둘 다) 2.46~2.48pt, 한글 데스크톱
+/// 2.2~3.2pt, Mac 인쇄 1.5~2.3pt. 꼬리말 띠 가운데에 두면 아래 여백이 꼬리말보다 작은 구역에서 번호가 약 22pt 위로 떴다.
+const PAGE_NUMBER_BOTTOM_GAP_EM: f64 = 0.25;
+
+/// 쪽 번호 한 줄을 놓는다. 위쪽 번호는 머리말 띠(`header_y` · `header_h`) 가운데, 아래쪽 번호는 아래 여백 선
+/// `bottom_line`(쪽 높이 − 아래 여백)에서 [`PAGE_NUMBER_BOTTOM_GAP_EM`] 위가 기준선이다.
 #[allow(clippy::too_many_arguments)]
 fn place_page_number(
     page: &mut PlacedPage,
@@ -5375,11 +5394,10 @@ fn place_page_number(
     page_number: usize,
     fonts: &dyn FontMetricsProvider,
     left: f64,
-    header_y: f64,
-    footer_y: f64,
     band_w: f64,
+    header_y: f64,
     header_h: f64,
-    footer_h: f64,
+    bottom_line: f64,
 ) {
     if decoration.position == PageNumberPosition::None {
         return;
@@ -5418,17 +5436,17 @@ fn place_page_number(
     }
     let width = text.iter().map(|(_, step)| step).sum::<f64>();
     let is_odd = page_number % 2 == 1;
-    let (top, height, horizontal) = match decoration.position {
-        PageNumberPosition::TopLeft => (header_y, header_h, 0),
-        PageNumberPosition::TopCenter => (header_y, header_h, 1),
-        PageNumberPosition::TopRight => (header_y, header_h, 2),
-        PageNumberPosition::BottomLeft => (footer_y, footer_h, 0),
-        PageNumberPosition::BottomCenter => (footer_y, footer_h, 1),
-        PageNumberPosition::BottomRight => (footer_y, footer_h, 2),
-        PageNumberPosition::OutsideTop => (header_y, header_h, usize::from(is_odd) * 2),
-        PageNumberPosition::OutsideBottom => (footer_y, footer_h, usize::from(is_odd) * 2),
-        PageNumberPosition::InsideTop => (header_y, header_h, usize::from(!is_odd) * 2),
-        PageNumberPosition::InsideBottom => (footer_y, footer_h, usize::from(!is_odd) * 2),
+    let (at_top, horizontal) = match decoration.position {
+        PageNumberPosition::TopLeft => (true, 0),
+        PageNumberPosition::TopCenter => (true, 1),
+        PageNumberPosition::TopRight => (true, 2),
+        PageNumberPosition::BottomLeft => (false, 0),
+        PageNumberPosition::BottomCenter => (false, 1),
+        PageNumberPosition::BottomRight => (false, 2),
+        PageNumberPosition::OutsideTop => (true, usize::from(is_odd) * 2),
+        PageNumberPosition::OutsideBottom => (false, usize::from(is_odd) * 2),
+        PageNumberPosition::InsideTop => (true, usize::from(!is_odd) * 2),
+        PageNumberPosition::InsideBottom => (false, usize::from(!is_odd) * 2),
         PageNumberPosition::None => return,
     };
     let mut x = match horizontal {
@@ -5436,7 +5454,11 @@ fn place_page_number(
         1 => left + (band_w - width) / 2.0,
         _ => left + band_w - width,
     };
-    let baseline = top + (height.max(size) - size) / 2.0 + BASELINE_RATIO * size;
+    let baseline = if at_top {
+        header_y + (header_h.max(size) - size) / 2.0 + BASELINE_RATIO * size
+    } else {
+        bottom_line - PAGE_NUMBER_BOTTOM_GAP_EM * size
+    };
     for (ch, step) in text {
         page.glyphs.push(PlacedGlyph {
             x,
@@ -5916,13 +5938,13 @@ mod tests {
         let first_footer = placed.pages[0]
             .glyphs
             .iter()
-            .filter(|glyph| glyph.baseline > 2_400.0)
+            .filter(|glyph| glyph.origin == PlacedGlyphOrigin::PageDecoration)
             .map(|glyph| glyph.ch)
             .collect::<String>();
         let second_footer = placed.pages[1]
             .glyphs
             .iter()
-            .filter(|glyph| glyph.baseline > 2_400.0)
+            .filter(|glyph| glyph.origin == PlacedGlyphOrigin::PageDecoration)
             .map(|glyph| glyph.ch)
             .collect::<String>();
         assert_eq!(first_footer, "- [G] -");
@@ -5957,11 +5979,10 @@ mod tests {
                 number,
                 &ApproxFontMetrics,
                 100.0,
-                200.0,
-                700.0,
                 600.0,
+                200.0,
                 100.0,
-                100.0,
+                3_000.0,
             );
             page.glyphs.first().map(|glyph| (glyph.x, glyph.baseline))
         };
@@ -5979,6 +6000,11 @@ mod tests {
         assert_eq!(bottom_left.1, bottom_center.1);
         assert_eq!(bottom_center.1, bottom_right.1);
         assert!(top_left.1 < bottom_left.1);
+        // #637: 아래쪽 번호의 기준선 = 아래 여백 선(3,000) − 0.25 em.
+        assert_eq!(
+            bottom_center.1,
+            3_000.0 - PAGE_NUMBER_BOTTOM_GAP_EM * 1_000.0
+        );
         assert!(placed(PageNumberPosition::None, 1).is_none());
         assert_eq!(
             placed(PageNumberPosition::OutsideTop, 1).unwrap().0,
@@ -6037,7 +6063,7 @@ mod tests {
         let footer_text = |page: &PlacedPage| {
             page.glyphs
                 .iter()
-                .filter(|glyph| glyph.baseline > 2_400.0)
+                .filter(|glyph| glyph.origin == PlacedGlyphOrigin::PageDecoration)
                 .map(|glyph| glyph.ch)
                 .collect::<String>()
         };

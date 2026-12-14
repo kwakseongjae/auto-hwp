@@ -53,6 +53,16 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
   Hancom keeps on one line, pushing later lines down or adding a page. Substituted/approximate path only; text is unchanged — a literal
   U+3000 typed into text now takes the same width.)*
 
+### 고침 (Fixed)
+
+- **아래쪽 쪽 번호가 아래 여백이 꼬리말보다 작은 구역에서 한컴보다 약 22pt 위에 놓이던 것을 고쳤다 (#637).**
+  쪽 번호를 꼬리말 띠 가운데에 두던 것을, 한컴처럼 아래 여백 선(쪽 높이 − 아래 여백)에서 글자 크기의 0.25 배 위를 기준선으로
+  둔다. 한컴 PDF 11쌍(한컴독스 · 데스크톱 · Mac 인쇄)에서 번호 기준선 차이가 최대 22.7pt → 1pt 안이 됐다. 쪽 SVG · PDF 가 같다.
+  본문 조판 · 쪽 수는 바뀌지 않는다. 위쪽 쪽 번호 · 머리말 · 꼬리말 내용의 자리는 그대로다.
+  *(EN — Fixed: bottom page numbers now sit 0.25 em above the bottom-margin line (page height − bottom margin) like Hancom, instead of
+  centred in the footer band, which floated them ~22pt high when the bottom margin is smaller than the footer. Within 1pt of Hancom
+  across 11 PDF pairs; SVG and PDF alike. Body layout and page counts are unchanged.)*
+
 ---
 
 ## [0.0.24] — 2026-12-11
