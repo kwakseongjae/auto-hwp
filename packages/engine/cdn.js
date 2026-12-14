@@ -18,7 +18,7 @@
 
 /** The version this build of the JS ships with — the CDN pin. Kept in lockstep with package.json by
  *  `scripts/build-wasm.mjs` (the prepack hook), which fails the pack when the two disagree. */
-export const ENGINE_VERSION = '0.0.24';
+export const ENGINE_VERSION = '0.0.25';
 
 /** UNCOMPRESSED size of `pkg/hwp_wasm_bg.wasm` as published in ENGINE_VERSION (measured: 0.0.17 publish workflow,
  *  binaryen 119 `wasm-opt -Oz` with the binary's own target_features — #364 → 8,860,621 B, 0.0.24 publish dry-run 48732353744).

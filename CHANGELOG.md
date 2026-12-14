@@ -40,6 +40,15 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 아직 릴리스되지 않은 사용자 가시 변경은 여기에 기록한다.
 
+---
+
+## [0.0.25] — 2026-12-14
+
+4패키지(`@auto-hwp/engine` · `editor-core` · `ai-protocol` · `react`) lockstep. JS 표면의 타입은 그대로이고, 파괴 변경은 그리기 IR
+(`PaintOp::Glyph.ink_dx` · `PAINT_SCHEMA_VERSION` 2 → 3) 하나로 Rust 크레이트 전용이다. **그리기 IR 스키마가 3 으로 올랐으므로 `PaintOp` 를
+직접 읽는 소비자는 `ink_dx` 를 무시(`..`)하거나 `x + ink_dx` 에 그리도록 갱신한다.** 조판이 바뀌어(근사 글자 폭 표의 【 】 · 고정폭 빈칸 ·
+아래쪽 쪽 번호 자리) 쪽 수 · 줄바꿈 · 그려지는 모양이 달라지는 문서가 있다.
+
 ### 파괴 변경 (Breaking)
 
 - **`PaintOp::Glyph.ink_dx: f64` 필드가 늘고 `PAINT_SCHEMA_VERSION` 이 `2` → `3` 으로 올랐다 (#638).**
