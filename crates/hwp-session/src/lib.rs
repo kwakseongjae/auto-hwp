@@ -129,6 +129,15 @@ impl hwp_model::prelude::FontMetricsProvider for WithFamilies {
     ) -> Option<f64> {
         self.inner.drawn_advance(font, drawn_font, ch, size_hwpunit)
     }
+    fn drawn_ink_x(
+        &self,
+        font: &hwp_model::prelude::FontKey,
+        drawn_font: Option<&str>,
+        ch: char,
+        size_hwpunit: i32,
+    ) -> Option<(f64, f64)> {
+        self.inner.drawn_ink_x(font, drawn_font, ch, size_hwpunit)
+    }
 }
 
 /// Render every page of `doc` through OUR OWN engine (`place_doc` → paint IR → `SvgSink`), one
@@ -4720,6 +4729,97 @@ mod tests {
                 body_text_hit_placed(&doc, &placed, fonts.as_ref(), 0, c.x + 0.1, c.y + c.h / 2.0)
                     .expect("클릭 히트");
             assert_eq!(hit.offset, offset, "오프셋 {offset}('{ch}') 왕복 히트");
+        }
+    }
+
+    /// #638 — 명조 대체 글꼴에서 줄어든 【 「 의 잉크를 당겨 그려도(`ink_dx < 0`) 본문 캐럿 · 히트는 `PlacedGlyph.x`
+    /// (논리 칸 왼쪽) 그대로다. 문단 맨 앞의 【 는 문단 띠 왼쪽에 있어야 띠 안 글자로 잡히고, 「.【」 는 앞 글자보다 오른쪽이어야
+    /// 글자 순서가 뒤집히지 않는다. 범위 선택 상자는 이 캐럿들로 만들어지므로(editor-core `caretRange`) 같은 자리를 지킨다.
+    /// 장평 95% · 자간 −6% 도 본다.
+    #[test]
+    fn body_caret_and_hit_stay_on_logical_x_when_bracket_ink_is_pulled() {
+        use hwp_model::prelude::*;
+
+        let text = "【가나다】 「가나」.【라마】";
+        for (ratio, spacing) in [(100u8, 0i8), (95, -6)] {
+            let mut doc = SemanticDoc::default();
+            doc.char_shapes.push(CharShape {
+                font_family: Some("함초롬바탕".into()),
+                ratio: PerScript::uniform(ratio),
+                spacing: PerScript::uniform(spacing),
+                ..Default::default()
+            });
+            doc.para_shapes.push(ParaShape::default());
+            doc.sections.push(Section {
+                blocks: vec![Block::Paragraph(Paragraph {
+                    runs: vec![Run {
+                        char_shape: 0,
+                        content: vec![Inline::Text(text.into())],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })],
+                ..Default::default()
+            });
+            let fonts = own_render_fonts();
+            let placed = place(&doc, &[]);
+            let glyphs = &placed.pages[0].glyphs;
+            #[cfg(feature = "shaper")]
+            assert!(
+                glyphs
+                    .first()
+                    .is_some_and(|g| g.ch == '【' && g.ink_dx < 0.0)
+                    && glyphs.iter().filter(|g| g.ink_dx < 0.0).count() >= 3,
+                "shaper 경로에서 명조 【 「 는 실제로 당겨져야 한다(문단 맨 앞 포함)"
+            );
+            assert!(
+                glyphs.windows(2).all(|w| w[1].x > w[0].x),
+                "장평 {ratio}% · 자간 {spacing}%: 글자 x 는 글 순서대로 늘어난다"
+            );
+            let mut glyph_iter = glyphs.iter();
+            for (offset, ch) in text.chars().enumerate() {
+                let c = body_caret_rect_placed(&doc, &placed, fonts.as_ref(), 0, 0, 0, offset)
+                    .unwrap_or_else(|| {
+                        panic!("장평 {ratio}% · 자간 {spacing}%: 오프셋 {offset} 캐럿 없음")
+                    });
+                if ch == ' ' {
+                    continue;
+                }
+                let g = glyph_iter.next().expect("놓인 글자");
+                assert_eq!(g.ch, ch);
+                assert!(
+                    (c.x * HWPUNIT_PER_PX - g.x).abs() < 0.5,
+                    "오프셋 {offset}('{ch}', ink_dx={}): 캐럿 x {} ≠ PlacedGlyph.x {}",
+                    g.ink_dx,
+                    c.x * HWPUNIT_PER_PX,
+                    g.x
+                );
+                let hit = body_text_hit_placed(
+                    &doc,
+                    &placed,
+                    fonts.as_ref(),
+                    0,
+                    c.x + 0.1,
+                    c.y + c.h / 2.0,
+                )
+                .expect("클릭 히트");
+                assert_eq!(hit.offset, offset, "오프셋 {offset}('{ch}') 왕복 히트");
+            }
+            let end = body_caret_rect_placed(
+                &doc,
+                &placed,
+                fonts.as_ref(),
+                0,
+                0,
+                0,
+                text.chars().count(),
+            )
+            .expect("문단 끝 캐럿");
+            let last = glyphs.last().expect("마지막 글자");
+            assert!(
+                end.x * HWPUNIT_PER_PX > last.x,
+                "범위 끝(문단 끝) 캐럿은 마지막 글자의 논리 x 오른쪽"
+            );
         }
     }
 }

@@ -31,3 +31,5 @@ hwp-foreign = { workspace = true }
 # Build a tiny in-memory `.docx` for the P5 `Engine::open` DOCX-routing test (docx feature only).
 zip = { workspace = true }
 serde_json = { workspace = true }
+# Build a tiny in-memory binary `.hwp` (compound file) for the measured-advance supplement test (#638).
+cfb = { workspace = true }

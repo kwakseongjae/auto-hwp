@@ -1,7 +1,7 @@
 //! Layout result + paint IR contract.
 //!
 //! The render contract is the **paint IR** (`PageLayerTree`), pinned to schema
-//! version 2 (`PaintOp::Glyph.scale_x` added in #618). We consume
+//! version 3 (`PaintOp::Glyph.scale_x` added in #618, `ink_dx` in #638). We consume
 //! the layer tree — NOT rhwp's SVG string — so our canvas owns paint and the
 //! typography subsystem stays separable.
 
@@ -85,8 +85,9 @@ pub struct LineSeg {
 }
 
 /// We pin the paint IR to this schema version and assert on it.
-/// Bumped 1 → 2 in #618 when `PaintOp::Glyph.scale_x: f64` was added (Rust enum field change).
-pub const PAINT_SCHEMA_VERSION: u32 = 2;
+/// Bumped 1 → 2 in #618 when `PaintOp::Glyph.scale_x: f64` was added (Rust enum field change), and
+/// 2 → 3 in #638 when `PaintOp::Glyph.ink_dx: f64` was added.
+pub const PAINT_SCHEMA_VERSION: u32 = 3;
 
 /// Resolution-independent paint IR (page-top-left, px). Every render backend
 /// (Canvas/WebGL/Skia) replays this — guaranteeing screen == export.
@@ -129,6 +130,12 @@ pub enum PaintOp {
     /// edge `x` (`1.0` = unscaled; `< 1.0` compresses a substituted face's wider glyph to fit its
     /// layout slot without shifting `x` or reflowing). Backends that ignore `scale_x` fall back to
     /// the pre-#618 unscaled behavior.
+    /// `ink_dx` (issue #638): drawing-only horizontal offset (HWPUNIT) of the drawn glyph ORIGIN from
+    /// `x` — `0.0` for nearly every glyph, negative when a substituted face's ink would otherwise run
+    /// past a narrowed slot (명조 `【`). Backends draw at `x + ink_dx`, and a `scale_x` anchors at that
+    /// drawn origin. `x` itself stays the advance box's left edge (the caret/selection coordinate), so
+    /// the SVG backend keeps it in the `<text x>` attribute and carries the offset in `transform`.
+    /// Backends that ignore `ink_dx` draw at `x` (the pre-#638 behavior).
     Glyph {
         x: f64,
         y: f64,
@@ -140,6 +147,7 @@ pub enum PaintOp {
         font: Option<String>,
         cluster: Option<String>,
         scale_x: f64,
+        ink_dx: f64,
     },
     /// A box: `fill = Some(color)` paints a filled rect (shading); `None` strokes the outline
     /// (cell/line border).

@@ -2,8 +2,9 @@
 //!
 //! 출처: 한컴이 만든 PDF 실측 · 27쌍 · 측정일 2026-12-07/08 · 번들 글꼴 `assets/fonts/NanumGothic-Regular.ttf`.
 //! 생성: `scripts/gen-advance-table.py` (손으로 고치지 말 것).
+//! 보충 실측(생성기의 `MEASURED_SUPPLEMENT` · 입력 JSON 에 실측이 없는 글자): U+2007 · U+3000 · U+3010 · U+3011.
 //! 채움 규칙: [measured] 한컴 실측(직접 또는 ungated n>=30) → [bundled-font] 번들 글꼴 hmtx/unitsPerEm → [class-default] 종류 기본값.
-//! 글자 수: 총 128자 (measured 58 · bundled-font 69 · class-default 1).
+//! 글자 수: 총 132자 (measured 62 · bundled-font 69 · class-default 1).
 
 /// Printable ASCII (`U+0020..=U+007E`) advance widths as fractions of the EM.
 const ASCII_ADVANCE_EM: [f64; 95] = [
@@ -127,6 +128,7 @@ pub fn approx_advance_em(ch: char) -> f64 {
         '\u{00BB}' => 0.940, // U+00BB '»' [bundled-font]
         '\u{00D7}' => 0.592, // U+00D7 '×' [bundled-font]
         '\u{00F7}' => 0.650, // U+00F7 '÷' [bundled-font]
+        '\u{2007}' => 0.239, // U+2007 ' ' [measured]
         '\u{2010}' => 0.438, // U+2010 '‐' [bundled-font]
         '\u{2013}' => 0.410, // U+2013 '–' [bundled-font]
         '\u{2014}' => 0.864, // U+2014 '—' [bundled-font]
@@ -150,7 +152,10 @@ pub fn approx_advance_em(ch: char) -> f64 {
         '\u{203A}' => 0.940, // U+203A '›' [bundled-font]
         '\u{203B}' => 0.940, // U+203B '※' [bundled-font]
         '\u{25CB}' => 1.000, // U+25CB '○' [measured]
+        '\u{3000}' => 0.239, // U+3000 '　' [measured]
         '\u{300C}' => 0.550, // U+300C '「' [measured]
+        '\u{3010}' => 0.508, // U+3010 '【' [measured]
+        '\u{3011}' => 0.508, // U+3011 '】' [measured]
         '\u{318D}' => 1.000, // U+318D 'ㆍ' [measured]
         _ if crate::is_full_width(ch) => 1.0,
         _ => 0.5,

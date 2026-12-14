@@ -479,7 +479,7 @@ impl RealFontMetrics {
             / 100.0;
         let spacing = (*cs.spacing.get(script)).clamp(MIN_SPACING, MAX_SPACING) as f64 / 100.0;
         let em = size_hwpunit.max(1) as f64;
-        base * ratio + spacing * em
+        (base * ratio + spacing * em).max(0.0)
     }
 }
 
@@ -540,6 +540,41 @@ impl FontMetricsProvider for RealFontMetrics {
         size_hwpunit: i32,
     ) -> Option<f64> {
         let em = size_hwpunit.max(1) as f64;
+        let face = self.drawn_face(font, drawn_font)?;
+        let raw = face.raw_advance(ch);
+        (raw > 0.0).then(|| raw / face.units_per_em * em)
+    }
+
+    fn drawn_ink_x(
+        &self,
+        font: &FontKey,
+        drawn_font: Option<&str>,
+        ch: char,
+        size_hwpunit: i32,
+    ) -> Option<(f64, f64)> {
+        let em = size_hwpunit.max(1) as f64;
+        let face = self.drawn_face(font, drawn_font)?;
+        let gid = face.face.glyph_index(ch)?;
+        let bbox = face.face.glyph_bounding_box(gid)?;
+        let upem = face.units_per_em;
+        Some((bbox.x_min as f64 / upem * em, bbox.x_max as f64 / upem * em))
+    }
+
+    fn has_family(&self, family: &str) -> bool {
+        // No host-registered face (the default wasm/native path) → nothing to match; skip the
+        // allocating normalization (#350 — it ran per glyph in 0.0.6).
+        if self.registered.is_empty() {
+            return false;
+        }
+        let family = normalized_family(family);
+        self.registered.iter().any(|face| face.family == family)
+    }
+}
+
+impl RealFontMetrics {
+    /// The face that DRAWS a glyph — bundled by `drawn_font` when nothing is registered, else the
+    /// registered match. Shared by `drawn_advance` and `drawn_ink_x`.
+    fn drawn_face(&self, font: &FontKey, drawn_font: Option<&str>) -> Option<&LoadedFont> {
         let face = if self.registered.is_empty() {
             let gothic = || self.latin.as_ref().or(self.font.as_ref());
             match bundled_face(drawn_font, font.bold) {
@@ -555,18 +590,7 @@ impl FontMetricsProvider for RealFontMetrics {
         } else {
             self.registered_face(font)?
         };
-        let raw = face.raw_advance(ch);
-        (raw > 0.0).then(|| raw / face.units_per_em * em)
-    }
-
-    fn has_family(&self, family: &str) -> bool {
-        // No host-registered face (the default wasm/native path) → nothing to match; skip the
-        // allocating normalization (#350 — it ran per glyph in 0.0.6).
-        if self.registered.is_empty() {
-            return false;
-        }
-        let family = normalized_family(family);
-        self.registered.iter().any(|face| face.family == family)
+        Some(face)
     }
 }
 
@@ -836,7 +860,8 @@ mod tests {
         let sample = [
             ' ', '\t', '.', ',', '(', ')', '-', '/', '0', '4', '7', '9', 'A', 'I', 'O', 'a', 'i',
             'w', '\u{00B7}', '\u{2018}', '\u{2019}', '\u{2022}', '\u{2027}', '\u{25CB}',
-            '\u{300C}', '\u{318D}', '가', '한', '漢', '\u{03B1}',
+            '\u{300C}', '\u{3010}', '\u{3011}', '\u{3000}', '\u{2007}', '\u{318D}', '가', '한',
+            '漢', '\u{03B1}',
         ];
         for ch in sample {
             for size in [900, 1000, 1200] {
@@ -885,6 +910,11 @@ mod tests {
         assert_eq!(m.advance_width(&sub_key, ' ', 1000), 500.0);
         assert_eq!(m.advance_width(&sub_key, '.', 1000), 220.0);
         assert_eq!(m.advance_width(&sub_key, '가', 1000), 1000.0);
+        // The four measured supplements (【 】 · 고정폭 빈칸 · .hwp 고정폭 빈칸) are table values here…
+        assert_eq!(m.advance_width(&sub_key, '\u{3010}', 1000), 508.0);
+        assert_eq!(m.advance_width(&sub_key, '\u{3011}', 1000), 508.0);
+        assert_eq!(m.advance_width(&sub_key, '\u{3000}', 1000), 239.0);
+        assert_eq!(m.advance_width(&sub_key, '\u{2007}', 1000), 239.0);
 
         // Non-substituted (host-registered) path uses the real font face metrics (including space).
         let face = m.registered_face(&real_key).expect("registered face");
@@ -900,6 +930,30 @@ mod tests {
             "registered face space ({got_real_space}) should reflect the font, not table 500.0"
         );
         assert_eq!(m.advance_width(&real_key, '가', 1000), 1000.0);
+        // …and do not leak into a registered face: the full-width ones stay on the 1 EM grid, and U+2007
+        // takes the face's own advance whenever the face has the glyph (a face without it falls back to the
+        // table, which is the documented limit).
+        for ch in ['\u{3010}', '\u{3011}', '\u{3000}'] {
+            assert_eq!(
+                m.advance_width(&real_key, ch, 1000),
+                1000.0,
+                "U+{:04X}",
+                ch as u32
+            );
+        }
+        let own_2007 = face.raw_advance('\u{2007}') / face.units_per_em * 1000.0;
+        let got_2007 = m.advance_width(&real_key, '\u{2007}', 1000);
+        if own_2007 > 0.0 {
+            assert!(
+                (got_2007 - own_2007).abs() < 1e-9,
+                "U+2007 registered: {got_2007}"
+            );
+        } else {
+            assert_eq!(
+                got_2007, 239.0,
+                "U+2007 without a glyph falls back to the table"
+            );
+        }
     }
 
     #[test]
@@ -945,6 +999,20 @@ mod tests {
         assert!((real_first - real_second).abs() < 1e-9);
         assert!((real_again - real_first).abs() < 1e-9);
         assert_eq!(sub_second, 500.0);
+    }
+
+    #[test]
+    fn advance_scaled_never_goes_negative_with_tight_letter_spacing() {
+        let m = RealFontMetrics::new();
+        let cs = CharShape {
+            ratio: PerScript::uniform(100),
+            spacing: PerScript::uniform(-50),
+            ..Default::default()
+        };
+        for ch in ['\u{3000}', '\u{2007}'] {
+            assert_eq!(m.advance_scaled(ch, 1000, &cs), 0.0, "U+{:04X}", ch as u32);
+        }
+        assert!((m.advance_scaled('가', 1000, &cs) - 500.0).abs() < 1e-9);
     }
 
     #[test]

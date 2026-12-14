@@ -4,7 +4,7 @@
 >
 > 변환 .hwpx의 빈 `linesegarray`는 **채점 불가**이지 0점이 아니다.
 
-재현: `node scripts/oracle-sweep.mjs` (이슈 #72). 생성 2026-12-10. CLI: `auto-hwp layout-check --json` (features rhwp,shaper). 태그는 `corpus/typeset-coverage.json`(#71)과 조인.
+재현: `node scripts/oracle-sweep.mjs` (이슈 #72). 생성 2026-12-14. CLI: `auto-hwp layout-check --json` (features rhwp,shaper). 태그는 `corpus/typeset-coverage.json`(#71)과 조인.
 
 전수 재실행은 **로컬 전용**. CI는 `--check-committed`(요약 정합)만 본다. 기존 게이트 8==8 · 18==18 · 24==24 · 줄바꿈 98.9%+ 는 이 파일과 별개다.
 
@@ -27,11 +27,11 @@
 
 | 축 | 한국어 | 태깅 | 채점가능 | 채점불가 | 쪽수일치율% | 본문 줄정확% | 셀 줄정확% |
 |---|---|---:|---:|---:|---:|---:|---:|
-| `header_footer` | 머리말/꼬리말 | 5 | 5 | 0 | 40 | 95.5 | 98.3 |
+| `header_footer` | 머리말/꼬리말 | 5 | 5 | 0 | 40 | 95.6 | 98.4 |
 | `form_control` | 폼 컨트롤 | 4 | 4 | 0 | 100 | 100 | — |
 | `mixed_orientation` | 가로세로 혼합 | 0 | 0 | 0 | — | — | — |
-| `nested_table` | 중첩 표 | 10 | 10 | 0 | 60 | 98.3 | 99 |
-| `multipage_table` | 다쪽 표 | 16 | 15 | 1 | 73.3 | 98 | 96.5 |
+| `nested_table` | 중첩 표 | 10 | 10 | 0 | 60 | 98.4 | 99 |
+| `multipage_table` | 다쪽 표 | 16 | 15 | 1 | 73.3 | 98 | 96.4 |
 | `footnote` | 각주 | 1 | 1 | 0 | 0 | 90 | 100 |
 | `multicolumn` | 다단 | 2 | 2 | 0 | 50 | 91.7 | — |
 | `chart` | 차트 | 1 | 1 | 0 | 100 | 99 | 100 |
@@ -44,7 +44,7 @@
 |---:|---|---:|---:|---:|---:|
 | 1 | `footnote` (각주) | 1 | 0 | 90 | 100 |
 | 2 | `multicolumn` (다단) | 2 | 50 | 91.7 | — |
-| 3 | `header_footer` (머리말/꼬리말) | 5 | 40 | 95.5 | 98.3 |
+| 3 | `header_footer` (머리말/꼬리말) | 5 | 40 | 95.6 | 98.4 |
 
 ## 문서별 점수
 
@@ -83,9 +83,9 @@
 | `corpus/hwpxlib_corpus/error/20240919/테스트문서.hwpx` | hwpxlib | 일치 | 1 | 1 | 100 | — | — |
 | `corpus/hwpxlib_corpus/error/20241104/mot.hwpx` | hwpxlib | 일치 | 2 | 2 | 100 | 100 | multipage_table, shape_ole |
 | `corpus/hwpxlib_corpus/error/20250523/프로젝트 계획서.hwpx` | hwpxlib | 채점불가 | — | — | — | — | multipage_table |
-| `corpus/hwpxlib_corpus/error/20250808/2015년_12월_재난안전종합상황_분석_및_전망.hwpx` | hwpxlib | 쪽격차 | 73 | 76 | 99.2 | 99.7 | header_footer, nested_table, shape_ole |
-| `corpus/hwpxlib_corpus/error/20251107/test_re.hwpx` | hwpxlib | 일치 | 15 | 15 | 100 | 89.4 | multipage_table |
-| `corpus/hwpxlib_corpus/error/20251107/test.hwpx` | hwpxlib | 일치 | 15 | 15 | 100 | 89.4 | multipage_table |
+| `corpus/hwpxlib_corpus/error/20250808/2015년_12월_재난안전종합상황_분석_및_전망.hwpx` | hwpxlib | 쪽격차 | 73 | 76 | 99.5 | 99.8 | header_footer, nested_table, shape_ole |
+| `corpus/hwpxlib_corpus/error/20251107/test_re.hwpx` | hwpxlib | 일치 | 15 | 15 | 100 | 89.3 | multipage_table |
+| `corpus/hwpxlib_corpus/error/20251107/test.hwpx` | hwpxlib | 일치 | 15 | 15 | 100 | 89.3 | multipage_table |
 | `corpus/hwpxlib_corpus/error/20260805/고정폭빈칸_문서.hwpx` | hwpxlib | 일치 | 1 | 1 | 100 | — | — |
 | `corpus/hwpxlib_corpus/error/20260806/표전체 형광색인 경우 오류.hwpx` | hwpxlib | 줄격차 | 1 | 1 | 75 | 100 | — |
 | `corpus/hwpxlib_corpus/reader_writer/ChangeTrack.hwpx` | hwpxlib | 일치 | 1 | 1 | 100 | — | — |

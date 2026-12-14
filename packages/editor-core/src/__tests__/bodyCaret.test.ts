@@ -8,6 +8,7 @@ import {
   glyphsInBand,
   parsePageGlyphs,
 } from "../bodyCaret";
+import { rectsFromCharBoxes } from "../caretRange";
 import { CaretRouter } from "../caretRouter";
 import { CellCaretController } from "../cellCaret";
 import { createEditorCore } from "../core";
@@ -45,6 +46,25 @@ describe("body caret — 순수 기하", () => {
     expect(gs).toHaveLength(2);
     expect(gs[0]).toMatchObject({ x: 10, baseline: 50, size: 13, text: "&" });
     expect(gs[1].text).toBe("<");
+  });
+
+  it("그리기 전용 이동(transform)이 붙은 <text>에서도 x 속성(논리 advance 박스 왼쪽)을 읽는다 — #638", () => {
+    // 엔진은 대체 글꼴의 줄어든 【 를 칸 안으로 당겨 그릴 때 x 속성은 그대로 두고 transform 으로만 옮긴다
+    // (#618 의 가로 비율과 함께 쓰는 꼴 포함). 캐럿 · 선택은 x 속성을 정본으로 쓰므로 순서도 뒤집히지 않는다.
+    const svg =
+      '<svg viewBox="0 0 794 1123"><text x="100.00" y="50.00" font-size="13.33" font-family="Nanum Myeongjo, NanumGothic, sans-serif" fill="#000000">.</text>' +
+      '<text x="102.93" y="50.00" font-size="13.33" font-family="Nanum Myeongjo, NanumGothic, sans-serif" transform="translate(-5.20 0)" fill="#000000">【</text>' +
+      '<text x="109.70" y="50.00" font-size="13.33" font-family="Nanum Myeongjo, NanumGothic, sans-serif" transform="translate(104.50 50.00) scale(0.8000 1) translate(-109.70 -50.00)" fill="#000000">:</text></svg>';
+    const gs = parsePageGlyphs(svg);
+    expect(gs.map((g) => [g.text, g.x])).toEqual([
+      [".", 100],
+      ["【", 102.93],
+      [":", 109.7],
+    ]);
+    const boxes = alignCharBoxes(".【:", glyphsInBand(gs, BAND));
+    expect(boxes?.map((b) => b.x)).toEqual([100, 102.93, 109.7]);
+    // 범위 선택 상자도 x 속성에서 시작한다 — [1, 2) = 「【」 하나.
+    expect(rectsFromCharBoxes(boxes!, 1, 2, 0)[0]?.x).toBe(102.93);
   });
 
   it("밴드(문단 세로 띠) 안의 글리프만 읽기 순서로 고른다 — 이웃 블록 글리프는 안 섞인다", () => {

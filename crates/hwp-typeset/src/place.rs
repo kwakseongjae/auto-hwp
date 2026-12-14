@@ -67,6 +67,12 @@ pub struct PlacedGlyph {
     /// (clamped at 0.70). Layout, carets, hit-testing, selection, and underlines keep using `x` and
     /// advance untouched.
     pub scale_x: f64,
+    /// Drawing-only horizontal offset (HWPUNIT) of the glyph's drawn ORIGIN from `x` (#638). `0.0` for
+    /// nearly every glyph; negative when a substituted face draws a full-width glyph's ink to the right
+    /// of a slot the measured table narrowed (명조 `【` `「`), so the ink stays inside that slot. Paint
+    /// (SVG · PDF) draws at `x + ink_dx` (a `scale_x` then anchors there); layout, carets, hit-testing,
+    /// selection, underlines and shading keep using `x`, which stays the advance box's left edge.
+    pub ink_dx: f64,
 }
 
 /// A positioned image/equation box in absolute page coordinates.
@@ -4275,8 +4281,11 @@ impl ParagraphAtom<'_> {
     fn advance(&self, fonts: &dyn FontMetricsProvider) -> f64 {
         match self {
             Self::Glyph(glyph) => {
-                fonts.advance_width(&glyph.metric_font, glyph.ch, glyph.size as i32) * glyph.ratio
-                    + glyph.spacing_em * glyph.size
+                // Never negative: a negative 자간 on a narrow blank (U+3000 · U+2007 at 0.239 em) would
+                // otherwise walk the pen backwards (#638).
+                (fonts.advance_width(&glyph.metric_font, glyph.ch, glyph.size as i32) * glyph.ratio
+                    + glyph.spacing_em * glyph.size)
+                    .max(0.0)
             }
             Self::Object {
                 width,
@@ -4297,6 +4306,48 @@ impl ParagraphAtom<'_> {
 /// Spaces, tabs, and line breaks advance the pen but place no glyph.
 fn glyph_paints(ch: char) -> bool {
     !matches!(ch, ' ' | '\t' | '\n')
+}
+
+/// #638 — the drawing-only origin offset ([`PlacedGlyph::ink_dx`]) that keeps the ink of a full-width glyph
+/// inside a layout slot the measured table narrowed below 1 EM (`【` `】` `「`, [`crate::advance_table`]).
+/// A 명조 substitute draws `【` with its ink in the right half of a ~1 EM advance (ink x ≈ 0.57–0.90 EM), so
+/// in the 0.508 EM slot the ink would land on the next glyph.
+///
+/// The ink must end within `table × 장평 + min(자간, 0) × EM` of the slot start: the glyph's own 장평-scaled
+/// box (the drawn outline is not compressed, so its ink is measured as is), cut back by a NEGATIVE 자간
+/// because the next glyph starts there. A positive 자간 is the empty gap after the glyph, so the ink does
+/// not move into it. This boundary is a no-overlap rule, not a Hancom measurement: Hancom's own PDFs in the
+/// baseline set carry these brackets only at 장평 100% · 자간 0%. The origin moves left just far enough
+/// that the ink's right edge meets the boundary, and never past the point where the ink's left edge
+/// crosses the slot start. The gate is the TABLE width without 장평, so a compressed run of ordinary 1 EM
+/// glyphs is never pulled. A glyph whose ink already fits (`】` ink on the left, 고딕 faces) gets 0, as
+/// does anything the provider cannot measure. Layout, carets, hit-testing, selection, underlines and
+/// shading never read this — `PlacedGlyph.x` stays the advance box's left edge.
+fn ink_pull_dx(glyph: &GlyphInfo, fonts: &dyn FontMetricsProvider) -> f64 {
+    if !glyph.metric_font.substituted || !crate::is_full_width(glyph.ch) {
+        return 0.0;
+    }
+    let size_i32 = glyph.size as i32;
+    let table = fonts.advance_width(&glyph.metric_font, glyph.ch, size_i32);
+    if !(table.is_finite() && table > 0.0 && table < glyph.size * 0.999) {
+        return 0.0;
+    }
+    let bound = table * glyph.ratio + glyph.spacing_em.min(0.0) * glyph.size;
+    if !(bound.is_finite() && bound > 0.0) {
+        return 0.0;
+    }
+    let Some((left, right)) = fonts.drawn_ink_x(
+        &glyph.metric_font,
+        glyph.font.as_deref(),
+        glyph.ch,
+        size_i32,
+    ) else {
+        return 0.0;
+    };
+    if !(left.is_finite() && right.is_finite()) || right <= bound {
+        return 0.0;
+    }
+    (bound - right).max(-left).min(0.0)
 }
 
 /// Minimum horizontal compression factor for a wider substituted glyph (#618).
@@ -4370,6 +4421,7 @@ fn place_atom(
                     cluster: glyph.cluster.clone(),
                     origin: PlacedGlyphOrigin::SourceText,
                     scale_x,
+                    ink_dx: ink_pull_dx(glyph, fonts),
                 });
             }
             advance
@@ -5339,6 +5391,8 @@ fn place_section_decorations(
     let header_h = page.margin_top.max(0) as f64;
     let footer_h = page.margin_bottom.max(0) as f64;
     let footer_y = (ph as f64 - page.margin_footer.max(0) as f64 - footer_h).max(0.0);
+    // 아래쪽 쪽 번호는 꼬리말 띠가 아니라 아래 여백 선(쪽 높이 − 아래 여백)에 맞춘다 — [`place_page_number`].
+    let bottom_line = (ph as f64 - page.margin_bottom.max(0) as f64).max(0.0);
     let numbers = match sec.page_number {
         Some(number) if !marks.unresolved => page_number_plan(
             first_page,
@@ -5362,12 +5416,29 @@ fn place_section_decorations(
         }
         if let (Some(number), Some(Some(value))) = (sec.page_number, numbers.get(i - first_page)) {
             place_page_number(
-                pg, number, *value, fonts, left, header_y, footer_y, band_w, header_h, footer_h,
+                pg,
+                number,
+                *value,
+                fonts,
+                left,
+                band_w,
+                header_y,
+                header_h,
+                bottom_line,
             );
         }
     }
 }
 
+/// 아래쪽 쪽 번호의 기준선 = 아래 여백 선 − 글자 크기의 이 비율(#637).
+///
+/// 한컴이 만든 PDF 실측(아래쪽 가운데 「- N -」 · 10pt): 기준선이 꼬리말 띠 안의 자리가 아니라 **쪽 높이 − 아래 여백** 에서
+/// 늘 같은 거리만큼 위에 있다 — 한컴독스 4문서(아래 여백 10mm · 꼬리말 15mm 와 그 반대 둘 다) 2.46~2.48pt, 한글 데스크톱
+/// 2.2~3.2pt, Mac 인쇄 1.5~2.3pt. 꼬리말 띠 가운데에 두면 아래 여백이 꼬리말보다 작은 구역에서 번호가 약 22pt 위로 떴다.
+const PAGE_NUMBER_BOTTOM_GAP_EM: f64 = 0.25;
+
+/// 쪽 번호 한 줄을 놓는다. 위쪽 번호는 머리말 띠(`header_y` · `header_h`) 가운데, 아래쪽 번호는 아래 여백 선
+/// `bottom_line`(쪽 높이 − 아래 여백)에서 [`PAGE_NUMBER_BOTTOM_GAP_EM`] 위가 기준선이다.
 #[allow(clippy::too_many_arguments)]
 fn place_page_number(
     page: &mut PlacedPage,
@@ -5375,11 +5446,10 @@ fn place_page_number(
     page_number: usize,
     fonts: &dyn FontMetricsProvider,
     left: f64,
-    header_y: f64,
-    footer_y: f64,
     band_w: f64,
+    header_y: f64,
     header_h: f64,
-    footer_h: f64,
+    bottom_line: f64,
 ) {
     if decoration.position == PageNumberPosition::None {
         return;
@@ -5418,17 +5488,17 @@ fn place_page_number(
     }
     let width = text.iter().map(|(_, step)| step).sum::<f64>();
     let is_odd = page_number % 2 == 1;
-    let (top, height, horizontal) = match decoration.position {
-        PageNumberPosition::TopLeft => (header_y, header_h, 0),
-        PageNumberPosition::TopCenter => (header_y, header_h, 1),
-        PageNumberPosition::TopRight => (header_y, header_h, 2),
-        PageNumberPosition::BottomLeft => (footer_y, footer_h, 0),
-        PageNumberPosition::BottomCenter => (footer_y, footer_h, 1),
-        PageNumberPosition::BottomRight => (footer_y, footer_h, 2),
-        PageNumberPosition::OutsideTop => (header_y, header_h, usize::from(is_odd) * 2),
-        PageNumberPosition::OutsideBottom => (footer_y, footer_h, usize::from(is_odd) * 2),
-        PageNumberPosition::InsideTop => (header_y, header_h, usize::from(!is_odd) * 2),
-        PageNumberPosition::InsideBottom => (footer_y, footer_h, usize::from(!is_odd) * 2),
+    let (at_top, horizontal) = match decoration.position {
+        PageNumberPosition::TopLeft => (true, 0),
+        PageNumberPosition::TopCenter => (true, 1),
+        PageNumberPosition::TopRight => (true, 2),
+        PageNumberPosition::BottomLeft => (false, 0),
+        PageNumberPosition::BottomCenter => (false, 1),
+        PageNumberPosition::BottomRight => (false, 2),
+        PageNumberPosition::OutsideTop => (true, usize::from(is_odd) * 2),
+        PageNumberPosition::OutsideBottom => (false, usize::from(is_odd) * 2),
+        PageNumberPosition::InsideTop => (true, usize::from(!is_odd) * 2),
+        PageNumberPosition::InsideBottom => (false, usize::from(!is_odd) * 2),
         PageNumberPosition::None => return,
     };
     let mut x = match horizontal {
@@ -5436,7 +5506,11 @@ fn place_page_number(
         1 => left + (band_w - width) / 2.0,
         _ => left + band_w - width,
     };
-    let baseline = top + (height.max(size) - size) / 2.0 + BASELINE_RATIO * size;
+    let baseline = if at_top {
+        header_y + (header_h.max(size) - size) / 2.0 + BASELINE_RATIO * size
+    } else {
+        bottom_line - PAGE_NUMBER_BOTTOM_GAP_EM * size
+    };
     for (ch, step) in text {
         page.glyphs.push(PlacedGlyph {
             x,
@@ -5451,6 +5525,7 @@ fn place_page_number(
             cluster: None,
             origin: PlacedGlyphOrigin::PageDecoration,
             scale_x: 1.0,
+            ink_dx: 0.0,
         });
         x += step;
     }
@@ -5916,13 +5991,13 @@ mod tests {
         let first_footer = placed.pages[0]
             .glyphs
             .iter()
-            .filter(|glyph| glyph.baseline > 2_400.0)
+            .filter(|glyph| glyph.origin == PlacedGlyphOrigin::PageDecoration)
             .map(|glyph| glyph.ch)
             .collect::<String>();
         let second_footer = placed.pages[1]
             .glyphs
             .iter()
-            .filter(|glyph| glyph.baseline > 2_400.0)
+            .filter(|glyph| glyph.origin == PlacedGlyphOrigin::PageDecoration)
             .map(|glyph| glyph.ch)
             .collect::<String>();
         assert_eq!(first_footer, "- [G] -");
@@ -5957,11 +6032,10 @@ mod tests {
                 number,
                 &ApproxFontMetrics,
                 100.0,
-                200.0,
-                700.0,
                 600.0,
+                200.0,
                 100.0,
-                100.0,
+                3_000.0,
             );
             page.glyphs.first().map(|glyph| (glyph.x, glyph.baseline))
         };
@@ -5979,6 +6053,11 @@ mod tests {
         assert_eq!(bottom_left.1, bottom_center.1);
         assert_eq!(bottom_center.1, bottom_right.1);
         assert!(top_left.1 < bottom_left.1);
+        // #637: 아래쪽 번호의 기준선 = 아래 여백 선(3,000) − 0.25 em.
+        assert_eq!(
+            bottom_center.1,
+            3_000.0 - PAGE_NUMBER_BOTTOM_GAP_EM * 1_000.0
+        );
         assert!(placed(PageNumberPosition::None, 1).is_none());
         assert_eq!(
             placed(PageNumberPosition::OutsideTop, 1).unwrap().0,
@@ -6037,7 +6116,7 @@ mod tests {
         let footer_text = |page: &PlacedPage| {
             page.glyphs
                 .iter()
-                .filter(|glyph| glyph.baseline > 2_400.0)
+                .filter(|glyph| glyph.origin == PlacedGlyphOrigin::PageDecoration)
                 .map(|glyph| glyph.ch)
                 .collect::<String>()
         };
@@ -12574,6 +12653,274 @@ mod tests {
                 "굵은 숫자 '{}' 는 GothicBold 면 폭 기준 scale_x({expected}) 여야 한다: got {}",
                 g.ch,
                 g.scale_x
+            );
+        }
+    }
+
+    /// #638 — the drawn ink span of a placed glyph: its origin `x + ink_dx`, scaled by `scale_x` about that
+    /// origin (the SVG `transform` and the PDF matrix both draw it this way).
+    #[cfg(feature = "shaper")]
+    fn drawn_ink(fonts: &crate::RealFontMetrics, g: &PlacedGlyph) -> (f64, f64) {
+        let (l, r) = fonts
+            .drawn_ink_x(&FontKey::default(), g.font.as_deref(), g.ch, g.size as i32)
+            .expect("ink bbox");
+        let origin = g.x + g.ink_dx;
+        (origin + g.scale_x * l, origin + g.scale_x * r)
+    }
+
+    /// #638 — the same fonts with ink measurement switched off: the placement BEFORE the ink pull.
+    #[cfg(feature = "shaper")]
+    struct WithoutInk<'a>(&'a dyn FontMetricsProvider);
+
+    #[cfg(feature = "shaper")]
+    impl FontMetricsProvider for WithoutInk<'_> {
+        fn advance_width(&self, font: &FontKey, ch: char, size_hwpunit: i32) -> f64 {
+            self.0.advance_width(font, ch, size_hwpunit)
+        }
+        fn line_height(&self, size_hwpunit: i32) -> f64 {
+            self.0.line_height(size_hwpunit)
+        }
+        fn has_family(&self, family: &str) -> bool {
+            self.0.has_family(family)
+        }
+        fn drawn_advance(
+            &self,
+            font: &FontKey,
+            drawn_font: Option<&str>,
+            ch: char,
+            size_hwpunit: i32,
+        ) -> Option<f64> {
+            self.0.drawn_advance(font, drawn_font, ch, size_hwpunit)
+        }
+    }
+
+    /// #638 — a narrowed 전각 괄호 (table width < 1 em: `【` `】` 0.508 · `「` 0.550) drawn with a 명조 or 고딕
+    /// substitute keeps its ink inside `table × 장평 + min(자간, 0) × em` and off the next glyph, at the
+    /// 장평 · 자간 real forms use with 명조 brackets (95% · −6%, 100% · −5%) and at the default. A pulled
+    /// bracket's ink ends exactly on that boundary and does not land on the glyph before it. `.【` puts a
+    /// narrow glyph before the bracket; `【사` puts the smallest 명조 left bearing (사, 0.019 em) after it.
+    /// Pairs of ordinary glyphs are not checked: the drawn outline ignores 장평, so a compressed run of
+    /// 1 em glyphs already touches under a negative 자간 — not something this pull does or fixes.
+    #[cfg(feature = "shaper")]
+    #[test]
+    fn narrowed_brackets_keep_their_ink_in_the_scaled_slot_and_off_the_next_glyph() {
+        let fonts = crate::RealFontMetrics::new();
+        assert!(fonts.is_real(), "번들 글꼴이 로드돼야 한다");
+        let key = FontKey::default();
+        let text = "【가나다】「가나」.【사아】";
+        let mut pulled = 0;
+        for face in [None, Some("함초롬바탕")] {
+            for (ratio, spacing) in [(100u8, 0i8), (95, -6), (100, -5)] {
+                let mut doc = doc_with(vec![Block::Paragraph(para(text))]);
+                doc.char_shapes[0].font_family = face.map(str::to_string);
+                doc.char_shapes[0].ratio = PerScript::uniform(ratio);
+                doc.char_shapes[0].spacing = PerScript::uniform(spacing);
+                let placed = place_doc(&doc, &fonts);
+                let glyphs = &placed.pages[0].glyphs;
+                assert_eq!(glyphs.len(), text.chars().count());
+                let tag = format!("{face:?} 장평 {ratio}% · 자간 {spacing}%");
+                for (i, g) in glyphs.iter().enumerate() {
+                    let table = fonts.advance_width(&key, g.ch, g.size as i32);
+                    if !(crate::is_full_width(g.ch) && table < g.size * 0.999) {
+                        assert_eq!(g.ink_dx, 0.0, "{tag}: '{}' 는 옮기지 않는다", g.ch);
+                        continue;
+                    }
+                    let bound = table * f64::from(ratio) / 100.0
+                        + f64::from(spacing.min(0)) / 100.0 * g.size;
+                    let (l, r) = drawn_ink(&fonts, g);
+                    assert!(
+                        l >= g.x - 1e-6 && r <= g.x + bound + 1e-6,
+                        "{tag}: '{}' 잉크 [{l}, {r}] 가 칸 [{}, {}] 밖",
+                        g.ch,
+                        g.x,
+                        g.x + bound
+                    );
+                    if g.ink_dx < 0.0 {
+                        pulled += 1;
+                        assert!(
+                            (r - (g.x + bound)).abs() < 1e-6,
+                            "{tag}: 당긴 '{}' 의 잉크 오른쪽 {r} 은 경계 {} 에 닿아야 한다",
+                            g.ch,
+                            g.x + bound
+                        );
+                        if let Some(prev) = i.checked_sub(1).map(|j| &glyphs[j]) {
+                            let (_, prev_right) = drawn_ink(&fonts, prev);
+                            assert!(
+                                prev_right <= l + 1e-6,
+                                "{tag}: '{}' 의 잉크 오른쪽 {prev_right} 이 당긴 '{}' 의 잉크 왼쪽 {l} 을 넘는다",
+                                prev.ch,
+                                g.ch
+                            );
+                        }
+                    }
+                    if matches!(g.ch, '【' | '「') {
+                        if let Some(next) = glyphs.get(i + 1) {
+                            let (next_left, _) = drawn_ink(&fonts, next);
+                            assert!(
+                                r <= next_left + 1e-6,
+                                "{tag}: '{}' 의 잉크 오른쪽 {r} 이 '{}' 의 잉크 왼쪽 {next_left} 을 넘는다",
+                                g.ch,
+                                next.ch
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        // The precondition that makes this test mean something: unshifted, the 명조 【 ink runs past its
+        // 0.508 em slot, and the opening brackets were actually pulled.
+        let (_, right) = fonts
+            .drawn_ink_x(&key, Some("Nanum Myeongjo"), '【', 1000)
+            .expect("명조 【 ink");
+        assert!(
+            right > 508.0,
+            "명조 【 잉크 오른쪽 {right} 이 칸(508)을 넘어야 한다"
+        );
+        assert!(
+            pulled >= 9,
+            "명조 【 「 는 세 조건 모두에서 당겨져야 한다: {pulled}"
+        );
+    }
+
+    /// #638 — the ink pull is drawing-only. Against the same fonts with ink measurement off (the placement
+    /// before the pull), every glyph `x` · baseline, every underline and every 글자 음영 is identical — for
+    /// a bracket that opens the paragraph, `.【`, body text and a table cell — and the cell caret and its
+    /// hit round trip land on the logical `x`. Only `ink_dx` differs.
+    #[cfg(feature = "shaper")]
+    #[test]
+    fn bracket_ink_pull_never_moves_logical_x_carets_underlines_or_shading() {
+        let fonts = crate::RealFontMetrics::new();
+        assert!(fonts.is_real(), "번들 글꼴이 로드돼야 한다");
+        let cell_text = "【가나】.【다라】";
+        let mut doc = doc_with(vec![
+            Block::Paragraph(para("【가나다】 「가나」.【라마】")),
+            Block::Table(Table {
+                rows: 1,
+                cols: 1,
+                cells: vec![Cell {
+                    row: 0,
+                    col: 0,
+                    blocks: vec![Block::Paragraph(para(cell_text))],
+                    ..Default::default()
+                }],
+                col_widths: vec![1],
+                ..Default::default()
+            }),
+        ]);
+        let cs = &mut doc.char_shapes[0];
+        cs.font_family = Some("함초롬바탕".into());
+        cs.underline = true;
+        cs.shade_color = Color {
+            r: 0xFF,
+            g: 0xEE,
+            b: 0x00,
+            a: 0xFF,
+        };
+        cs.ratio = PerScript::uniform(95);
+        cs.spacing = PerScript::uniform(-6);
+        let without = WithoutInk(&fonts);
+        let real = place_doc(&doc, &fonts);
+        let before = place_doc(&doc, &without);
+        let (rp, bp) = (&real.pages[0], &before.pages[0]);
+        assert!(
+            rp.glyphs.iter().any(|g| g.ch == '【' && g.ink_dx < 0.0),
+            "명조 【 는 실제로 당겨져야 시험이 의미 있다"
+        );
+        assert!(bp.glyphs.iter().all(|g| g.ink_dx == 0.0));
+        let logical = |p: &PlacedPage| {
+            p.glyphs
+                .iter()
+                .map(|g| (g.ch, g.x, g.baseline, g.scale_x))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(logical(rp), logical(bp), "글자 x 는 그리기 보정과 무관");
+        let rules = |p: &PlacedPage| {
+            p.underlines
+                .iter()
+                .map(|l| (l.x1, l.x2, l.y1))
+                .collect::<Vec<_>>()
+        };
+        assert!(!rp.underlines.is_empty(), "밑줄이 그려져야 한다");
+        assert_eq!(rules(rp), rules(bp), "밑줄은 논리 x 기준");
+        let shades = |p: &PlacedPage| {
+            p.text_shades
+                .iter()
+                .map(|s| (s.x, s.w, s.y, s.h))
+                .collect::<Vec<_>>()
+        };
+        assert!(!rp.text_shades.is_empty(), "글자 음영이 그려져야 한다");
+        assert_eq!(shades(rp), shades(bp), "글자 음영은 논리 x 기준");
+        // A bracket that opens a paragraph starts exactly at the text origin, never left of it: its
+        // underline and shade begin on it.
+        let first = &rp.glyphs[0];
+        assert_eq!(first.ch, '【');
+        assert!(first.ink_dx < 0.0, "문단 맨 앞 명조 【 도 당겨진다");
+        assert!(
+            rp.underlines.iter().any(|l| (l.x1 - first.x).abs() < 1e-6),
+            "밑줄이 문단 첫 글자 x 에서 시작한다"
+        );
+        assert!(
+            rp.text_shades.iter().any(|s| (s.x - first.x).abs() < 1e-6),
+            "음영이 문단 첫 글자 x 에서 시작한다"
+        );
+
+        // Cell: the caret at every character boundary is the same before and after, and sits on the
+        // placed glyph's logical x; a click just right of it comes back to the same offset.
+        let pc = rp.tables[0].cells[0].clone();
+        let cell_glyphs: Vec<&PlacedGlyph> = rp
+            .glyphs
+            .iter()
+            .filter(|g| {
+                g.x >= pc.x && g.x <= pc.x + pc.w && g.baseline >= pc.y && g.baseline <= pc.y + pc.h
+            })
+            .collect();
+        assert_eq!(cell_glyphs.len(), cell_text.chars().count());
+        assert!(
+            cell_glyphs.iter().any(|g| g.ink_dx < 0.0),
+            "칸 안 명조 【 도 당겨진다"
+        );
+        for (offset, (ch, g)) in cell_text.chars().zip(&cell_glyphs).enumerate() {
+            assert_eq!(g.ch, ch);
+            let caret = cell_caret_rect(&doc, &real, &fonts, 0, 1, 0, 0, 0, offset)
+                .unwrap_or_else(|| panic!("칸 오프셋 {offset} 캐럿 없음"));
+            let caret_before = cell_caret_rect(&doc, &before, &without, 0, 1, 0, 0, 0, offset)
+                .expect("보정 전 칸 캐럿");
+            assert_eq!(
+                caret.x, caret_before.x,
+                "칸 오프셋 {offset}('{ch}') 캐럿은 보정과 무관"
+            );
+            assert!(
+                (caret.x - g.x).abs() < 0.5,
+                "칸 오프셋 {offset}('{ch}', ink_dx={}): 캐럿 x {} ≠ PlacedGlyph.x {}",
+                g.ink_dx,
+                caret.x,
+                g.x
+            );
+            let hit = cell_text_hit(
+                &doc,
+                &real,
+                &fonts,
+                0,
+                caret.x + 1.0,
+                caret.top + caret.height / 2.0,
+            )
+            .expect("칸 글 히트");
+            assert_eq!(hit.offset, offset, "칸 오프셋 {offset}('{ch}') 왕복 히트");
+        }
+    }
+
+    #[test]
+    fn negative_letter_spacing_never_walks_the_pen_backwards() {
+        // U+3000 · U+2007 are 0.239 em; with 자간 -50% the raw sum is negative.
+        for ch in ['\u{3000}', '\u{2007}'] {
+            let mut doc = doc_with(vec![Block::Paragraph(para(&format!("가{ch}나")))]);
+            doc.char_shapes[0].spacing = PerScript::uniform(-50);
+            let placed = place_doc(&doc, &ApproxFontMetrics);
+            let xs: Vec<f64> = placed.pages[0].glyphs.iter().map(|g| g.x).collect();
+            assert!(
+                xs.windows(2).all(|w| w[1] >= w[0]),
+                "U+{:04X}: 펜이 뒤로 간다 {xs:?}",
+                ch as u32
             );
         }
     }

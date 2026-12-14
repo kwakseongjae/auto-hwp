@@ -24,6 +24,25 @@ DEFAULT_FALLBACK_EM = 0.5
 MIN_UNGATED_SAMPLES = 30
 DEFAULT_FONT_REL = Path("assets/fonts/NanumGothic-Regular.ttf")
 
+# Hand-recorded Hancom measurements for glyphs that advance-table.json lacks (or holds only as a thin
+# ungated sample, n < MIN_UNGATED_SAMPLES) and that `is_full_width` would otherwise put at 1.0 EM.
+# cp → (em, n, how). Measured 2026-12-14 from the same Hancom-produced PDF set (27 readable PDFs):
+# the PDF advance (`width / font size`) of every one-glyph text item, median over all faces. A
+# measured entry in the input JSON still wins over these. Tagged `[measured]` in the output.
+MEASURED_SUPPLEMENT = {
+    # 【 】 (both glyphs together) — 맑은 고딕 0.508 (n=23) · 함초롬바탕 0.500 (n=8) · HY헤드라인M 1.000 (n=6). Taking them as
+    # full-width wrapped a full Hancom line of the common "【…】" guidance text (#610 regression).
+    0x3010: (0.508, 20, "single-glyph PDF advance, median over faces"),
+    0x3011: (0.508, 17, "single-glyph PDF advance, median over faces"),
+    # 고정폭 빈칸 — Hancom gives it about a quarter EM in every face measured (HWPX 8 docs n=130 · .hwp 5 docs
+    # n=44, both median 0.239; gap between its neighbours in the Hancom PDF). The HWPX reader lifts
+    # `<hp:fwSpace/>` to U+3000 and the .hwp reader lifts the same control to U+2007, so both carry
+    # it; a literal U+3000 typed into text is rare (2 of the 55 .hwpx corpus documents, 23 chars). At 1.0 EM it wrapped a
+    # Hancom one-line table-of-contents cell and added a page.
+    0x2007: (0.239, 44, "gap between neighbours in Hancom PDFs (.hwp)"),
+    0x3000: (0.239, 130, "gap between neighbours in Hancom PDFs (HWPX fwSpace)"),
+}
+
 # Non-ASCII, non-full-width punctuation/symbols to include in the table when not
 # already present in advance-table.json.
 EXTRA_PUNCTUATION = (
@@ -299,6 +318,11 @@ def resolve_table(data: dict, font_reader: TtfAdvanceReader):
             raise ValueError("entry {} is missing 'em'".format(key))
         json_entries[cp] = entry
 
+    # Hand-recorded Hancom measurements fill only glyphs the input does not already measure.
+    for cp, (em, n, _how) in MEASURED_SUPPLEMENT.items():
+        if not is_measured_entry(json_entries.get(cp)):
+            json_entries[cp] = {"em": em, "n": n, "supplement": True}
+
     class_defaults = extract_class_defaults(default_table)
 
     def resolve_cp(cp: int) -> dict:
@@ -394,6 +418,20 @@ def generate_rust(data: dict, ascii_rows: list, extra_rows: list, font_label: st
             pairs, measured_date, font_label
         ),
         "//! 생성: `scripts/gen-advance-table.py` (손으로 고치지 말 것).",
+    ]
+    # Only the glyphs the supplement actually filled (an input JSON that already measures one keeps its own).
+    supplemented = sorted(
+        row["cp"]
+        for row in all_rows
+        if row["json_entry"] is not None and row["json_entry"].get("supplement")
+    )
+    if supplemented:
+        lines.append(
+            "//! 보충 실측(생성기의 `MEASURED_SUPPLEMENT` · 입력 JSON 에 실측이 없는 글자): {}.".format(
+                " · ".join("U+{:04X}".format(cp) for cp in supplemented)
+            )
+        )
+    lines += [
         "//! 채움 규칙: [measured] 한컴 실측(직접 또는 ungated n>=30) → [bundled-font] 번들 글꼴 hmtx/unitsPerEm → [class-default] 종류 기본값.",
         "//! 글자 수: 총 {}자 (measured {} · bundled-font {} · class-default {}).".format(
             len(all_rows),

@@ -405,6 +405,7 @@ mod tests {
             cluster: None,
             origin: PlacedGlyphOrigin::SourceText,
             scale_x: 1.0,
+            ink_dx: 0.0,
         }
     }
 

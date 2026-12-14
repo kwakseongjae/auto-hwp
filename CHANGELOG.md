@@ -40,6 +40,45 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 아직 릴리스되지 않은 사용자 가시 변경은 여기에 기록한다.
 
+### 파괴 변경 (Breaking)
+
+- **`PaintOp::Glyph.ink_dx: f64` 필드가 늘고 `PAINT_SCHEMA_VERSION` 이 `2` → `3` 으로 올랐다 (#638).**
+  근사 표가 줄인 전각 여는 괄호(【 「)를 명조 대체 글꼴로 그리면 글리프 잉크가 칸 오른쪽에 있어 다음 글자 위에 겹친다. 그리는 원점만
+  칸 안으로 당기는 거리(`0.0` = 그대로 · 음수 = 왼쪽)를 그리기 IR 이 전달한다. 잉크가 `칸 × 장평 + min(자간, 0) × em` 안에 들도록 당기되
+  칸 시작은 넘지 않는다(잉크가 그 경계보다 넓은 장평 · 자간 조합 — 예: 장평 90% · 자간 −17% — 에서는 약 0.04 em 남는다).
+  `x` 는 논리 칸 왼쪽 그대로라 캐럿 · 히트 · 선택 · 밑줄 · 음영 · 줄 나눔은 바뀌지 않고, SVG 는 `<text x>` 를 그대로 두고
+  `transform` 으로만 옮긴다. `PlacedGlyph.ink_dx: f64` 와 글꼴 능력 `FontMetricsProvider::drawn_ink_x`(기본 `None` = 당기지 않음)도
+  함께 늘었다. 마이그레이션: `PaintOp::Glyph` 소비자는 `ink_dx` 를 무시(`..`)하면 이전 자리에 그리고, `x + ink_dx` 에 그리면 겹침이
+  사라진다. `PaintOp::Glyph` · `PlacedGlyph` 를 직접 만드는 코드는 `ink_dx: 0.0` 을 명시한다. Rust 크레이트 전용.
+  *(EN — Breaking: new `PaintOp::Glyph.ink_dx: f64` (plus `PlacedGlyph.ink_dx` and the defaulted `FontMetricsProvider::drawn_ink_x`)
+  and `PAINT_SCHEMA_VERSION` bump `2 → 3`: a drawing-only origin offset that pulls a substituted serif face's narrowed opening
+  bracket ink toward `slot × ratio + min(spacing, 0) × em` without crossing the slot start. `x` stays the logical advance-box edge, so carets, hit-testing,
+  selection, underline, shading and line breaks are unchanged; the SVG keeps `<text x>` and moves the glyph via `transform`.
+  Consumers can ignore `ink_dx` (`..`) for the previous position; constructors set `ink_dx: 0.0`. Rust only.)*
+
+### 바뀜 (Changed)
+
+- **근사 글자 폭 표에 【 】 와 고정폭 빈칸의 한컴 실측을 보탰다 — 이 글자가 든 문서의 줄바꿈 · 쪽 수가 달라질 수 있다.**
+  0.0.24 의 실측 표(#610)는 【 】(U+3010 · U+3011)를 전각 1.0em 으로, 고정폭 빈칸(HWPX `<hp:fwSpace/>` → U+3000 · .hwp → U+2007)을
+  1.0em · 0.5em 으로 쟀다. 한컴은 【 】 를 약 0.51em(맑은 고딕 0.508 · 함초롬바탕 0.500), 고정폭 빈칸을 글꼴과 상관없이 약 0.24em 으로
+  둔다(한컴이 만든 PDF 실측). 공백이 0.5em 이 된 뒤로 넓게 잰 이 글자들이 한컴이 한 줄에 담는 「【…】」 안내 문단 · 「⎵- …」 목차 칸을
+  두 줄로 넘겨, 그 아래 줄이 한 줄씩 밀리거나 쪽이 하나 늘었다. 대체 · 근사 경로(`substituted: true`)만 바뀌고, 호스트가 문서 글꼴을
+  등록한 경로는 그대로다. 글(U+3000 · U+2007)은 바뀌지 않는다 — 글에 직접 적은 U+3000 도 같은 폭이 된다.
+  *(EN — Changed: the approximate advance table adds Hancom-measured widths for 【 】 (~0.51em, was 1.0em) and the fixed-width space
+  (HWPX `<hp:fwSpace/>` → U+3000, .hwp → U+2007; ~0.24em, was 1.0em / 0.5em). With 0.0.24's 0.5em space these over-wide glyphs wrapped lines
+  Hancom keeps on one line, pushing later lines down or adding a page. Substituted/approximate path only; text is unchanged — a literal
+  U+3000 typed into text now takes the same width.)*
+
+### 고침 (Fixed)
+
+- **아래쪽 쪽 번호가 아래 여백이 꼬리말보다 작은 구역에서 한컴보다 약 22pt 위에 놓이던 것을 고쳤다 (#637).**
+  쪽 번호를 꼬리말 띠 가운데에 두던 것을, 한컴처럼 아래 여백 선(쪽 높이 − 아래 여백)에서 글자 크기의 0.25 배 위를 기준선으로
+  둔다. 한컴 PDF 11쌍(한컴독스 · 데스크톱 · Mac 인쇄)에서 번호 기준선 차이가 최대 22.7pt → 1pt 안이 됐다. 쪽 SVG · PDF 가 같다.
+  본문 조판 · 쪽 수는 바뀌지 않는다. 위쪽 쪽 번호 · 머리말 · 꼬리말 내용의 자리는 그대로다.
+  *(EN — Fixed: bottom page numbers now sit 0.25 em above the bottom-margin line (page height − bottom margin) like Hancom, instead of
+  centred in the footer band, which floated them ~22pt high when the bottom margin is smaller than the footer. Within 1pt of Hancom
+  across 11 PDF pairs; SVG and PDF alike. Body layout and page counts are unchanged.)*
+
 ---
 
 ## [0.0.24] — 2026-12-11
