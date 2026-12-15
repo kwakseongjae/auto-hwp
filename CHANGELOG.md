@@ -58,7 +58,7 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
   오름. 우리 폭으로 칸보다 넓은 저장 줄은 칸 폭에 맞게 가로로 눌러 그린다(최소 0.75 배 — 그보다 더 눌러야 하면 믿지 않는다).
   칸을 고치거나 표 열 너비를 바꾸면 그 칸의 저장 줄은 버린다(`Table::cell_lines_stale` — 저장 파일의 고친 문단에는 원래
   `linesegarray` 가 없다). 우리 줄바꿈이 더 적은 쪽은 그대로다. 조판 오라클(`layout-check` 칸 줄 수)은 계속 이 엔진의 줄바꿈만
-  잰다(`layout_paragraph_live` · `layout_cell_paragraph_live`). 실측: 저장소 · 비공개 HWPX 87건 + 한컴 PDF 18쌍의 칸 문단 10,553개 중
+  잰다(`layout_paragraph_live` · `layout_cell_paragraph_live`). 실측: 저장소 · 비공개 HWPX 87건 + 한컴 PDF 18쌍의 칸 문단 10,797개 중
   60개가 바뀌고, 한컴 PDF 에서 읽히는 저장 한 줄 문단은 모두 PDF 에서도 한 줄이다.
   *(EN — Changed: an unedited plain-text HWPX table-cell paragraph now breaks at Hangul's stored lines when this engine's greedy break
   would make more lines at the same wrap width (stored width within 20 %, no tab/object/forced break), so a fixed-height row keeps
@@ -70,9 +70,10 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
   놓는다(저장 줄 `<hp:lineseg spacing>`, 다음 블록이 다른 표여도). HWPX 파서는 이 간격을 버려 표마다(16pt · 160% 면 9.6pt) 줄이 한컴보다
   위로 쌓였다. 이제 표를 제 줄에 싣는(`treatAsChar="1"`) 빈 호스트 문단의 저장 줄 간격을 `Table::source_anchor_spacing_after` 로
   싣는다 — .hwp 가 저장 줄 증거로 싣는 같은 칸이라 조판 세 걸음이 이미 표 뒤에 더한다. 위아래 배치 표 · 저장 줄이 없는 파일(변환 · 합성) ·
-  칸 안 호스트(#613 칸 규칙)는 그대로다. 한컴 PDF 28쌍(`--skip-visual`): 줄 세로 오차 중앙값 11.2 → 5.4pt · 2pt 안 15.6 → 27.8% ·
-  쪽 나눔까지 일치 6 → 8 · 쪽 수 일치 13 → 12(HS-06 20 → 21 · HD-07 16 → 17, 한컴 20 · 15 — 칸 줄바꿈이 한컴보다 많아 자란 행을 빠진
-  간격이 가리고 있었다) · 같은 쪽에서 짝지은 줄 4,915 → 4,534(쪽이 바뀐 줄은 중앙값에서 빠진다).
+  칸 안 호스트(#613 칸 규칙)는 그대로다. 한컴 PDF 28쌍(`--skip-visual`, 0.0.25 → 이 변경만 → #645 와 함께): 줄 세로 오차
+  중앙값 11.2 → 5.4 → 4.8pt · 2pt 안 15.6 → 27.8 → 30.2% · 쪽 나눔까지 일치 6 → 8 → 8 · 쪽 수 일치 13 → 12 → 13 · 같은 쪽에서 짝지은 줄
+  4,915 → 4,534 → 4,902. 이 변경만으로는 HS-06 20 → 21 · HD-07 16 → 17(한컴 20 · 15)쪽으로 멀어졌는데, 칸 줄바꿈이 한컴보다 많아 자란
+  행을 빠진 간격이 가리고 있었기 때문이다 — #645 가 그 행을 한컴 높이로 되돌린다.
   *(EN — Changed: the HWPX parser now keeps Hangul's stored line spacing of an empty top-level host paragraph whose table sits in its line
   (`treatAsChar="1"`) as `Table::source_anchor_spacing_after`, the same field the .hwp lift fills from stored-line evidence, so the
   typesetter leaves that gap after the table as Hangul does. Wrap-around tables, files without stored lines and cell hosts are unchanged.)*
