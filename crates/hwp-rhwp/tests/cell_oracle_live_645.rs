@@ -47,7 +47,22 @@ fn the_cell_oracle_scores_the_live_breaker_not_the_stored_lines() {
         ),
         "칸 줄 점수가 저장 줄에 따라 달라졌다"
     );
-    // 전제: 이 문서에는 우리 줄바꿈이 저장 줄보다 많은 칸이 있다(그래야 이 시험이 뭔가를 지킨다).
+    // 전제: 이 문서에서 조판이 실제로 저장 줄을 쓰는 칸 문단이 있다(그래야 이 시험이 뭔가를 지킨다).
+    let (_, _, body_w, _) = hwp_typeset::body_box(&doc.sections[0].page);
+    let adopted = doc.sections.iter().flat_map(|s| &s.blocks).any(|b| {
+        let Block::Table(t) = b else { return false };
+        t.cells.iter().enumerate().any(|(i, c)| {
+            let tw = hwp_typeset::table_cell_text_width(t, body_w, i);
+            c.blocks.iter().any(|cb| {
+                matches!(cb, Block::Paragraph(p)
+                    if hwp_typeset::layout_cell_paragraph(p, &doc, tw, &hwp_typeset::ApproxFontMetrics)
+                        .iter()
+                        .any(|l| l.from_stored))
+            })
+        })
+    });
+    assert!(adopted, "전제: 저장 줄을 쓰는 칸 문단");
+    // 그리고 우리 줄바꿈이 저장 줄보다 많은 칸이 있다.
     assert!(
         with.our_cell_lines > with.oracle_cell_lines,
         "전제: 우리 줄 {} > 저장 줄 {}",

@@ -3927,6 +3927,8 @@ fn style_probe(
         .unwrap_or_default();
     let first = base.runs.first();
     let mut probe = base.clone();
+    // #645 — the probe's text is not the paragraph's: its stored line breaks do not apply.
+    probe.stored_lines.clear();
     probe.runs = vec![Run {
         char_shape: first.map(|r| r.char_shape).unwrap_or(0),
         char_ref: first.and_then(|r| r.char_ref.clone()),
@@ -7668,6 +7670,26 @@ mod tests {
         let caret =
             cell_caret_rect(&doc, &placed, &ApproxFontMetrics, 0, 0, 0, 0, 0, 8).expect("caret");
         assert!((caret.x - right).abs() < 1e-6, "캐럿 {} ≠ {right}", caret.x);
+        // 히트 왕복: 글자마다 캐럿 x 가 그린(눌린) 글자 왼쪽 끝과 같고, 글자 왼쪽 4분의 1 을 누르면 그 글자 앞이 잡힌다.
+        for (i, g) in glyphs.iter().enumerate() {
+            let at = cell_caret_rect(&doc, &placed, &ApproxFontMetrics, 0, 0, 0, 0, 0, i)
+                .expect("caret i");
+            assert!((at.x - g.x).abs() < 1e-6, "캐럿 {i}: {} ≠ {}", at.x, g.x);
+            let hit = cell_text_hit(
+                &doc,
+                &placed,
+                &ApproxFontMetrics,
+                0,
+                g.x + advance * fit * 0.25,
+                g.baseline - 100.0,
+            )
+            .expect("hit");
+            assert_eq!(
+                (hit.row, hit.col, hit.para, hit.offset),
+                (0, 0, 0, i),
+                "글자 {i}"
+            );
+        }
 
         // 고친 문단 — 저장 줄 무효: 두 줄 · 행이 자란다.
         let mut edited = doc.clone();

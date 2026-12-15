@@ -2232,7 +2232,7 @@ pub fn layout_paragraph(
 ) -> Vec<LineSeg> {
     let slots = ParagraphSlots::collect(p, doc, fonts);
     let live = break_slots(p, doc, &slots, line_width, fonts);
-    stored_cell_lines(p, &slots, &live, line_width, fonts).unwrap_or(live)
+    stored_cell_lines(p, doc, &slots, &live, line_width, fonts).unwrap_or(live)
 }
 
 /// [`layout_paragraph`] without #645's stored cell lines — this engine's greedy break only. The
@@ -2511,6 +2511,7 @@ const STORED_LINE_WIDTH_SLACK: f64 = 0.20;
 /// own (growing those rows is not measured against Hangul PDFs yet).
 fn stored_cell_lines(
     p: &Paragraph,
+    doc: &SemanticDoc,
     slots: &ParagraphSlots,
     live: &[LineSeg],
     line_width: f64,
@@ -2540,13 +2541,25 @@ fn stored_cell_lines(
     {
         return None;
     }
+    // The box each line is drawn in — the placer's `avail` (`place::stored_line_fit`): a positive
+    // first-line indent narrows line 0.
+    let ps = doc.para_shapes.get(p.para_shape);
+    let left = ps.map(|s| s.left_margin).unwrap_or(0).max(0) as f64;
+    let first_extra = (ps.map(|s| s.indent).unwrap_or(0) as f64)
+        .max(-left)
+        .max(0.0);
     let mut lines = Vec::with_capacity(stored.len());
     for (i, s) in stored.iter().enumerate() {
         let start = s.text_pos as usize;
         let end = stored.get(i + 1).map_or(n, |next| next.text_pos as usize);
+        let avail = if i == 0 {
+            line_width - first_extra
+        } else {
+            line_width
+        };
         let (full, size) = measure(chars, &slots.advs, start, end);
         // Trailing break spaces hang past the box (the greedy rule), so they do not widen the line.
-        let width = if full <= line_width {
+        let width = if full <= avail {
             full
         } else {
             let mut trim = end;
@@ -2555,7 +2568,7 @@ fn stored_cell_lines(
             }
             measure(chars, &slots.advs, start, trim).0
         };
-        if width * STORED_LINE_SQUEEZE_FLOOR > line_width {
+        if width * STORED_LINE_SQUEEZE_FLOOR > avail {
             return None;
         }
         let mut line = mk_line(start as u32, fonts.line_height(size), width);
@@ -4009,6 +4022,28 @@ mod tests {
                 "{starts:?}"
             );
         }
+        // 첫 줄 들여쓰기(양수)는 그 줄의 칸을 좁힌다 — 누를 몫을 그 칸으로 잰다(그리기와 같은 칸):
+        // 7,300 − 1,500 = 5,800 < 8,000 × 0.75 = 6,000 이라 믿지 않는다.
+        let mut indented_doc = doc.clone();
+        indented_doc.para_shapes.push(ParaShape {
+            indent: 1_500,
+            ..Default::default()
+        });
+        let mut indented = p.clone();
+        indented.para_shape = indented_doc.para_shapes.len() - 1;
+        assert!(
+            layout_paragraph(&indented, &indented_doc, w, &fonts)
+                .iter()
+                .all(|l| !l.from_stored),
+            "첫 줄 들여쓰기로 바닥값 밑"
+        );
+        indented_doc.para_shapes.push(ParaShape::default());
+        let mut flush = p.clone();
+        flush.para_shape = indented_doc.para_shapes.len() - 1;
+        assert!(
+            layout_paragraph(&flush, &indented_doc, w, &fonts)[0].from_stored,
+            "전제: 들여쓰기가 없으면 믿는다"
+        );
         // 강제 줄바꿈 · 탭이 든 문단은 믿지 않는다.
         for text in ["가가가가\n가가가가", "가가가가\t가가가"] {
             let mut ctl = para(text);
