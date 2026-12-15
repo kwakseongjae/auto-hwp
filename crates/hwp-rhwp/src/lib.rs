@@ -1598,7 +1598,10 @@ fn score_cell_table(
                     f.cell_paragraphs_missing_oracle += 1;
                     continue;
                 }
-                let ours = hwp_typeset::layout_cell_paragraph(op, our, cell_text_w, fonts).len();
+                // #645: the greedy break alone — the stored-aware break would score the stored lines
+                // against themselves.
+                let ours =
+                    hwp_typeset::layout_cell_paragraph_live(op, our, cell_text_w, fonts).len();
                 f.cell_paragraphs += 1;
                 f.oracle_cell_lines += oracle;
                 f.our_cell_lines += ours;
@@ -1738,7 +1741,7 @@ fn layout_fidelity_inner(
     our: &SemanticDoc,
     record_all_cells: bool,
 ) -> Result<LayoutFidelity> {
-    use hwp_typeset::{layout_paragraph, NaiveLayout};
+    use hwp_typeset::{layout_paragraph_live, NaiveLayout};
 
     let rdoc = guarded("layout_fidelity_for_doc/parse_document", || {
         rhwp::parse_document(bytes).map_err(|e| Error::Parse(e.to_string()))
@@ -1809,7 +1812,7 @@ fn layout_fidelity_inner(
                 f.body_paragraphs_with_oracle += 1;
             }
             let oracle = rp.line_segs.len().max(1); // an empty paragraph still occupies one line
-            let ours = layout_paragraph(op, our, body_w, &fonts).len();
+            let ours = layout_paragraph_live(op, our, body_w, &fonts).len();
             f.paragraphs += 1;
             f.oracle_lines += oracle;
             f.our_lines += ours;

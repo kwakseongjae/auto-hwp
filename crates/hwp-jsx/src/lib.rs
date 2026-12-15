@@ -1002,6 +1002,7 @@ fn parse_para(el: &JsxElement) -> Result<Paragraph> {
         runs,
         source_line_metrics: Vec::new(),
         source_line_geometry: Vec::new(),
+        stored_lines: Vec::new(),
         source: el.attrs.get("data-src").and_then(|s| decode_para_source(s)),
         provenance: el
             .attrs

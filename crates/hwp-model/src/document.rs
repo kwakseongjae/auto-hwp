@@ -451,6 +451,14 @@ pub struct Paragraph {
     /// [`source_line_metrics`], this is never consulted by layout, line breaking, pagination, paint,
     /// or editing. It contains no text offset, flag bits, glyph, font, or binary provenance.
     pub source_line_geometry: Vec<SourceLineGeometry>,
+    /// RENDER-IR ONLY (#645, never serialized): the lines Hangul stored for an HWPX **table-cell**
+    /// paragraph (`<hp:lineseg>` `textpos` · `horzpos` · `horzsize`), kept only when the paragraph is
+    /// plain text (no control, object, tab or other inline control — so `textpos` is a character index).
+    /// The typesetter breaks a clean paragraph at these starts when its own breaker would make MORE
+    /// lines at the same wrap width (`hwp_typeset::layout_paragraph`) — the row then keeps the height
+    /// Hangul saved instead of growing past it. Ignored once the paragraph is edited (`dirty`); ops that
+    /// change a cell's width clear it (`Table::cell_lines_stale`). Empty for every other paragraph.
+    pub stored_lines: Vec<StoredLine>,
     /// Provenance for a TOP-LEVEL paragraph parsed from HWPX — enables in-place (non-verbatim)
     /// re-emit: if this paragraph is edited (dirty) the serializer replaces exactly its byte span;
     /// untouched paragraphs ride along byte-verbatim. `None` ⇒ synthesized/appended (legacy path).
@@ -465,6 +473,17 @@ pub struct SourceLineMetric {
     pub height: HwpUnit,
     pub text_height: HwpUnit,
     pub baseline: HwpUnit,
+}
+
+/// #645 — one line Hangul stored for a table-cell paragraph ([`Paragraph::stored_lines`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StoredLine {
+    /// First character of the line (`textpos` — a character index in a plain-text paragraph).
+    pub text_pos: u32,
+    /// The line's start offset inside the paragraph box (`horzpos`, HWPUNIT).
+    pub horz_pos: HwpUnit,
+    /// The width Hangul laid the line out in (`horzsize`, HWPUNIT).
+    pub horz_size: HwpUnit,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1547,6 +1566,7 @@ impl SemanticDoc {
                 + pass(&p.passthrough)
                 + p.runs.len() * size_of::<Run>()
                 + p.source_line_geometry.len() * size_of::<SourceLineGeometry>()
+                + p.stored_lines.len() * size_of::<StoredLine>()
                 + p.runs
                     .iter()
                     .map(|r| {

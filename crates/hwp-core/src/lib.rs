@@ -3075,3 +3075,99 @@ mod hwpx_settext_char_shape_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod stored_cell_lines_645_tests {
+    use super::*;
+    use hwp_model::document::Block;
+
+    /// 1 × 1 고정 높이 표 — 칸 문단 하나에 한컴 저장 줄 한 줄(폭 `width`).
+    fn cell_package(text: &str, width: i32) -> Vec<u8> {
+        let section = format!(
+            r#"<hs:sec xmlns:hs="s" xmlns:hp="p"><hp:p id="1"><hp:run charPrIDRef="0"><hp:tbl rowCnt="1" colCnt="1" noAdjust="1"><hp:tr><hp:tc><hp:subList><hp:p id="2"><hp:run charPrIDRef="0"><hp:t>{text}</hp:t></hp:run><hp:linesegarray><hp:lineseg textpos="0" vertpos="0" vertsize="1000" horzpos="0" horzsize="{width}"/></hp:linesegarray></hp:p></hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="{}" height="1500"/></hp:tc></hp:tr></hp:tbl></hp:run></hp:p></hs:sec>"#,
+            width + 1020
+        );
+        super::hwpx_blank_run_tests::package(&section)
+    }
+
+    fn cell_paragraph(doc: &SemanticDoc) -> &hwp_model::document::Paragraph {
+        let Some(Block::Table(t)) = doc.sections[0]
+            .blocks
+            .iter()
+            .find(|b| matches!(b, Block::Table(_)))
+        else {
+            panic!("table");
+        };
+        let Block::Paragraph(p) = &t.cells[0].blocks[0] else {
+            panic!("cell paragraph");
+        };
+        p
+    }
+
+    fn table_index(doc: &SemanticDoc) -> usize {
+        doc.sections[0]
+            .blocks
+            .iter()
+            .position(|b| matches!(b, Block::Table(_)))
+            .expect("table")
+    }
+
+    /// #645 — 채운 칸은 저장 줄을 잃는다: 그 자리에서(`hwp_ops::apply`) 그리고 저장 → 다시 열기 뒤에도(쓰개가 고친
+    /// 문단의 `linesegarray` 를 빼므로). 다시 연 문서의 칸 줄은 우리 줄바꿈과 같다 — 낡은 한 줄 배치가 되살아나지 않는다.
+    #[test]
+    fn a_filled_cell_loses_hangul_stored_lines_and_reopens_on_live_layout() {
+        let mut doc = Engine::open(&cell_package("가나다라", 7_000)).expect("open");
+        assert_eq!(
+            cell_paragraph(&doc).stored_lines.len(),
+            1,
+            "전제: 저장 줄을 싣는다"
+        );
+        let index = table_index(&doc);
+        hwp_ops::apply(
+            &mut doc,
+            &hwp_ops::Op::SetTableCell {
+                section: 0,
+                index,
+                row: 0,
+                col: 0,
+                runs: vec![hwp_ops::RunSpec {
+                    text: "가".repeat(30),
+                    ..Default::default()
+                }],
+            },
+        )
+        .expect("fill");
+        assert!(cell_paragraph(&doc).stored_lines.is_empty(), "고친 칸");
+        let out = serialize_hwpx(&doc).expect("save");
+        let reopened = Engine::open(&out).expect("reopen");
+        let p = cell_paragraph(&reopened);
+        assert!(
+            p.stored_lines.is_empty(),
+            "다시 연 칸에 낡은 저장 줄이 없다"
+        );
+        let fonts = hwp_typeset::ApproxFontMetrics;
+        assert_eq!(
+            hwp_typeset::layout_paragraph(p, &reopened, 7_000.0, &fonts).len(),
+            hwp_typeset::layout_paragraph_live(p, &reopened, 7_000.0, &fonts).len()
+        );
+        assert!(hwp_typeset::layout_paragraph_live(p, &reopened, 7_000.0, &fonts).len() > 1);
+    }
+
+    /// #645 — 열 너비를 고치면 그 표 칸들의 저장 줄은 무효다(`Table::cell_lines_stale`).
+    #[test]
+    fn a_column_width_edit_drops_the_tables_stored_lines() {
+        let mut doc = Engine::open(&cell_package("가나다라", 7_000)).expect("open");
+        assert_eq!(cell_paragraph(&doc).stored_lines.len(), 1);
+        let index = table_index(&doc);
+        hwp_ops::apply(
+            &mut doc,
+            &hwp_ops::Op::SetTableColWidths {
+                section: 0,
+                index,
+                widths: vec![6_000],
+            },
+        )
+        .expect("widths");
+        assert!(cell_paragraph(&doc).stored_lines.is_empty());
+    }
+}

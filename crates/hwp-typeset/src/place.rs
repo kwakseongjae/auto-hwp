@@ -1997,7 +1997,9 @@ fn place_paragraph(
             .unwrap_or(atoms.len());
         let mut x = x0;
         for atom in atoms.get(start..end.min(atoms.len())).unwrap_or(&[]) {
-            x += place_atom(pg, atom, x, line_top, baseline, doc, fonts, section, block);
+            x += place_atom(
+                pg, atom, x, line_top, baseline, doc, fonts, section, block, 1.0,
+            );
         }
 
         // (No per-line text-box: the SvgSink strokes fill:None rects as borders, so a box per line
@@ -2163,7 +2165,7 @@ fn place_paragraph_columns(
         let page_out = pages.last_mut().expect("placed document always has a page");
         for atom in atoms.get(start..end.min(atoms.len())).unwrap_or(&[]) {
             x += place_atom(
-                page_out, atom, x, line_top, baseline, doc, fonts, section, block,
+                page_out, atom, x, line_top, baseline, doc, fonts, section, block, 1.0,
             );
         }
         flow.add(crate::line_advance(line, ratio));
@@ -3262,14 +3264,14 @@ fn place_cell_content(
         let lines = layout_paragraph(p, doc, ind.wrap_w, fonts);
         for (li, ls) in lines.iter().enumerate() {
             let line_indent = ind.left + if li == 0 { ind.first_extra } else { 0.0 };
-            let slack = (ind.wrap_w
+            let avail = ind.wrap_w
                 - if li == 0 {
                     ind.first_extra.max(0.0)
                 } else {
                     0.0
-                }
-                - ls.horz_size)
-                .max(0.0);
+                };
+            let fit = stored_line_fit(ls, avail);
+            let slack = (avail - ls.horz_size * fit).max(0.0);
             let x0 = cx
                 + pad_left
                 + line_indent
@@ -3305,6 +3307,7 @@ fn place_cell_content(
                     fonts,
                     ctx.section,
                     ctx.outer_block,
+                    fit,
                 );
             }
             vy += crate::line_advance(ls, ratio);
@@ -3408,6 +3411,18 @@ struct CellLineGeom<'a> {
     para_len: usize,
 }
 
+/// #645 — the horizontal scale a cell line is drawn at: `1.0`, except a line broken at Hangul's stored
+/// breaks ([`LineSeg::from_stored`]) that this engine measures wider than `avail` (its box) is squeezed to
+/// the box — never below [`crate::STORED_LINE_SQUEEZE_FLOOR`] (the break itself was refused past that).
+/// The painter and the caret walk use the same value, so a caret sits on the squeezed glyphs.
+fn stored_line_fit(ls: &LineSeg, avail: f64) -> f64 {
+    if ls.from_stored && ls.horz_size > avail && avail > 0.0 {
+        (avail / ls.horz_size).max(crate::STORED_LINE_SQUEEZE_FLOOR)
+    } else {
+        1.0
+    }
+}
+
 /// Re-drive `place_cell_content`'s EXACT vertical/horizontal accounting over a cell's blocks —
 /// same vertical centering, same indent/align/slack, same per-glyph advances, same trailing-leading
 /// trim — but instead of pushing `PlacedGlyph`s, hand each LINE's geometry to `on_line`. Return
@@ -3476,14 +3491,14 @@ fn walk_cell_lines(
         let lines = layout_paragraph(p, doc, ind.wrap_w, fonts);
         for (li, ls) in lines.iter().enumerate() {
             let line_indent = ind.left + if li == 0 { ind.first_extra } else { 0.0 };
-            let slack = (ind.wrap_w
+            let avail = ind.wrap_w
                 - if li == 0 {
                     ind.first_extra.max(0.0)
                 } else {
                     0.0
-                }
-                - ls.horz_size)
-                .max(0.0);
+                };
+            let fit = stored_line_fit(ls, avail);
+            let slack = (avail - ls.horz_size * fit).max(0.0);
             let x0 = cx
                 + pad_left
                 + line_indent
@@ -3508,7 +3523,7 @@ fn walk_cell_lines(
                         pending_object_advance += atom.advance(fonts)
                     }
                     ParagraphAtom::Glyph(glyph) => {
-                        advances.push(pending_object_advance + atom.advance(fonts));
+                        advances.push(pending_object_advance + atom.advance(fonts) * fit);
                         pending_object_advance = 0.0;
                         chars.push(glyph.ch);
                     }
@@ -4354,6 +4369,8 @@ fn ink_pull_dx(glyph: &GlyphInfo, fonts: &dyn FontMetricsProvider) -> f64 {
 const GLYPH_SCALE_X_FLOOR: f64 = 0.70;
 
 #[allow(clippy::too_many_arguments)]
+/// `fit` (#645): the horizontal scale of the line — `1.0` except on a stored cell line wider than its box
+/// ([`stored_line_fit`]), whose glyphs advance and draw squeezed by it.
 fn place_atom(
     page: &mut PlacedPage,
     atom: &ParagraphAtom,
@@ -4364,10 +4381,11 @@ fn place_atom(
     fonts: &dyn FontMetricsProvider,
     section: usize,
     block: usize,
+    fit: f64,
 ) -> f64 {
     match atom {
         ParagraphAtom::Glyph(glyph) => {
-            let advance = atom.advance(fonts);
+            let advance = atom.advance(fonts) * fit;
             if let Some(shade) = glyph.shade.filter(|_| glyph.ch != '\n') {
                 push_text_shade(page, x, advance, baseline, glyph.size, shade);
             }
@@ -4420,7 +4438,7 @@ fn place_atom(
                     font: glyph.font.clone(),
                     cluster: glyph.cluster.clone(),
                     origin: PlacedGlyphOrigin::SourceText,
-                    scale_x,
+                    scale_x: scale_x * fit,
                     ink_dx: ink_pull_dx(glyph, fonts),
                 });
             }
@@ -7583,6 +7601,92 @@ mod tests {
             "행이 자라는 표는 fixed=false · overflow=false: {:?}",
             fits[0]
         );
+    }
+
+    /// #645 — 편집하지 않은 HWPX 칸: 우리 줄바꿈(두 줄)이 한컴 저장 줄(한 줄)보다 많으면 저장 줄대로 한 줄로 그리고 고정 높이
+    /// 행은 선언 높이 그대로다(예약 · 그리기 · 쪽 수 LOCKSTEP). 우리 글자 폭으로는 칸보다 넓은 줄이라 칸 폭에 맞게 눌러 그리고,
+    /// 캐럿도 눌린 글자 위에 선다. 문단을 고치면 저장 줄은 무효 — 우리 줄바꿈으로 두 줄 · 행이 자란다(#613).
+    #[test]
+    fn an_unedited_cell_draws_hangul_stored_line_inside_its_declared_row() {
+        use crate::LayoutEngine;
+        let mut t = fixed_height_table(1, 1_500, false);
+        t.col_widths = vec![7_580];
+        t.cells[0].width = Some(7_580);
+        t.cells[0].padding = Some([140, 140, 140, 140]);
+        let mut p = para(&"가".repeat(8));
+        p.stored_lines = vec![StoredLine {
+            text_pos: 0,
+            horz_pos: 0,
+            horz_size: 7_300,
+        }];
+        t.cells[0].blocks = vec![Block::Paragraph(p)];
+        let mut doc = doc_with_page(vec![Block::Table(t.clone())], 800_000);
+        doc.sections[0].page.width = 7_580;
+        let placed = place_doc(&doc, &ApproxFontMetrics);
+        let table = &placed.pages[0].tables[0];
+        assert_eq!(table.h, 1_500.0, "선언 높이 그대로");
+        assert_eq!(
+            crate::table_height(&t, 7_580.0, &doc, &ApproxFontMetrics),
+            1_500.0,
+            "예약도 같은 높이(LOCKSTEP)"
+        );
+        let naive = crate::NaiveLayout.layout(&doc, &ApproxFontMetrics).unwrap();
+        assert_eq!(naive.pages.len(), placed.pages.len());
+        let glyphs: Vec<&PlacedGlyph> = placed.pages[0]
+            .glyphs
+            .iter()
+            .filter(|g| g.ch == '가')
+            .collect();
+        assert_eq!(glyphs.len(), 8, "다 그린다");
+        assert!(
+            glyphs.iter().all(|g| g.baseline == glyphs[0].baseline),
+            "한 줄"
+        );
+        let advance = crate::layout_paragraph_live(&para("가"), &doc, 7_300.0, &ApproxFontMetrics)
+            [0]
+        .horz_size;
+        let fit = 7_300.0 / (8.0 * advance);
+        assert!(
+            (crate::STORED_LINE_SQUEEZE_FLOOR..1.0).contains(&fit),
+            "전제: 누를 줄 {fit}"
+        );
+        for (i, g) in glyphs.iter().enumerate() {
+            assert!((g.scale_x - fit).abs() < 1e-9, "{i}: {}", g.scale_x);
+            assert!(
+                (g.x - (glyphs[0].x + i as f64 * advance * fit)).abs() < 1e-6,
+                "{i}"
+            );
+        }
+        let cell = &table.cells[0];
+        let right = glyphs[7].x + advance * fit;
+        assert!(
+            right <= cell.x + cell.w - 140.0 + 1e-6,
+            "칸 안: {right} > {}",
+            cell.x + cell.w - 140.0
+        );
+        // 캐럿: 줄 끝 캐럿이 눌린 마지막 글자 오른쪽 끝에 선다.
+        let caret =
+            cell_caret_rect(&doc, &placed, &ApproxFontMetrics, 0, 0, 0, 0, 0, 8).expect("caret");
+        assert!((caret.x - right).abs() < 1e-6, "캐럿 {} ≠ {right}", caret.x);
+
+        // 고친 문단 — 저장 줄 무효: 두 줄 · 행이 자란다.
+        let mut edited = doc.clone();
+        let Block::Table(et) = &mut edited.sections[0].blocks[0] else {
+            unreachable!()
+        };
+        let Block::Paragraph(ep) = &mut et.cells[0].blocks[0] else {
+            unreachable!()
+        };
+        ep.dirty.mark();
+        let placed = place_doc(&edited, &ApproxFontMetrics);
+        assert!(placed.pages[0].tables[0].h > 1_500.0);
+        let baselines: std::collections::BTreeSet<i64> = placed.pages[0]
+            .glyphs
+            .iter()
+            .map(|g| g.baseline as i64)
+            .collect();
+        assert_eq!(baselines.len(), 2);
+        assert!(placed.pages[0].glyphs.iter().all(|g| g.scale_x == 1.0));
     }
 
     /// #613 — HWPX 칸 안 `[표, 표만 품은 호스트 문단, 글 문단]` 최소 재현. 한컴은 호스트 문단에 줄을 **하나만** 건다:

@@ -863,6 +863,12 @@ struct ParaAccum {
     /// 첫 자기 닫힘 런 `<hp:run charPrIDRef="N"/>` 의 글자 모양 참조(#536 — 속성이 없으면 `Some(None)`). 문단이
     /// 끝날 때까지 다른 런이 없으면(빈 문단) 이 런 하나를 빈 런으로 남긴다 — 빈 줄의 높이는 그 글자 크기다.
     empty_run: Option<Option<String>>,
+    /// #645 — the paragraph's stored `<hp:lineseg>` (`textpos` · `horzpos` · `horzsize`), in order.
+    stored_lines: Vec<StoredLine>,
+    /// #645 — an inline control character (`<hp:tab/>` · `<hp:fwSpace/>` · `<hp:nbSpace/>` ·
+    /// `<hp:lineBreak/>`) was read: Hangul's `textpos` counts some of these in more than one unit, so the
+    /// stored line starts are not character indices and are not kept.
+    inline_ctrl: bool,
 }
 
 /// `<hp:pageNum>` → 쪽 번호 위치. 원문자 등은 표기 문자열을 코퍼스로 확인하지 못해 끈다.
@@ -1459,6 +1465,15 @@ pub(crate) fn parse_section(
                 b"tab" => push_inline_char(&mut paras, '\t'),
                 b"lineBreak" => push_inline_char(&mut paras, '\n'),
                 b"lineseg" => {
+                    if let Some(p) = paras.last_mut() {
+                        p.stored_lines.push(StoredLine {
+                            text_pos: attr_u64(&e, b"textpos")
+                                .and_then(|v| u32::try_from(v).ok())
+                                .unwrap_or(0),
+                            horz_pos: attr_i32(&e, b"horzpos").unwrap_or(0),
+                            horz_size: attr_i32(&e, b"horzsize").unwrap_or(0),
+                        });
+                    }
                     if let Some(frame) = tbls.last_mut().filter(|frame| frame.cell.is_some()) {
                         if let Some(vert) = attr_i32(&e, b"vertpos") {
                             if frame.cur_cell_last_vert.is_none() {
@@ -1591,8 +1606,19 @@ pub(crate) fn parse_section(
                                 .iter()
                                 .any(|i| matches!(i, Inline::Text(s) if !s.trim().is_empty()))
                         });
+                        // #645 — keep Hangul's stored lines only for a plain-text table-cell paragraph:
+                        // no control · object (`simple`) and no inline control character, so `textpos`
+                        // counts characters. Every other paragraph lays out live.
+                        let in_cell = tbls.last().is_some_and(|f| f.cell.is_some());
+                        let stored_lines =
+                            if in_cell && p.simple && !p.inline_ctrl && !p.hosts_table {
+                                std::mem::take(&mut p.stored_lines)
+                            } else {
+                                Vec::new()
+                            };
                         if let Some(target) = blocks.last_mut() {
                             target.push(Block::Paragraph(Paragraph {
+                                stored_lines,
                                 is_table_anchor: p.hosts_table && text_empty,
                                 // `<hp:p pageBreak="1">` = 쪽 나누기 앞에서(이슈 080). 표 호스트
                                 // 앵커에도 그대로 싣는다 — 우리 블록 순서는 `[Table, 앵커]` 라
@@ -1865,8 +1891,11 @@ fn read_page_number_control(
 /// "1. 문제인식<fwSpace>(Problem)" wrapped mid-word ("(Proble"/"m)") instead of at the space like Hancom.
 /// A no-op when no run is open (a stray control char outside `<hp:run>`), which OWPML does not produce.
 fn push_inline_char(paras: &mut [ParaAccum], ch: char) {
-    if let Some((_, t)) = paras.last_mut().and_then(|p| p.cur_run.as_mut()) {
-        t.push(ch);
+    if let Some(p) = paras.last_mut() {
+        p.inline_ctrl = true;
+        if let Some((_, t)) = p.cur_run.as_mut() {
+            t.push(ch);
+        }
     }
 }
 
@@ -3236,6 +3265,75 @@ pub(crate) mod tests {
             })
             .collect();
         assert_eq!(flags, vec![false, true, false]);
+    }
+
+    /// #645 — 칸 안 문단은 한컴 저장 줄(`textpos` · `horzpos` · `horzsize`)을 싣는다. 글만 든 문단만 — 탭 같은 인라인
+    /// 제어 글자 · 개체가 든 문단과 본문 문단은 싣지 않는다(`textpos` 가 글자 번호가 아니거나 · 본문은 이 규칙 밖).
+    #[test]
+    fn cell_paragraphs_carry_hangul_stored_lines_only_when_plain_text() {
+        let seg = |pos: u32, size: i32| {
+            format!(
+                r#"<hp:lineseg textpos="{pos}" vertpos="0" vertsize="1000" horzpos="0" horzsize="{size}"/>"#
+            )
+        };
+        let cell_para = |body: &str, segs: &str| {
+            format!(
+                r#"<hp:p><hp:run><hp:t>{body}</hp:t></hp:run><hp:linesegarray>{segs}</hp:linesegarray></hp:p>"#
+            )
+        };
+        let xml = format!(
+            r#"<hs:sec xmlns:hs="s" xmlns:hp="p"><hp:p><hp:run><hp:tbl rowCnt="1" colCnt="1" noAdjust="1"><hp:tr><hp:tc><hp:subList>{}{}{}</hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="8000" height="1500"/></hp:tc></hp:tr></hp:tbl></hp:run></hp:p>{}</hs:sec>"#,
+            cell_para("가나다라마바", &(seg(0, 5000) + &seg(4, 5000))),
+            cell_para("가<hp:tab/>나", &seg(0, 5000)),
+            cell_para("가<hp:fwSpace/>나", &seg(0, 5000)),
+            cell_para("본문", &seg(0, 9000)),
+        );
+        let mut blocks = Vec::new();
+        parse_section(&xml, &mut blocks, &mut Vec::new(), &Default::default()).unwrap();
+        let table = blocks
+            .iter()
+            .find_map(|block| match block {
+                Block::Table(table) => Some(table),
+                _ => None,
+            })
+            .expect("table");
+        let lines: Vec<&[StoredLine]> = table.cells[0]
+            .blocks
+            .iter()
+            .map(|b| match b {
+                Block::Paragraph(p) => p.stored_lines.as_slice(),
+                Block::Table(_) => panic!("paragraphs only"),
+            })
+            .collect();
+        assert_eq!(
+            lines[0],
+            [
+                StoredLine {
+                    text_pos: 0,
+                    horz_pos: 0,
+                    horz_size: 5000
+                },
+                StoredLine {
+                    text_pos: 4,
+                    horz_pos: 0,
+                    horz_size: 5000
+                }
+            ]
+        );
+        assert!(lines[1].is_empty(), "탭이 든 문단");
+        assert!(lines[2].is_empty(), "전각 공백 제어가 든 문단");
+        let body: Vec<&Paragraph> = blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Paragraph(p) => Some(p),
+                _ => None,
+            })
+            .collect();
+        assert!(!body.is_empty());
+        assert!(
+            body.iter().all(|p| p.stored_lines.is_empty()),
+            "본문 · 표 호스트 문단은 싣지 않는다"
+        );
     }
 
     #[test]

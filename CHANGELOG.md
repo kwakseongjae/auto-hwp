@@ -40,6 +40,32 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 아직 릴리스되지 않은 사용자 가시 변경은 여기에 기록한다.
 
+### 파괴 변경 (Breaking)
+
+- **`Paragraph.stored_lines: Vec<StoredLine>` 와 `LineSeg.from_stored: bool` 필드가 늘었다 (#645).** 둘 다 그리기 · 조판 전용이라
+  저장 파일 · JS 표면은 그대로다. 마이그레이션: `Paragraph` · `LineSeg` 를 구조체 리터럴로 만드는 Rust 코드는 `stored_lines: Vec::new()` ·
+  `from_stored: false` 를 적거나 `..Default::default()` 를 쓴다. Rust 크레이트 전용.
+  *(EN — Breaking: new render-only fields `Paragraph.stored_lines` and `LineSeg.from_stored`; struct-literal constructors add
+  `stored_lines: Vec::new()` / `from_stored: false` or use `..Default::default()`. Rust only.)*
+
+### 바뀜 (Changed)
+
+- **편집하지 않은 HWPX 칸 문단은 한컴이 저장한 줄이 더 적으면 그 줄에서 끊는다 (#645).** 이 엔진의 글자 폭이 한컴보다 넓어
+  한컴이 한 줄로 저장한 칸 글(예: 좁은 칸의 8글자 이름)을 두 줄로 나누면, 고정 높이(`noAdjust="1"`) 행이 #613 바닥값 규칙에 따라
+  자라 표 · 쪽이 한컴보다 길어졌다. 이제 HWPX 파서가 칸 안 **글만 든** 문단의 저장 줄(`<hp:lineseg>` `textpos` · `horzpos` · `horzsize`)을
+  싣고, 조판(`layout_paragraph` — 예약 · 그리기 · 캐럿 · 가려짐 판정이 모두 이 함수를 지난다)이 우리 줄바꿈이 **더 많은 줄**을 낼 때만
+  저장 줄에서 끊는다. 조건: 문단을 고치지 않음 · 저장 줄 폭이 우리 줄 폭과 20 % 안 · 탭 · 개체 · 강제 줄바꿈 없음 · 시작이 0 에서
+  오름. 우리 폭으로 칸보다 넓은 저장 줄은 칸 폭에 맞게 가로로 눌러 그린다(최소 0.75 배 — 그보다 더 눌러야 하면 믿지 않는다).
+  칸을 고치거나 표 열 너비를 바꾸면 그 칸의 저장 줄은 버린다(`Table::cell_lines_stale` — 저장 파일의 고친 문단에는 원래
+  `linesegarray` 가 없다). 우리 줄바꿈이 더 적은 쪽은 그대로다. 조판 오라클(`layout-check` 칸 줄 수)은 계속 이 엔진의 줄바꿈만
+  잰다(`layout_paragraph_live` · `layout_cell_paragraph_live`). 실측: 저장소 · 비공개 HWPX 87건 + 한컴 PDF 18쌍의 칸 문단 10,553개 중
+  60개가 바뀌고, 한컴 PDF 에서 읽히는 저장 한 줄 문단은 모두 PDF 에서도 한 줄이다.
+  *(EN — Changed: an unedited plain-text HWPX table-cell paragraph now breaks at Hangul's stored lines when this engine's greedy break
+  would make more lines at the same wrap width (stored width within 20 %, no tab/object/forced break), so a fixed-height row keeps
+  Hangul's height instead of growing (#613 floor). A stored line wider than its box is drawn squeezed to it (at least 0.75×). Edited cells
+  and column-width edits drop the stored lines. The cell-lineseg oracle keeps measuring the live breaker
+  (`layout_paragraph_live` / `layout_cell_paragraph_live`).)*
+
 ### 고침 (Fixed)
 
 - **문단 모양 명세로 넣은 문단이 원본 양식의 한글 줄 나눔 단위를 잃지 않는다 (#642).** 0.0.24 부터 HWPX 쓰개가 합성 문단 모양에
