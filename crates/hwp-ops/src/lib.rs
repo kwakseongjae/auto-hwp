@@ -905,9 +905,11 @@ fn intern_para_shape(doc: &mut SemanticDoc, shape: ParaShape) -> usize {
 }
 
 /// #642 — a shape BUILT from a spec (not cloned from a real shape) takes the line-break units it does
-/// not name (`break_latin` · `break_non_latin`) from the document's base paragraph shape: the FIRST
-/// `<hh:paraPr>` of the original header, the element the HWPX writer clones for every synthesized
-/// paraPr (`synth::default_para_pr`). Since #610 the writer stamps the shape's own break units onto that
+/// not name (`break_latin` · `break_non_latin`) from the document's base paragraph shape: the original
+/// header's `<hh:paraPr>` with the SMALLEST id (`header_pools.para` is keyed by id). In a Hancom file that
+/// is the first element, `id="0"` — the element the HWPX writer clones for every synthesized paraPr
+/// (`synth::default_para_pr` takes the first element). A file whose first `<hh:paraPr>` is not the
+/// smallest id would read a different base than the writer clones (not seen in the corpus). Since #610 the writer stamps the shape's own break units onto that
 /// clone, so a spec shape left at the model default (어절) wrote `breakNonLatinWord="BREAK_WORD"` into a
 /// `KEEP_WORD` (글자) form: a new paraPr that differs from the original in that one attribute, and
 /// Hancom breaks the inserted paragraph by 어절 where the form breaks by 글자. Taking the base value keeps

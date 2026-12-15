@@ -45,8 +45,8 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 - **문단 모양 명세로 넣은 문단이 원본 양식의 한글 줄 나눔 단위를 잃지 않는다 (#642).** 0.0.24 부터 HWPX 쓰개가 합성 문단 모양에
   줄 나눔 단위를 적는데, 명세(정렬 · 줄 간격 · 들여쓰기 · 여백)로 만든 모양은 모델 기본값(어절)이라
   `breakNonLatinWord="KEEP_WORD"`(한컴 = 글자 단위) 양식에 넣은 문단이 그 한 속성만 다른 새 `hh:paraPr` 를 얻고 한컴에서 어절 단위로
-  줄을 바꿨다. 명세에 없는 `break_latin` · `break_non_latin` 은 이제 문서의 기준 문단 모양(원본 header 의 첫 `hh:paraPr` — 쓰개가 합성
-  모양의 바탕으로 복제하는 것)에서 물려받는다. 기준 모양과 같은 명세는 원래 모양 id 를 다시 쓴다(`InsertParagraphAt` ·
+  줄을 바꿨다. 명세에 없는 `break_latin` · `break_non_latin` 은 이제 문서의 기준 문단 모양(원본 header 에서 id 가 가장 작은
+  `hh:paraPr` — 한컴 파일은 첫 요소 `id="0"` 이고, 쓰개가 합성 모양의 바탕으로 복제하는 것)에서 물려받는다. 기준 모양과 같은 명세는 원래 모양 id 를 다시 쓴다(`InsertParagraphAt` ·
   `AppendRichParagraph` · 새 표 칸). `SetTableCellRuns` 가 새 줄 i 에 칸의 원래 i번째 문단 모양을 주는 동작은 그대로이며
   `docs/INTENT-SCHEMA.md` 에 적었다.
   *(EN — Fixed: a paragraph inserted from a paragraph-shape spec inherits the line-break units it does not name from the document's

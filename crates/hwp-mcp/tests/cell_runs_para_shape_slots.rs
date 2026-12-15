@@ -8,7 +8,7 @@ use std::io::{Cursor, Write};
 use hwp_mcp::{apply_intent, export_bytes, open_bytes, Intent, Session};
 use hwp_model::prelude::*;
 
-/// 문단 모양 둘(0 = 양쪽 정렬 · 1 = 가운데 정렬)과, `[본문(0), 머리(1)]` 두 문단을 품은 1 × 1 표 하나.
+/// 문단 모양 둘(0 = 왼쪽 정렬 · 1 = 가운데 정렬 — 둘 다 모델 기본값(양쪽)과 달라 기본값으로 떨어지면 드러난다)과, `[본문(0), 머리(1)]` 두 문단을 품은 1 × 1 표 하나.
 fn tiny_hwpx() -> Vec<u8> {
     let langs = [
         "HANGUL", "LATIN", "HANJA", "JAPANESE", "OTHER", "SYMBOL", "USER",
@@ -36,7 +36,7 @@ fn tiny_hwpx() -> Vec<u8> {
         r = per_script("0"),
         ratio = per_script("100"),
         zero = per_script("0"),
-        p0 = para_pr(0, "JUSTIFY"),
+        p0 = para_pr(0, "LEFT"),
         p1 = para_pr(1, "CENTER"),
     );
     let cell_para = |pr: u32, text: &str| {
@@ -107,7 +107,7 @@ fn rewritten_cell_lines_take_the_shape_of_the_old_paragraph_in_the_same_slot() {
     };
     assert_eq!(
         old,
-        [HorizontalAlign::Justify, HorizontalAlign::Center],
+        [HorizontalAlign::Left, HorizontalAlign::Center],
         "전제: [본문, 머리]"
     );
 
@@ -143,9 +143,9 @@ fn rewritten_cell_lines_take_the_shape_of_the_old_paragraph_in_the_same_slot() {
     assert_eq!(
         now,
         [
-            HorizontalAlign::Justify,
+            HorizontalAlign::Left,
             HorizontalAlign::Center,
-            HorizontalAlign::Justify
+            HorizontalAlign::Left
         ],
         "줄 i = 원래 i번째 문단 모양 · 넘친 줄 = 첫 문단 모양"
     );
