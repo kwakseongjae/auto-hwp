@@ -3188,7 +3188,19 @@ mod stored_cell_lines_645_tests {
             cell(0, 0, "가나다라", 8000),
             cell(0, 1, "마바사아", 8000),
             cell(1, 0, "자차카타", 8000),
-            cell(1, 1, "파하가나", 8000)
+            {
+                // 글 문단 + 안쪽 1 × 1 표(저장 줄 있음)를 함께 품은 칸.
+                let nested = format!(
+                    r#"<hp:tbl rowCnt="1" colCnt="1" noAdjust="1"><hp:tr>{}</hp:tr></hp:tbl>"#,
+                    cell(0, 0, "속표글자", 6000)
+                );
+                let plain = cell(1, 1, "파하가나", 8000);
+                plain.replacen(
+                    "</hp:subList>",
+                    &format!(r#"<hp:p id="95"><hp:run charPrIDRef="0">{nested}<hp:t></hp:t></hp:run></hp:p></hp:subList>"#),
+                    1,
+                )
+            }
         );
         let inner = format!(
             r#"<hp:tbl rowCnt="2" colCnt="1" noAdjust="1"><hp:tr>{}</hp:tr><hp:tr>{}</hp:tr></hp:tbl>"#,
@@ -3236,7 +3248,7 @@ mod stored_cell_lines_645_tests {
         };
         let base = Engine::open(&bytes).expect("open");
         let all = map(&base);
-        assert_eq!(all.len(), 6, "{all:?}");
+        assert_eq!(all.len(), 7, "{all:?}");
         assert!(
             all.iter().all(|(_, k)| *k),
             "전제: 모든 칸 문단이 저장 줄을 싣는다 {all:?}"
@@ -3268,7 +3280,7 @@ mod stored_cell_lines_645_tests {
                     col: 0,
                     runs: text("새 글"),
                 }],
-                5,
+                6,
             ),
             (
                 "음영",
@@ -3277,6 +3289,17 @@ mod stored_cell_lines_645_tests {
                     index: grid_at,
                     sel: hwp_ops::CellSel::Cell(0, 1),
                     shade: Some("#FFEEAA".into()),
+                }],
+                7,
+            ),
+            (
+                "안쪽 표 든 칸 채우기",
+                vec![hwp_ops::Op::SetTableCell {
+                    section: 0,
+                    index: grid_at,
+                    row: 1,
+                    col: 1,
+                    runs: text("새 글"),
                 }],
                 6,
             ),
@@ -3313,7 +3336,7 @@ mod stored_cell_lines_645_tests {
                         hwp_ops::CellSpec::default(),
                     ]],
                 }],
-                6,
+                7,
             ),
             (
                 "열 너비 + 행 넣기",
@@ -3342,7 +3365,7 @@ mod stored_cell_lines_645_tests {
                     path: vec![step(wrap_at, 1, 0)],
                     runs: text("새 안쪽"),
                 }],
-                5,
+                6,
             ),
             (
                 "쪽 여백",
