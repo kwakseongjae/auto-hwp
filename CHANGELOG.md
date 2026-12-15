@@ -58,8 +58,10 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
   오름. 우리 폭으로 칸보다 넓은 저장 줄은 칸 폭에 맞게 가로로 눌러 그린다(최소 0.75 배 — 그보다 더 눌러야 하면 믿지 않는다).
   칸을 고치거나 표 열 너비를 바꾸면 그 칸의 저장 줄은 버린다(`Table::cell_lines_stale` — 저장 파일의 고친 문단에는 원래
   `linesegarray` 가 없다). 우리 줄바꿈이 더 적은 쪽은 그대로다. 조판 오라클(`layout-check` 칸 줄 수)은 계속 이 엔진의 줄바꿈만
-  잰다(`layout_paragraph_live` · `layout_cell_paragraph_live`). 실측: 저장소 · 비공개 HWPX 87건 + 한컴 PDF 18쌍의 칸 문단 10,797개 중
-  60개가 바뀌고, 한컴 PDF 에서 읽히는 저장 한 줄 문단은 모두 PDF 에서도 한 줄이다.
+  잰다(`layout_paragraph_live` · `layout_cell_paragraph_live`). 실측(저장소 · 비공개 HWPX 87건 + 한컴 PDF 18쌍, 대조한 칸 문단 16,757개):
+  우리 줄이 더 많은 86개 가운데 80개가 저장 줄을 쓴다(나머지 6개는 탭 · 인라인 제어 글자가 든 문단). 한컴 PDF 에서 읽히는 저장 한 줄
+  문단은 PDF 에서도 한 줄이고, 저장 두 줄 문단 셋은 PDF 의 둘째 줄이 저장 `textpos` 에서 시작한다. 우리 줄이 더 적은 195개(176개가
+  hwpxlib 오류 표본)는 그대로다.
   *(EN — Changed: an unedited plain-text HWPX table-cell paragraph now breaks at Hangul's stored lines when this engine's greedy break
   would make more lines at the same wrap width (stored width within 20 %, no tab/object/forced break), so a fixed-height row keeps
   Hangul's height instead of growing (#613 floor). A stored line wider than its box is drawn squeezed to it (at least 0.75×). Edited cells

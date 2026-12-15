@@ -2482,15 +2482,15 @@ fn break_slots(
 /// need more is not trusted (the stored lines then came from a different font or width) and the
 /// paragraph lays out live.
 ///
-/// Measured (87 HWPX files + 18 Hancom PDF pairs, 60 cell paragraphs where this engine made more lines
-/// than Hangul stored): the stored lines need 0.77 – 1.05 of their measured width; the Hancom PDFs that
-/// can be read draw those paragraphs on Hangul's stored lines (a narrow face this engine has no metrics
-/// for — the squeeze stands in for it).
+/// Measured (87 HWPX files + 18 Hancom PDF pairs: 86 of 16,757 compared cell paragraphs where this engine
+/// made more lines than Hangul stored, 80 of them plain text): the stored lines need 0.77 – 1.05 of their
+/// measured width; the Hancom PDFs that can be read draw those paragraphs on Hangul's stored lines (a
+/// narrow face this engine has no metrics for — the squeeze stands in for it).
 pub const STORED_LINE_SQUEEZE_FLOOR: f64 = 0.75;
 
 /// #645 — the share of the wrap width by which the width Hangul laid a stored line out in
 /// (`horzpos + horzsize`) may differ from this engine's wrap width for the stored breaks to still describe
-/// the paragraph. Hangul's width differs from ours by −7 % … +4 % in 90 % of 10,553 stored cell paragraphs
+/// the paragraph. Hangul's width differs from ours by −7 % … +4 % in 90 % of 10,553 distinct stored cell paragraphs
 /// (its cell inner width is not always ours) and by up to +17 % where it made fewer lines; a cache written
 /// for a much wider or narrower box — or one with no width at all — is not trusted.
 const STORED_LINE_WIDTH_SLACK: f64 = 0.20;
