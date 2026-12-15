@@ -1599,6 +1599,12 @@ pub enum Intent {
     /// The WYSIWYG commit — replace a cell with STYLED runs (`SetTableCell` with `Vec<RunSpec>`,
     /// preserving per-run bold/italic/size/color/font instead of collapsing to one plain run).
     ///
+    /// Paragraph shapes are matched BY SLOT (#642): the i-th `"\n"`-separated line takes the cell's
+    /// ORIGINAL i-th paragraph shape, and lines past the original count take the first paragraph's shape.
+    /// The engine does not know what a line means — a body line written into a form's heading slot takes
+    /// the heading's shape. A caller that wants a different shape states it (`SetCellRangeFmt { align }`)
+    /// or sends its lines in the slots whose shapes it wants. Locked by `tests/cell_runs_para_shape_slots.rs`.
+    ///
     /// `path` (issue 064 Tier-2, ADDITIVE — absent ⇒ `None`) is the DESCENDING `CellPath` to a NESTED
     /// leaf cell (the `CellHit.path` the engine returned). When it has ≥2 levels the commit routes to
     /// `Op::SetTableCellPath` (walk the path); otherwise the flat `(index, row, col)` drives the plain

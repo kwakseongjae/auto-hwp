@@ -653,6 +653,12 @@ visual affinity**를 쓴다. 반면 아래 `CaretRectBody`는 주소의 canonica
 | `col` | integer | 열 | ● |
 | `runs` | RunSpec[] | 스타일 run 배열(아래) | ● |
 
+**문단 모양 — 자리 짝 (#642).** `runs` 를 `"\n"` 으로 나눈 i번째 줄은 그 칸의 **원래 i번째 문단 모양**(정렬 · 줄 간격 ·
+들여쓰기 · 여백 · 줄 나눔 단위 …)을 그대로 받는다. 원래 문단보다 줄이 많으면 넘친 줄은 **첫 문단의 모양**을 받는다. 엔진은 줄의
+뜻을 모른다 — 양식의 머리 줄(가운데 정렬 · 어절 단위 등) 자리에 본문 줄을 쓰면 본문 줄이 그 머리 줄 모양을 받는다. 본문 모양을
+바꾸려면 호출자가 명시한다: 정렬은 이어서 `SetCellRangeFmt { align }`, 그 밖의 문단 모양은 이 명령으로 바꾸지 않으므로 줄을 원래
+문단 자리에 맞춰 보낸다. 이 짝은 모든 채움 결과를 정하므로 바꾸지 않는다(`crates/hwp-mcp/tests/cell_runs_para_shape_slots.rs`).
+
 #### `SetParagraphRuns` — 단순 문단을 **스타일 run**으로 교체(1 undo 단위)
 ```json
 { "intent": "SetParagraphRuns", "section": 0, "block": 0, "runs": [{"text": "굵게", "bold": true}] }
