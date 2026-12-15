@@ -456,8 +456,9 @@ pub struct Paragraph {
     /// plain text (no control, object, tab or other inline control — so `textpos` is a character index).
     /// The typesetter breaks a clean paragraph at these starts when its own breaker would make MORE
     /// lines at the same wrap width (`hwp_typeset::layout_paragraph`) — the row then keeps the height
-    /// Hangul saved instead of growing past it. Ignored once the paragraph is edited (`dirty`); ops that
-    /// change a cell's width clear it (`Table::cell_lines_stale`). Empty for every other paragraph.
+    /// Hangul saved instead of growing past it. Ignored once the paragraph is edited (`dirty`); after every
+    /// op [`drop_stale_stored_lines`] clears the lines that no longer hold, by the rule the HWPX writer
+    /// follows for `<hp:linesegarray>`. Empty for every other paragraph.
     pub stored_lines: Vec<StoredLine>,
     /// Provenance for a TOP-LEVEL paragraph parsed from HWPX — enables in-place (non-verbatim)
     /// re-emit: if this paragraph is edited (dirty) the serializer replaces exactly its byte span;
@@ -868,6 +869,10 @@ pub struct Table {
     /// (`SetTableRowHeights`). Independent of [`Table::col_widths_edited`] — a row-height edit made
     /// after a column-width edit still pins a fixed-height table's rows (#613).
     pub row_heights_edited: bool,
+    /// RENDER-IR ONLY (#645, never serialized): an op may have changed this table's cell widths without
+    /// [`Table::col_widths_edited`] — a column inserted or deleted, the page layout (body width) changed.
+    /// See [`Table::widths_reflowed`].
+    pub lines_reflowed: bool,
     /// Outer vertical margins (바깥 여백, HWPUNIT) above/below the table object — the gap HWP keeps
     /// between a table and its neighbours. Lifted from the binary; 0 when unknown. Without these,
     /// consecutive tables abut with no breathing room (the "tables stuck together" artifact).
@@ -1010,6 +1015,119 @@ pub fn stored_line_extent(lines: impl IntoIterator<Item = (i64, i64)>) -> Option
     HwpUnit::try_from(extent.max(0)).ok()
 }
 
+/// True when any block in a cell's body tree is edited — the cell's CONTENT was replaced or changed.
+/// The HWPX writer rebuilds such a cell's body (its paragraphs lose their `<hp:linesegarray>`); a cell
+/// dirty only at the cell level (a shade change) keeps its body byte-verbatim.
+pub fn cell_content_dirty(blocks: &[Block]) -> bool {
+    blocks.iter().any(|b| match b {
+        Block::Paragraph(p) => p.dirty.is_dirty(),
+        Block::Table(t) => {
+            t.dirty.is_dirty()
+                || t.cells
+                    .iter()
+                    .any(|c| c.dirty.is_dirty() || cell_content_dirty(&c.blocks))
+        }
+    })
+}
+
+/// #645 — clear [`Paragraph::stored_lines`] wherever Hangul's stored lines no longer hold after edits,
+/// by the same rule the HWPX writer follows when it decides which cell bodies keep their
+/// `<hp:linesegarray>` — so a document reopened after saving lays out as it did before saving:
+///
+/// - a table whose cell widths may have changed ([`Table::widths_reflowed`]) — every stored line in it
+///   (nested tables too); the writer drops the whole table's `<hp:linesegarray>`;
+/// - an edited top-level table, at the table the writer patches ([`Table::inplace_target`]): all of it
+///   when the writer rewrites it whole ([`Table::rewrites_whole`]); else in each cell whose content was
+///   edited ([`cell_content_dirty`]) the cell's own paragraphs and the nested tables that carry an edit
+///   (rebuilt), while an untouched nested table keeps its lines (written byte-verbatim). A cell changed
+///   only at the cell level (shade) and every other cell keep theirs.
+///
+/// `blocks` is a section's top-level blocks. Run after every op (`hwp_ops::apply`).
+pub fn drop_stale_stored_lines(blocks: &mut [Block]) {
+    for block in blocks {
+        let Block::Table(t) = block else { continue };
+        if t.widths_reflowed() {
+            clear_table_stored_lines(t);
+            continue;
+        }
+        if !table_any_dirty(t) {
+            // Untouched: written byte-verbatim — unless a table inside it was reflowed, when the writer
+            // drops the whole table's `<hp:linesegarray>`.
+            if table_subtree_reflowed(t) {
+                clear_table_stored_lines(t);
+            }
+            continue;
+        }
+        let into_inner = !std::ptr::eq(t.inplace_target(), &*t);
+        if into_inner {
+            if let Some(inner) = sole_nested_table_mut(t) {
+                drop_in_target(inner);
+            }
+        } else {
+            drop_in_target(t);
+        }
+    }
+}
+
+fn table_any_dirty(t: &Table) -> bool {
+    t.dirty.is_dirty() || t.cells.iter().any(|c| c.any_dirty())
+}
+
+/// #645 — this table or any table inside it was reflowed ([`Table::widths_reflowed`]).
+pub fn table_subtree_reflowed(t: &Table) -> bool {
+    t.widths_reflowed()
+        || t.cells.iter().any(|c| {
+            c.blocks
+                .iter()
+                .any(|b| matches!(b, Block::Table(nt) if table_subtree_reflowed(nt)))
+        })
+}
+
+fn sole_nested_table_mut(t: &mut Table) -> Option<&mut Table> {
+    let cell = t
+        .cells
+        .iter_mut()
+        .find(|c| c.active && c.row == 0 && c.col == 0)?;
+    cell.blocks.iter_mut().find_map(|b| match b {
+        Block::Table(nt) => Some(nt),
+        Block::Paragraph(_) => None,
+    })
+}
+
+fn drop_in_target(t: &mut Table) {
+    if t.widths_reflowed() || t.rewrites_whole() {
+        clear_table_stored_lines(t);
+        return;
+    }
+    for cell in &mut t.cells {
+        if !cell_content_dirty(&cell.blocks) {
+            continue;
+        }
+        for b in &mut cell.blocks {
+            match b {
+                Block::Paragraph(p) => p.stored_lines.clear(),
+                Block::Table(nt) => {
+                    if table_any_dirty(nt) {
+                        clear_table_stored_lines(nt);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Clear every [`Paragraph::stored_lines`] in a table (nested tables included).
+pub fn clear_table_stored_lines(t: &mut Table) {
+    for cell in &mut t.cells {
+        for b in &mut cell.blocks {
+            match b {
+                Block::Paragraph(p) => p.stored_lines.clear(),
+                Block::Table(nt) => clear_table_stored_lines(nt),
+            }
+        }
+    }
+}
+
 impl Table {
     /// #537 — grow this fixed-height table's rows (`rows`: the row heights so far, one per row) where a
     /// cell needs more. Two claims, applied in this order:
@@ -1110,6 +1228,73 @@ impl Table {
             return 1.0;
         }
         (cap - stored) / (total - stored)
+    }
+
+    /// #645 — this table's cell widths may no longer be the ones the file was laid out at
+    /// ([`Table::col_widths_edited`] or [`Table::lines_reflowed`]). Hangul's stored lines in its cells then
+    /// no longer hold: [`drop_stale_stored_lines`] clears them and the HWPX writer drops the table's
+    /// `<hp:linesegarray>` — the one rule both sides read.
+    pub fn widths_reflowed(&self) -> bool {
+        self.col_widths_edited || self.lines_reflowed
+    }
+
+    /// The HWPX writer patches THIS table itself (not only a nested one) when an op edited it directly:
+    /// structure, geometry, any of its own cells, or any paragraph directly inside one of its cells.
+    pub fn own_edit_dirty(&self) -> bool {
+        self.structure_edited
+            || self.geometry_edited
+            || self.cells.iter().any(|c| {
+                c.dirty.is_dirty()
+                    || c.blocks
+                        .iter()
+                        .any(|b| matches!(b, Block::Paragraph(p) if p.dirty.is_dirty()))
+            })
+    }
+
+    /// The single nested table inside a 1×1 table's only cell — structurally, with no judgement on the
+    /// paragraphs beside it (unlike [`Table::frame_inner`], which an edit can flip).
+    pub fn sole_nested_table(&self) -> Option<&Table> {
+        if self.rows != 1 || self.cols != 1 {
+            return None;
+        }
+        let cell = self
+            .cells
+            .iter()
+            .find(|c| c.active && c.row == 0 && c.col == 0)?;
+        let mut tables = cell.blocks.iter().filter_map(|b| match b {
+            Block::Table(nt) => Some(nt),
+            Block::Paragraph(_) => None,
+        });
+        let first = tables.next()?;
+        tables.next().is_none().then_some(first)
+    }
+
+    /// The edited table the HWPX writer patches in place for this top-level table: itself when it was
+    /// edited directly ([`Table::own_edit_dirty`]), else the 1×1 wrapper's sole nested table when that
+    /// one carries the edit and its source span, else itself. (The writer also checks that the span
+    /// still addresses a `<hp:tbl>` in the section XML.)
+    pub fn inplace_target(&self) -> &Table {
+        if self.own_edit_dirty() {
+            return self;
+        }
+        match self.sole_nested_table() {
+            Some(inner)
+                if inner.src_span.is_some()
+                    && (inner.dirty.is_dirty()
+                        || inner.cells.iter().any(|c| c.dirty.is_dirty())) =>
+            {
+                inner
+            }
+            _ => self,
+        }
+    }
+
+    /// The HWPX writer re-emits this edited table whole (every cell rebuilt from the model, no stored
+    /// lines): not a row/column structure edit, and either its geometry was edited or no cell of its own
+    /// is marked edited (the per-cell lane needs at least one).
+    pub fn rewrites_whole(&self) -> bool {
+        !self.structure_edited
+            && (self.geometry_edited || !self.cells.iter().any(|c| c.dirty.is_dirty()))
     }
 
     /// #537 — whether cell `i`'s stored lines no longer describe it: the cell or anything in it

@@ -1524,6 +1524,8 @@ fn table_delete_rows(t: &mut Table, at: usize, count: usize) -> Result<()> {
 /// #442 — delete columns `[at, at+count)` (see [`Op::TableDeleteCols`]).
 fn table_delete_cols(t: &mut Table, at: usize, count: usize) -> Result<()> {
     let end = delete_range("TableDeleteCols", "column", t.cols, at, count)?;
+    // #645 — the remaining columns change width (or are re-split evenly when widths are unknown).
+    t.lines_reflowed = true;
     // Width plan: the table keeps its total width; the remaining columns grow proportionally.
     let widths_ok = t.col_widths.len() == t.cols && t.col_widths.iter().all(|&w| w > 0);
     let old_b = boundaries(&t.col_widths);
@@ -1593,6 +1595,8 @@ fn table_insert_cols(t: &mut Table, at: usize, count: usize) -> Result<()> {
             "TableInsertCols: at most {MAX_TABLE_COLS} columns"
         )));
     }
+    // #645 — the other columns change width (or are re-split evenly when widths are unknown).
+    t.lines_reflowed = true;
     // Width plan: the new columns copy the neighbour column's width, then every column is rescaled
     // so the table keeps its total width.
     let widths_ok =
@@ -2280,44 +2284,27 @@ fn delete_run_range(runs: &mut Vec<Run>, ri0: usize, b0: usize, ri1: usize, b1: 
 /// Apply an op to the document, marking touched nodes dirty (drives dirty-only export).
 /// MVP: `AppendParagraph` (round-trip-safe append). Other ops land as the editor grows.
 ///
-/// #645 — after an op, a cell whose stored lines no longer describe it ([`Table::cell_lines_stale`]: the
-/// cell or anything in it edited, or the table's column widths changed) loses its paragraphs' stored line
-/// breaks ([`Paragraph::stored_lines`]), so the typesetter lays it out live.
+/// #645 — after an op, the stored line breaks ([`Paragraph::stored_lines`]) that no longer hold are cleared
+/// by [`hwp_model::document::drop_stale_stored_lines`] — the same rule the HWPX writer follows when it
+/// decides which cell bodies keep their `<hp:linesegarray>`, so a saved and reopened document lays out as
+/// it did before saving.
 pub fn apply(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
     let applied = apply_op(doc, op);
     if applied.is_ok() {
         for section in &mut doc.sections {
-            drop_stale_stored_lines(&mut section.blocks);
+            hwp_model::document::drop_stale_stored_lines(&mut section.blocks);
         }
     }
     applied
 }
 
-/// #645 — clear [`Paragraph::stored_lines`] in every cell whose stored lines are stale
-/// ([`Table::cell_lines_stale`]), at every nesting depth.
-fn drop_stale_stored_lines(blocks: &mut [Block]) {
+/// #645 — flag every table in `blocks` (nested ones too) as reflowed ([`Table::lines_reflowed`]).
+fn flag_tables_reflowed(blocks: &mut [Block]) {
     for block in blocks {
-        let Block::Table(t) = block else { continue };
-        for i in 0..t.cells.len() {
-            let stale = t.cell_lines_stale(i);
-            let cell = &mut t.cells[i];
-            if stale {
-                clear_stored_lines(&mut cell.blocks);
-            } else {
-                drop_stale_stored_lines(&mut cell.blocks);
-            }
-        }
-    }
-}
-
-fn clear_stored_lines(blocks: &mut [Block]) {
-    for block in blocks {
-        match block {
-            Block::Paragraph(p) => p.stored_lines.clear(),
-            Block::Table(t) => {
-                for cell in &mut t.cells {
-                    clear_stored_lines(&mut cell.blocks);
-                }
+        if let Block::Table(t) = block {
+            t.lines_reflowed = true;
+            for cell in &mut t.cells {
+                flag_tables_reflowed(&mut cell.blocks);
             }
         }
     }
@@ -2434,6 +2421,13 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
                 page.margin_right = mm(m.right);
                 page.margin_top = mm(m.top);
                 page.margin_bottom = mm(m.bottom);
+            }
+            // #645 — the body width may have changed, and with it every table's cell widths.
+            if page.width != sec.page.width
+                || page.margin_left != sec.page.margin_left
+                || page.margin_right != sec.page.margin_right
+            {
+                flag_tables_reflowed(&mut sec.blocks);
             }
             sec.page = page;
             sec.page_edited = true;
@@ -2580,6 +2574,11 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
             {
                 let t = table_at_mut(doc, *section, path, *index, "SetTableProps")?;
                 t.props_override = t.props_override.overlay(props);
+                // #643 — the host-line gap is Hangul's for a table in its line; reopened as a floating
+                // table it is gone (the parser keeps it only for `treatAsChar="1"`).
+                if props.treat_as_char == Some(false) {
+                    t.source_anchor_spacing_after = 0;
+                }
             }
             // Export-only: the cells stay byte-verbatim; the writer patches the table's own attributes.
             section_mut(doc, *section)?.dirty.mark();
