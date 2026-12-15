@@ -2279,7 +2279,51 @@ fn delete_run_range(runs: &mut Vec<Run>, ri0: usize, b0: usize, ri1: usize, b1: 
 
 /// Apply an op to the document, marking touched nodes dirty (drives dirty-only export).
 /// MVP: `AppendParagraph` (round-trip-safe append). Other ops land as the editor grows.
+///
+/// #645 — after an op, a cell whose stored lines no longer describe it ([`Table::cell_lines_stale`]: the
+/// cell or anything in it edited, or the table's column widths changed) loses its paragraphs' stored line
+/// breaks ([`Paragraph::stored_lines`]), so the typesetter lays it out live.
 pub fn apply(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
+    let applied = apply_op(doc, op);
+    if applied.is_ok() {
+        for section in &mut doc.sections {
+            drop_stale_stored_lines(&mut section.blocks);
+        }
+    }
+    applied
+}
+
+/// #645 — clear [`Paragraph::stored_lines`] in every cell whose stored lines are stale
+/// ([`Table::cell_lines_stale`]), at every nesting depth.
+fn drop_stale_stored_lines(blocks: &mut [Block]) {
+    for block in blocks {
+        let Block::Table(t) = block else { continue };
+        for i in 0..t.cells.len() {
+            let stale = t.cell_lines_stale(i);
+            let cell = &mut t.cells[i];
+            if stale {
+                clear_stored_lines(&mut cell.blocks);
+            } else {
+                drop_stale_stored_lines(&mut cell.blocks);
+            }
+        }
+    }
+}
+
+fn clear_stored_lines(blocks: &mut [Block]) {
+    for block in blocks {
+        match block {
+            Block::Paragraph(p) => p.stored_lines.clear(),
+            Block::Table(t) => {
+                for cell in &mut t.cells {
+                    clear_stored_lines(&mut cell.blocks);
+                }
+            }
+        }
+    }
+}
+
+fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
     match op {
         Op::AppendParagraph { section, text } => {
             let plain = intern_char_shape(doc, CharShape::default());
