@@ -904,6 +904,30 @@ fn intern_para_shape(doc: &mut SemanticDoc, shape: ParaShape) -> usize {
     doc.para_shapes.len() - 1
 }
 
+/// #642 — a shape BUILT from a spec (not cloned from a real shape) takes the line-break units it does
+/// not name (`break_latin` · `break_non_latin`) from the document's base paragraph shape: the FIRST
+/// `<hh:paraPr>` of the original header, the element the HWPX writer clones for every synthesized
+/// paraPr (`synth::default_para_pr`). Since #610 the writer stamps the shape's own break units onto that
+/// clone, so a spec shape left at the model default (어절) wrote `breakNonLatinWord="BREAK_WORD"` into a
+/// `KEEP_WORD` (글자) form: a new paraPr that differs from the original in that one attribute, and
+/// Hancom breaks the inserted paragraph by 어절 where the form breaks by 글자. Taking the base value keeps
+/// the IR (what the typesetter reads) and the exported paraPr in agreement, and a spec equal to the base
+/// dedups back onto the original id again.
+///
+/// A default shape stays default: the writer maps it to an existing `paraPrIDRef` instead of
+/// synthesizing one, and a document without a header pool (lifted `.hwp` with no shapes, built from
+/// scratch) keeps the model default.
+fn with_base_breaks(doc: &SemanticDoc, mut shape: ParaShape) -> ParaShape {
+    if shape.is_default() {
+        return shape;
+    }
+    if let Some(base) = doc.header_pools.para.values().next() {
+        shape.break_latin = base.break_latin;
+        shape.break_non_latin = base.break_non_latin;
+    }
+    shape
+}
+
 /// #483 — the `para_shapes` index for `base` + `patch`, reused when the same derivation exists so
 /// paragraphs that got the same change from the same original share ONE paraPr on export.
 fn intern_derived_para_shape(doc: &mut SemanticDoc, base: usize, patch: ParaShapePatch) -> usize {
@@ -2272,7 +2296,7 @@ pub fn apply(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
                 .iter()
                 .map(|r| (intern_char_shape(doc, r.to_char_shape()), r.text.clone()))
                 .collect();
-            let para_shape = intern_para_shape(doc, para.to_para_shape());
+            let para_shape = intern_para_shape(doc, with_base_breaks(doc, para.to_para_shape()));
             let style_name = para.style.clone().filter(|s| !s.trim().is_empty());
             let sec = section_mut(doc, *section)?;
             let para_runs = interned
@@ -2549,7 +2573,7 @@ pub fn apply(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
             let para_shape = match (like, nb_para) {
                 (Some(idx), _) => idx,
                 (None, Some(prev)) if para_spec == ParaShape::default() && para.style.is_none() => prev,
-                _ => intern_para_shape(doc, para_spec),
+                _ => intern_para_shape(doc, with_base_breaks(doc, para_spec)),
             };
             let style_name = para.style.clone().filter(|s| !s.trim().is_empty());
             let sec = section_mut(doc, *section)?;
@@ -3610,14 +3634,15 @@ fn cell_para_shape(doc: &mut SemanticDoc, section: usize, at: usize) -> usize {
         }
         _ => 160,
     };
-    intern_para_shape(
+    let shape = with_base_breaks(
         doc,
         ParaShape {
             line_spacing_type: LineSpacingType::Percent,
             line_spacing_value,
             ..Default::default()
         },
-    )
+    );
+    intern_para_shape(doc, shape)
 }
 
 /// The paragraph shape of the `<hp:p>` holding a table inserted by `InsertTableAt` (#440). Before this
@@ -3660,14 +3685,17 @@ fn holder_para_shape(doc: &mut SemanticDoc) -> usize {
                 ..s
             },
         ),
-        None => intern_para_shape(
-            doc,
-            ParaShape {
-                line_spacing_type: LineSpacingType::Percent,
-                line_spacing_value: 160,
-                ..Default::default()
-            },
-        ),
+        None => {
+            let shape = with_base_breaks(
+                doc,
+                ParaShape {
+                    line_spacing_type: LineSpacingType::Percent,
+                    line_spacing_value: 160,
+                    ..Default::default()
+                },
+            );
+            intern_para_shape(doc, shape)
+        }
     }
 }
 
