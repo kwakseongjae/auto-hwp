@@ -483,6 +483,8 @@ struct TblFrame {
     /// The table's own `<hp:pos>` (its first, before any cell) was seen — later ones belong to a caption's
     /// or a cell's objects.
     pos_seen: bool,
+    /// #643 — the table's own `<hp:pos treatAsChar="1">`: it sits IN its host paragraph's line.
+    inline: bool,
     /// #543 — open-도형 depth (`shapes.len()`) when this table opened: a `<hp:caption>` at this depth, outside
     /// any cell, picture or equation, is the table's own caption.
     shapes_depth: usize,
@@ -510,6 +512,7 @@ impl TblFrame {
             text_wrap: String::new(),
             z_order: 0,
             pos_seen: false,
+            inline: false,
             shapes_depth: 0,
             caption: None,
         }
@@ -869,6 +872,11 @@ struct ParaAccum {
     /// `<hp:lineBreak/>`) was read: Hangul's `textpos` counts some of these in more than one unit, so the
     /// stored line starts are not character indices and are not kept.
     inline_ctrl: bool,
+    /// #643 — whether the LAST table this paragraph hosts (outside any table) sits in its line
+    /// (`<hp:pos treatAsChar="1">`, not floating). `None` = hosts no such table.
+    host_inline: Option<bool>,
+    /// #643 — the paragraph's first stored `<hp:lineseg>` `spacing` when the paragraph is outside any table.
+    first_line_spacing: Option<i32>,
 }
 
 /// `<hp:pageNum>` → 쪽 번호 위치. 원문자 등은 표기 문자열을 코퍼스로 확인하지 못해 끈다.
@@ -1421,6 +1429,7 @@ pub(crate) fn parse_section(
                 b"pos" => {
                     if let Some(f) = tbls.last_mut().filter(|f| f.cell.is_none() && !f.pos_seen) {
                         f.pos_seen = true;
+                        f.inline = attr_usize(&e, b"treatAsChar") == Some(1);
                         let floats = attr_usize(&e, b"treatAsChar") == Some(0)
                             && matches!(f.text_wrap.as_str(), "IN_FRONT_OF_TEXT" | "BEHIND_TEXT");
                         if floats {
@@ -1473,6 +1482,14 @@ pub(crate) fn parse_section(
                             horz_pos: attr_i32(&e, b"horzpos").unwrap_or(0),
                             horz_size: attr_i32(&e, b"horzsize").unwrap_or(0),
                         });
+                    }
+                    // #643 — 표 밖 문단의 첫 저장 줄 간격(표 호스트 줄이면 한컴이 표 뒤에 남기는 간격).
+                    if tbls.is_empty() {
+                        if let Some(p) = paras.last_mut() {
+                            if p.first_line_spacing.is_none() {
+                                p.first_line_spacing = Some(attr_i32(&e, b"spacing").unwrap_or(0));
+                            }
+                        }
                     }
                     if let Some(frame) = tbls.last_mut().filter(|frame| frame.cell.is_some()) {
                         if let Some(vert) = attr_i32(&e, b"vertpos") {
@@ -1616,6 +1633,22 @@ pub(crate) fn parse_section(
                             } else {
                                 Vec::new()
                             };
+                        // #643 — 본문의 빈 표 호스트 문단이 표를 제 줄에 싣고(글자처럼 취급) 한컴이 그 줄의 간격을 저장했으면,
+                        // 그 간격을 표 뒤 간격으로 싣는다(`Table::source_anchor_spacing_after` — .hwp 가 저장 줄 증거로 싣는
+                        // 같은 칸이라 조판 세 걸음이 이미 표 뒤에 더한다). 한컴은 본문 표 호스트 줄 다음 블록을
+                        // `vertpos + vertsize + spacing` 에 놓는다 — 이 간격이 빠지면 표마다(16pt · 160% 면 9.6pt) 줄이 위로 쌓였다.
+                        // 위아래 배치 표의 호스트 줄은 표 옆에 걸려 다음 블록이 표 바로 밑에서 시작하므로 싣지 않고, 저장 줄이
+                        // 없는 파일(변환 · 합성)은 그대로 0 이다.
+                        if top_level && p.hosts_table && text_empty && p.host_inline == Some(true) {
+                            let spacing = p.first_line_spacing.filter(|s| *s > 0);
+                            if let (Some(spacing), Some(Block::Table(t))) =
+                                (spacing, blocks.last_mut().and_then(|b| b.last_mut()))
+                            {
+                                if t.source_anchor_spacing_after == 0 {
+                                    t.source_anchor_spacing_after = spacing;
+                                }
+                            }
+                        }
                         if let Some(target) = blocks.last_mut() {
                             target.push(Block::Paragraph(Paragraph {
                                 stored_lines,
@@ -1825,6 +1858,13 @@ pub(crate) fn parse_section(
                         // (issue 060). Nested spans index the SAME section XML buffer as top-level
                         // ones. Export provenance only — render/equality ignore it.
                         f.table.src_span = Some((f.start, reader.buffer_position() as usize));
+                        // #643 — a table outside any other table: tell its host paragraph whether it sits in the
+                        // host's line (the host's stored line spacing then follows the table).
+                        if tbls.is_empty() {
+                            if let Some(p) = paras.last_mut() {
+                                p.host_inline = Some(f.inline && f.table.float_placement.is_none());
+                            }
+                        }
                         if let Some(top) = blocks.last_mut() {
                             top.push(Block::Table(f.table));
                         }
@@ -3719,6 +3759,64 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(tables, vec![(100, 200, 0), (300, 400, 0)]);
         assert_eq!(anchors, vec![(true, 0), (true, 0)]);
+    }
+
+    /// #643 — 본문 표를 제 줄에 싣는(글자처럼 취급) 빈 호스트 문단의 저장 줄 간격은 표 뒤 간격(`source_anchor_spacing_after`)이
+    /// 된다 — 한컴은 그 다음 블록을 `vertpos + vertsize + spacing` 에 놓는다. 위아래 배치 표 · 저장 줄 없음 · 간격 0 · 칸 안
+    /// 호스트(칸 규칙 #613 이 따로 센다)는 0 이다.
+    #[test]
+    fn an_inline_table_host_carries_its_stored_line_spacing_after_the_table() {
+        let cell = |inner: &str| {
+            format!(
+                r#"<hp:tr><hp:tc><hp:subList>{inner}</hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="1000" height="500"/></hp:tc></hp:tr>"#
+            )
+        };
+        let text = r#"<hp:p><hp:run><hp:t>셀</hp:t></hp:run></hp:p>"#;
+        let host = |tac: u8, seg: &str, inner: &str| {
+            format!(
+                r#"<hp:p id="1"><hp:run><hp:tbl rowCnt="1" colCnt="1" textWrap="TOP_AND_BOTTOM"><hp:pos treatAsChar="{tac}"/><hp:outMargin left="0" right="0" top="141" bottom="141"/>{}</hp:tbl><hp:t/></hp:run>{seg}</hp:p>"#,
+                cell(inner)
+            )
+        };
+        let seg = |spacing: i32| {
+            format!(
+                r#"<hp:linesegarray><hp:lineseg textpos="0" vertpos="0" vertsize="782" textheight="782" baseline="665" spacing="{spacing}" horzpos="0" horzsize="48188" flags="393216"/></hp:linesegarray>"#
+            )
+        };
+        let spacing_after = |xml: String| -> Vec<i32> {
+            let xml = format!(r#"<hs:sec xmlns:hs="s" xmlns:hp="p">{xml}</hs:sec>"#);
+            let mut blocks = Vec::new();
+            parse_section(&xml, &mut blocks, &mut Vec::new(), &Default::default()).unwrap();
+            let mut out = Vec::new();
+            fn walk(blocks: &[Block], out: &mut Vec<i32>) {
+                for b in blocks {
+                    if let Block::Table(t) = b {
+                        out.push(t.source_anchor_spacing_after);
+                        for c in &t.cells {
+                            walk(&c.blocks, out);
+                        }
+                    }
+                }
+            }
+            walk(&blocks, &mut out);
+            out
+        };
+        assert_eq!(
+            spacing_after(host(1, &seg(960), text)),
+            vec![960],
+            "글자처럼 취급"
+        );
+        assert_eq!(
+            spacing_after(host(0, &seg(452), text)),
+            vec![0],
+            "위아래 배치"
+        );
+        assert_eq!(spacing_after(host(1, "", text)), vec![0], "저장 줄 없음");
+        assert_eq!(spacing_after(host(1, &seg(0), text)), vec![0], "간격 0");
+        // 칸 안 호스트의 간격은 칸 규칙(#613)이 글자 크기로 센다 — 안쪽 표는 0, 바깥 표만 제 호스트 간격을 싣는다.
+        let nested = host(1, &seg(600), "");
+        let nested = host(1, &seg(960), &nested);
+        assert_eq!(spacing_after(nested), vec![960, 0]);
     }
 
     /// 표를 품었어도 **보이는 텍스트가 있으면** 앵커가 아니다 — 그 줄은 실제로 조판돼야 한다.
