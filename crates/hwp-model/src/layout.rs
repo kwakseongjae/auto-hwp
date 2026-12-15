@@ -82,6 +82,11 @@ pub struct LineSeg {
     /// (ratio − 1) × this to the height instead of scaling the whole height — what Hangul stores
     /// (#556). 0 = the height is the font's own, and percent spacing scales it.
     pub font_size: f64,
+    /// #645 — this line's breaks are the ones Hangul stored for an unedited table-cell paragraph
+    /// ([`crate::document::Paragraph::stored_lines`]), not this engine's. Such a line can be wider than
+    /// its box (this engine measures the glyphs wider than Hangul did); the placer then draws it squeezed
+    /// to the box. `false` for every line this engine broke.
+    pub from_stored: bool,
 }
 
 /// We pin the paint IR to this schema version and assert on it.

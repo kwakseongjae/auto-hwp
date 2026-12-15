@@ -40,6 +40,51 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 아직 릴리스되지 않은 사용자 가시 변경은 여기에 기록한다.
 
+### 파괴 변경 (Breaking)
+
+- **`Paragraph.stored_lines: Vec<StoredLine>` 와 `LineSeg.from_stored: bool` 필드가 늘었다 (#645).** 둘 다 그리기 · 조판 전용이라
+  저장 파일 · JS 표면은 그대로다. 마이그레이션: `Paragraph` · `LineSeg` 를 구조체 리터럴로 만드는 Rust 코드는 `stored_lines: Vec::new()` ·
+  `from_stored: false` 를 적거나 `..Default::default()` 를 쓴다. Rust 크레이트 전용.
+  *(EN — Breaking: new render-only fields `Paragraph.stored_lines` and `LineSeg.from_stored`; struct-literal constructors add
+  `stored_lines: Vec::new()` / `from_stored: false` or use `..Default::default()`. Rust only.)*
+
+### 바뀜 (Changed)
+
+- **편집하지 않은 HWPX 칸 문단은 한컴이 저장한 줄이 더 적으면 그 줄에서 끊는다 (#645).** 이 엔진의 글자 폭이 한컴보다 넓어
+  한컴이 한 줄로 저장한 칸 글(예: 좁은 칸의 8글자 이름)을 두 줄로 나누면, 고정 높이(`noAdjust="1"`) 행이 #613 바닥값 규칙에 따라
+  자라 표 · 쪽이 한컴보다 길어졌다. 이제 HWPX 파서가 칸 안 **글만 든** 문단의 저장 줄(`<hp:lineseg>` `textpos` · `horzpos` · `horzsize`)을
+  싣고, 조판(`layout_paragraph` — 예약 · 그리기 · 캐럿 · 가려짐 판정이 모두 이 함수를 지난다)이 우리 줄바꿈이 **더 많은 줄**을 낼 때만
+  저장 줄에서 끊는다. 조건: 문단을 고치지 않음 · 저장 줄 폭이 우리 줄 폭과 20 % 안 · 탭 · 개체 · 강제 줄바꿈 없음 · 시작이 0 에서
+  오름. 우리 폭으로 칸보다 넓은 저장 줄은 칸 폭에 맞게 가로로 눌러 그린다(최소 0.75 배 — 그보다 더 눌러야 하면 믿지 않는다).
+  편집 뒤 저장 줄을 버리는 규칙은 한 곳(`hwp_model::document::drop_stale_stored_lines`)이고, HWPX 쓰개가 어느 칸의
+  `<hp:linesegarray>` 를 남길지도 같은 규칙으로 정한다 — 저장하고 다시 연 문서가 저장 전과 같게 놓인다. 표의 칸 폭이 바뀔 수
+  있으면(열 너비 · 열 넣기 · 열 지우기 · 쪽 너비/여백) 그 표의 저장 줄을 모두 버리고 저장 때 그 표의 `<hp:linesegarray>` 를 뺀다
+  (`Table::lines_reflowed` · `widths_reflowed`). 칸 내용을 고치면 그 칸의 문단과 편집이 든 안쪽 표만, 쓰개가 표를 통째로 다시 쓰는
+  편집(행 높이 · 칸 밖 글자 모양 등)이면 그 표 전체를 버린다. 음영만 바꾼 칸 · 다른 칸 · 손대지 않은 안쪽 표는 그대로다.
+  첫 줄 양수 들여쓰기가 있으면 누를 몫은 그 줄의 좁아진 칸으로 잰다. 우리 줄바꿈이 더 적은 쪽은 그대로다. 조판 오라클(`layout-check` 칸 줄 수)은 계속 이 엔진의 줄바꿈만
+  잰다(`layout_paragraph_live` · `layout_cell_paragraph_live`). 실측(저장소 · 비공개 HWPX 87건 + 한컴 PDF 18쌍, 대조한 칸 문단 16,757개):
+  우리 줄이 더 많은 86개 가운데 80개가 저장 줄을 쓴다(나머지 6개는 탭 · 인라인 제어 글자가 든 문단). 한컴 PDF 에서 읽히는 저장 한 줄
+  문단은 PDF 에서도 한 줄이고, 저장 두 줄 문단 셋은 PDF 의 둘째 줄이 저장 `textpos` 에서 시작한다. 우리 줄이 더 적은 195개(176개가
+  hwpxlib 오류 표본)는 그대로다.
+  *(EN — Changed: an unedited plain-text HWPX table-cell paragraph now breaks at Hangul's stored lines when this engine's greedy break
+  would make more lines at the same wrap width (stored width within 20 %, no tab/object/forced break), so a fixed-height row keeps
+  Hangul's height instead of growing (#613 floor). A stored line wider than its box is drawn squeezed to it (at least 0.75×). Edits drop stored lines by one rule
+  (`drop_stale_stored_lines`) that the HWPX writer also follows for `<hp:linesegarray>`, so a saved and reopened document lays out the
+  same; width changes (column widths, column insert/delete, page width/margins) drop a whole table's. The cell-lineseg oracle keeps measuring the live breaker
+  (`layout_paragraph_live` / `layout_cell_paragraph_live`).)*
+- **한컴이 저장한 본문 표 호스트 줄의 간격을 표 뒤에 남긴다 — 표가 많은 HWPX 문서의 줄 위치 · 쪽 나눔이 달라진다 (#643).**
+  한컴은 본문 표를 그 표만 품은 호스트 문단의 줄 하나에 싣고, 다음 블록을 `그 줄 위치 + 줄 높이(표 + 바깥 위 · 아래 여백) + 줄 간격`에
+  놓는다(저장 줄 `<hp:lineseg spacing>`, 다음 블록이 다른 표여도). HWPX 파서는 이 간격을 버려 표마다(16pt · 160% 면 9.6pt) 줄이 한컴보다
+  위로 쌓였다. 이제 표를 제 줄에 싣는(`treatAsChar="1"`) 빈 호스트 문단의 저장 줄 간격을 `Table::source_anchor_spacing_after` 로
+  싣는다 — .hwp 가 저장 줄 증거로 싣는 같은 칸이라 조판 세 걸음이 이미 표 뒤에 더한다. 위아래 배치 표 · 저장 줄이 없는 파일(변환 · 합성) ·
+  칸 안 호스트(#613 칸 규칙)는 그대로다. 한컴 PDF 28쌍(`--skip-visual`, 0.0.25 → 이 변경만 → #645 와 함께): 줄 세로 오차
+  중앙값 11.2 → 5.4 → 4.8pt · 2pt 안 15.6 → 27.8 → 30.2% · 쪽 나눔까지 일치 6 → 8 → 8 · 쪽 수 일치 13 → 12 → 13 · 같은 쪽에서 짝지은 줄
+  4,915 → 4,534 → 4,902. 이 변경만으로는 한컴 PDF 쌍 중 같은 양식의 원본 · 채운 견본 두 문서가 한 쪽씩 늘어(16 → 17 · 20 → 21, 한컴 15 · 20) 멀어졌는데, 칸 줄바꿈이 한컴보다 많아 자란
+  행을 빠진 간격이 가리고 있었기 때문이다 — #645 가 그 행을 한컴 높이로 되돌린다.
+  *(EN — Changed: the HWPX parser now keeps Hangul's stored line spacing of an empty top-level host paragraph whose table sits in its line
+  (`treatAsChar="1"`) as `Table::source_anchor_spacing_after`, the same field the .hwp lift fills from stored-line evidence, so the
+  typesetter leaves that gap after the table as Hangul does. Wrap-around tables, files without stored lines and cell hosts are unchanged.)*
+
 ### 고침 (Fixed)
 
 - **문단 모양 명세로 넣은 문단이 원본 양식의 한글 줄 나눔 단위를 잃지 않는다 (#642).** 0.0.24 부터 HWPX 쓰개가 합성 문단 모양에
