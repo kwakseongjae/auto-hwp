@@ -40,6 +40,31 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 아직 릴리스되지 않은 사용자 가시 변경은 여기에 기록한다.
 
+### 바뀜 (Changed)
+
+- **한컴이 저장한 본문 표 호스트 줄의 간격을 표 뒤에 남긴다 — 표가 많은 HWPX 문서의 줄 위치 · 쪽 나눔이 달라진다 (#643).**
+  한컴은 본문 표를 그 표만 품은 호스트 문단의 줄 하나에 싣고, 다음 블록을 `그 줄 위치 + 줄 높이(표 + 바깥 위 · 아래 여백) + 줄 간격`에
+  놓는다(저장 줄 `<hp:lineseg spacing>`, 다음 블록이 다른 표여도). HWPX 파서는 이 간격을 버려 표마다(16pt · 160% 면 9.6pt) 줄이 한컴보다
+  위로 쌓였다. 이제 표를 제 줄에 싣는(`treatAsChar="1"`) 빈 호스트 문단의 저장 줄 간격을 `Table::source_anchor_spacing_after` 로
+  싣는다 — .hwp 가 저장 줄 증거로 싣는 같은 칸이라 조판 세 걸음이 이미 표 뒤에 더한다. 위아래 배치 표 · 저장 줄이 없는 파일(변환 · 합성) ·
+  칸 안 호스트(#613 칸 규칙)는 그대로다. 한컴 PDF 28쌍(`--skip-visual`): 줄 세로 오차 중앙값 11.2 → 5.4pt · 2pt 안 15.6 → 27.8% ·
+  쪽 나눔까지 일치 6 → 8 · 쪽 수 일치 13 → 12(HS-06 20 → 21 · HD-07 16 → 17, 한컴 20 · 15 — 칸 줄바꿈이 한컴보다 많아 자란 행을 빠진
+  간격이 가리고 있었다) · 같은 쪽에서 짝지은 줄 4,915 → 4,534(쪽이 바뀐 줄은 중앙값에서 빠진다).
+  *(EN — Changed: the HWPX parser now keeps Hangul's stored line spacing of an empty top-level host paragraph whose table sits in its line
+  (`treatAsChar="1"`) as `Table::source_anchor_spacing_after`, the same field the .hwp lift fills from stored-line evidence, so the
+  typesetter leaves that gap after the table as Hangul does. Wrap-around tables, files without stored lines and cell hosts are unchanged.)*
+
+### 고침 (Fixed)
+
+- **문단 모양 명세로 넣은 문단이 원본 양식의 한글 줄 나눔 단위를 잃지 않는다 (#642).** 0.0.24 부터 HWPX 쓰개가 합성 문단 모양에
+  줄 나눔 단위를 적는데, 명세(정렬 · 줄 간격 · 들여쓰기 · 여백)로 만든 모양은 모델 기본값(어절)이라
+  `breakNonLatinWord="KEEP_WORD"`(한컴 = 글자 단위) 양식에 넣은 문단이 그 한 속성만 다른 새 `hh:paraPr` 를 얻고 한컴에서 어절 단위로
+  줄을 바꿨다. 명세에 없는 `break_latin` · `break_non_latin` 은 이제 문서의 기준 문단 모양(원본 header 의 첫 `hh:paraPr` — 쓰개가 합성
+  모양의 바탕으로 복제하는 것)에서 물려받는다. 기준 모양과 같은 명세는 원래 모양 id 를 다시 쓴다(`InsertParagraphAt` ·
+  `AppendRichParagraph` · 새 표 칸).
+  *(EN — Fixed: a paragraph inserted from a paragraph-shape spec inherits the line-break units it does not name from the document's
+  base paraPr, so it no longer gets a new paraPr differing only in `breakNonLatinWord` and a spec equal to the base reuses its id.)*
+
 ---
 
 ## [0.0.25] — 2026-12-14
