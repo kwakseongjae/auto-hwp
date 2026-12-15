@@ -1207,6 +1207,7 @@ fn parse_table(el: &JsxElement) -> Result<Table> {
         geometry_edited: false,
         col_widths_edited: false,
         row_heights_edited: false,
+        lines_reflowed: false,
         outer_margin_top: el
             .attrs
             .get("data-omt")
