@@ -603,7 +603,7 @@ pub fn place_doc(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDo
         // #544 — 글 앞 · 글 뒤 표의 자리. NaiveLayout · block_pages 와 같은 판정(LOCKSTEP).
         let floats = crate::SectionFloatTables::of(sec);
         // #647 — 한 호스트 줄에 나란히 놓이는 표(NaiveLayout · block_pages 와 같은 판정).
-        let mut line_tables = crate::LineTables::of(&sec.blocks, body_w, doc);
+        let mut line_tables = crate::LineTables::of(&sec.blocks, body_w, doc, fonts);
         // #541 — 빈 줄 감추기(NaiveLayout · block_pages 와 같은 판정).
         let mut hider = crate::EmptyLineHider::of(sec);
         // 쪽 아래를 넘은 떠 있는 표의 나머지 행 — 구역을 다 놓은 뒤 다음 쪽들 맨 위에 그린다.
@@ -1314,7 +1314,7 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
         let floats = crate::SectionFloatTables::of(sec);
         let mut float_page: Vec<Option<usize>> = vec![None; sec.blocks.len()];
         // #647 — 한 호스트 줄에 나란히 놓이는 표(NaiveLayout · place_doc 과 같은 판정).
-        let mut line_tables = crate::LineTables::of(&sec.blocks, body_w, doc);
+        let mut line_tables = crate::LineTables::of(&sec.blocks, body_w, doc, fonts);
         // #541 — 빈 줄 감추기(NaiveLayout · place_doc 과 같은 판정).
         let mut hider = crate::EmptyLineHider::of(sec);
         for (blk_idx, block) in sec.blocks.iter().enumerate() {
@@ -9032,6 +9032,37 @@ mod tests {
                 .pages
                 .len(),
             "LOCKSTEP"
+        );
+
+        // 표 사이 글(빈칸 둘 = 0.5 EM × 2 × 1,000)만큼 뒤 표가 오른쪽으로 간다. 글이 남는 폭을 넘으면 줄 끝에 맞춘다.
+        let second_x = |lead: &str| {
+            let mut second = narrow(12_000, 1, true);
+            second.host_line_lead = lead.to_string();
+            let doc = doc_with(vec![
+                Block::Table(narrow(8_000, 1, false)),
+                Block::Table(second),
+                anchor(),
+            ]);
+            let placed = place_doc(&doc, &ApproxFontMetrics);
+            let page = &placed.pages[0];
+            let body_right = page.width - page.margin_right;
+            let t = page
+                .tables
+                .iter()
+                .filter(|t| t.ancestors.is_empty())
+                .nth(1)
+                .unwrap();
+            (t.x - page.margin_left, body_right - (t.x + t.w + 100.0))
+        };
+        assert_eq!(
+            second_x("  ").0,
+            100.0 + 8_000.0 + 100.0 + 1_000.0 + 100.0,
+            "사이 빈칸 폭"
+        );
+        let (x, right_slack) = second_x(&" ".repeat(400));
+        assert!(
+            x > 8_300.0 && right_slack.abs() < 1e-6,
+            "넘치는 글은 줄 끝까지만: x {x} · 남은 폭 {right_slack}"
         );
 
         // 묶이지 않는 경우 — 파서 표지 없음 · 본문 폭 초과 · HWPX 앵커 아님: 예전처럼 쌓인다.

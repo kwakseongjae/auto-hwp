@@ -877,6 +877,25 @@ struct ParaAccum {
     host_inline: Option<bool>,
     /// #643 — the paragraph's first stored `<hp:lineseg>` `spacing` when the paragraph is outside any table.
     first_line_spacing: Option<i32>,
+    /// #647 — characters of this paragraph's text read up to the close of the last table it hosts directly:
+    /// the text after that mark and before the next table is the gap Hangul lays between them on the line.
+    host_text_mark: usize,
+}
+
+/// #647 — the paragraph's text read so far (flushed runs, then the open run).
+fn para_text_so_far(p: &ParaAccum) -> String {
+    let mut text = String::new();
+    for run in &p.runs {
+        for inl in &run.content {
+            if let Inline::Text(t) = inl {
+                text.push_str(t);
+            }
+        }
+    }
+    if let Some((_, t)) = p.cur_run.as_ref() {
+        text.push_str(t);
+    }
+    text
 }
 
 /// `<hp:pageNum>` → 쪽 번호 위치. 원문자 등은 표기 문자열을 코퍼스로 확인하지 못해 끈다.
@@ -1874,6 +1893,13 @@ pub(crate) fn parse_section(
                                     top_level && inline && p.host_inline == Some(true);
                                 f.table.in_host_line = top_level && inline;
                                 p.host_inline = Some(inline);
+                                // #647 — 앞 표와 이 표 사이의 글(대개 빈칸)은 한컴이 그 줄에 글자로 놓는다: 나란히 놓을 때 그 폭만큼 띈다.
+                                let text = para_text_so_far(p);
+                                if f.table.shares_host_line {
+                                    f.table.host_line_lead =
+                                        text.chars().skip(p.host_text_mark).collect();
+                                }
+                                p.host_text_mark = text.chars().count();
                             }
                         }
                         if let Some(top) = blocks.last_mut() {
@@ -3885,6 +3911,34 @@ pub(crate) mod tests {
             shares(&[format!("{}{}", tbl(0), tbl(1))]),
             vec![false, false],
             "앞 표가 줄에 실리지 않음"
+        );
+
+        // 표 사이 글(빈칸)은 뒤 표에 실린다 — 런이 나뉘어도 앞 표가 닫힌 뒤부터 센다.
+        let leads = |inner: String| {
+            let xml = format!(r#"<hs:sec xmlns:hs="s" xmlns:hp="p"><hp:p>{inner}</hp:p></hs:sec>"#);
+            let mut blocks = Vec::new();
+            parse_section(&xml, &mut blocks, &mut Vec::new(), &Default::default()).unwrap();
+            blocks
+                .iter()
+                .filter_map(|b| match b {
+                    Block::Table(t) => Some(t.host_line_lead.clone()),
+                    Block::Paragraph(_) => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            leads(format!(
+                r#"<hp:run><hp:t> </hp:t>{}<hp:t>  </hp:t></hp:run><hp:run><hp:t> </hp:t>{}<hp:t> </hp:t>{}</hp:run>"#,
+                tbl(1),
+                tbl(1),
+                tbl(1)
+            )),
+            vec![String::new(), "   ".to_string(), " ".to_string()],
+            "첫 표 앞 글은 싣지 않는다(나란한 줄의 사이만)"
+        );
+        assert_eq!(
+            leads(format!(r#"<hp:run>{}{}</hp:run>"#, tbl(1), tbl(1))),
+            vec![String::new(), String::new()]
         );
     }
 

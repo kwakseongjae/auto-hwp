@@ -1211,6 +1211,7 @@ fn parse_table(el: &JsxElement) -> Result<Table> {
         shares_host_line: false,
         in_host_line: false,
         host_line_stored: false,
+        host_line_lead: String::new(),
         outer_margin_top: el
             .attrs
             .get("data-omt")

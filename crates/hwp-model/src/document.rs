@@ -887,6 +887,11 @@ pub struct Table {
     /// (a section-definition paragraph a non-Hangul writer left uncached, a converted file); the typesetter
     /// then derives the spacing from the host's paragraph shape the way Hangul does.
     pub host_line_stored: bool,
+    /// RENDER-IR ONLY (#647, never serialized): the text Hangul lays on the shared host line between the table
+    /// before this one and this one (`<hp:t>` in the same run, usually spaces). Hangul draws it as glyphs, so a
+    /// side-by-side table starts that far to the right. Set by the HWPX parser on [`Table::shares_host_line`]
+    /// tables; empty everywhere else.
+    pub host_line_lead: String,
     /// Outer vertical margins (바깥 여백, HWPUNIT) above/below the table object — the gap HWP keeps
     /// between a table and its neighbours. Lifted from the binary; 0 when unknown. Without these,
     /// consecutive tables abut with no breathing room (the "tables stuck together" artifact).

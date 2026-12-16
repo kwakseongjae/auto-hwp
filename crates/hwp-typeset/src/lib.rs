@@ -545,7 +545,7 @@ impl LayoutEngine for NaiveLayout {
             // #544 — 글 앞 · 글 뒤 표의 자리. place_doc · block_pages 와 같은 판정(LOCKSTEP).
             let floats = SectionFloatTables::of(sec);
             // #647 — 한 호스트 줄에 나란히 놓이는 표(place_doc · block_pages 와 같은 판정).
-            let mut line_tables = LineTables::of(&sec.blocks, body_w, doc);
+            let mut line_tables = LineTables::of(&sec.blocks, body_w, doc, fonts);
             // #541 — 빈 줄 감추기(place_doc · block_pages 와 같은 판정).
             let mut hider = EmptyLineHider::of(sec);
             let mut vert = 0.0f64; // page-relative vertical cursor
@@ -1456,7 +1456,7 @@ pub(crate) fn cell_block_advance(
 /// 조판한다(묶이지 않은 표는 예전처럼 본문 폭). LOCKSTEP: place_doc · NaiveLayout · block_pages 가 이 상태로 같이 민다.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct LineTable {
-    /// 줄 왼쪽에서 표 왼쪽 끝까지(바깥 왼 여백 포함).
+    /// 줄 왼쪽에서 표 왼쪽 끝까지(앞 표와의 사이 글 · 바깥 왼 여백 포함).
     pub x: f64,
     /// 표 제 폭(열 너비 합).
     pub width: f64,
@@ -1481,13 +1481,48 @@ pub(crate) struct LineTables {
     group: Option<LineGroup>,
 }
 
+/// #647 — 나란한 표 사이 글의 폭: 호스트 문단의 글자 모양(글이 든 첫 런)으로 줄 나누기와 같은 어림을 쓴다.
+fn host_line_lead_width(
+    lead: &str,
+    host: &Paragraph,
+    doc: &SemanticDoc,
+    fonts: &dyn FontMetricsProvider,
+) -> f64 {
+    if lead.is_empty() {
+        return 0.0;
+    }
+    let run = host
+        .runs
+        .iter()
+        .find(|r| {
+            r.content
+                .iter()
+                .any(|c| matches!(c, Inline::Text(t) if !t.is_empty()))
+        })
+        .or(host.runs.first());
+    let cs = run.and_then(|r| doc.char_shapes.get(r.char_shape));
+    let size = cs.map(|c| c.height).filter(|&h| h > 0).unwrap_or(1000);
+    lead.chars()
+        .map(|ch| {
+            let ch = subst_glyph(ch);
+            let font = resolved_font_key(cs, ch, fonts);
+            scaled_advance(ch, size, cs, &font, fonts)
+        })
+        .sum()
+}
+
 fn own_table_width(t: &Table) -> Option<f64> {
     (t.cols > 0 && t.col_widths.len() == t.cols && t.col_widths.iter().all(|&w| w > 0))
         .then(|| t.col_widths.iter().map(|&w| w as f64).sum())
 }
 
 impl LineTables {
-    pub(crate) fn of(blocks: &[Block], body_w: f64, doc: &SemanticDoc) -> Self {
+    pub(crate) fn of(
+        blocks: &[Block],
+        body_w: f64,
+        doc: &SemanticDoc,
+        fonts: &dyn FontMetricsProvider,
+    ) -> Self {
         let after = (0..blocks.len())
             .map(|i| table_after_advance(blocks, i, doc))
             .collect();
@@ -1530,9 +1565,32 @@ impl LineTables {
                         Block::Paragraph(_) => unreachable!("eligible blocks are tables"),
                     })
                     .collect();
-                if boxes.iter().map(|(l, w, r)| l + w + r).sum::<f64>() <= body_w {
+                let filled = boxes.iter().map(|(l, w, r)| l + w + r).sum::<f64>();
+                // 표 사이 글(대개 빈칸)의 폭. 묶을지는 표 상자만으로 정한다 — 한컴이 그 줄을 한 줄로 저장했고, 글
+                // 폭은 글꼴 어림이라 판정에 넣으면 어림 차이로 줄이 풀린다. 넘치면 남는 폭 안으로 줄인다.
+                let host = match &blocks[j] {
+                    Block::Paragraph(p) => p,
+                    Block::Table(_) => unreachable!("hosted = a paragraph follows"),
+                };
+                let leads: Vec<f64> = blocks[i..j]
+                    .iter()
+                    .map(|b| match b {
+                        Block::Table(t) => {
+                            host_line_lead_width(&t.host_line_lead, host, doc, fonts)
+                        }
+                        Block::Paragraph(_) => 0.0,
+                    })
+                    .collect();
+                let lead_sum: f64 = leads.iter().sum();
+                let fit = if lead_sum > body_w - filled && lead_sum > 0.0 {
+                    ((body_w - filled) / lead_sum).max(0.0)
+                } else {
+                    1.0
+                };
+                if filled <= body_w {
                     let mut x = 0.0;
                     for (n, (l, w, r)) in boxes.into_iter().enumerate() {
+                        x += leads[n] * fit;
                         slots[i + n] = Some(LineTable {
                             x: x + l,
                             width: w,

@@ -48,10 +48,11 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
   *(EN — Breaking: new render-only fields `Paragraph.stored_lines` and `LineSeg.from_stored`; struct-literal constructors add
   `stored_lines: Vec::new()` / `from_stored: false` or use `..Default::default()`. Rust only.)*
 
-- **`Table.shares_host_line` · `in_host_line` · `host_line_stored: bool` 필드가 늘었다 (#647).** 그리기 전용(직렬화 · JSX 동등성 밖).
-  `Table` 을 구조체 리터럴로 만드는 Rust 코드는 세 필드를 `false` 로 적거나 `..Default::default()` 를 쓴다. Rust 크레이트 전용.
-  *(EN — Breaking: new render-only fields `Table.shares_host_line`, `in_host_line`, `host_line_stored`; struct-literal constructors add
-  them as `false` or use `..Default::default()`. Rust only.)*
+- **`Table.shares_host_line` · `in_host_line` · `host_line_stored: bool` · `host_line_lead: String` 필드가 늘었다 (#647).** 그리기
+  전용(직렬화 · JSX 동등성 밖). `Table` 을 구조체 리터럴로 만드는 Rust 코드는 앞 셋을 `false`, 마지막을 `String::new()` 로 적거나
+  `..Default::default()` 를 쓴다. Rust 크레이트 전용.
+  *(EN — Breaking: new render-only fields `Table.shares_host_line`, `in_host_line`, `host_line_stored`, `host_line_lead`; struct-literal
+  constructors add them as `false` / `String::new()` or use `..Default::default()`. Rust only.)*
 
 ### 바뀜 (Changed)
 
@@ -108,8 +109,11 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 - **한 문단에 든 글자처럼 취급 표들을 그 줄에 나란히 놓는다 (#647).** 한컴은 그 표들을 줄 하나에 가로로 늘어놓고(합친 폭이 본문 폭
   안일 때) 줄 높이를 가장 큰 「표 + 바깥 위 · 아래 여백」 으로 둔다. 우리는 세로로 쌓아 쪽이 길어졌다. HWPX 파서가 둘째 표부터
   `Table::shares_host_line` 을 적고, 조판 세 걸음이 한 상태(`LineTables`)로 같이 민다. 묶인 표는 제 폭으로 조판한다. 캡션 · 틀 ·
-  떠 있는 표 · 폭 초과 · 다단 흐름은 예전처럼 쌓는다. 표 사이 공백 글자의 폭은 아직 두지 않는다.
-  *(EN — Fixed: inline tables hosted by one paragraph are laid side by side on its line when they fit the body width.)*
+  떠 있는 표 · 폭 초과 · 다단 흐름은 예전처럼 쌓는다. 표 사이 글(대개 빈칸)은 한컴처럼 그 폭만큼 띄운다 — 파서가 뒤 표에
+  `Table::host_line_lead` 로 싣고, 폭은 호스트 문단 글자 모양으로 줄 나누기와 같은 어림을 쓴다. 묶을지는 표 상자만으로 정하고(글 폭
+  어림 차이로 줄이 풀리지 않게) 글이 남는 폭을 넘으면 줄 끝에 맞춘다 — 쪽 나눔은 바뀌지 않는다(코퍼스 116건 `layout-check` 같음).
+  *(EN — Fixed: inline tables hosted by one paragraph are laid side by side on its line when they fit the body width, with the text
+  between them (usually spaces) as a horizontal gap.)*
 - **저장 줄 없는 표 호스트 줄의 간격을 문단 모양으로 셈한다 (#647).** 한컴은 호스트 줄 다음 블록을 `vertpos + vertsize + spacing` 에
   두고 spacing 은 `글자 크기 × (비율 − 1)` 이다. 호스트 문단에 저장 줄이 없으면(한컴이 아닌 도구가 남기지 않은 구역 정의 문단 · 변환된
   양식의 일부 문단) 0 이었다. HWPX 파서가 `Table::in_host_line` · `Table::host_line_stored` 를 적고, 조판이 저장 간격이 없을 때 문단
