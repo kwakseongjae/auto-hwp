@@ -26,7 +26,7 @@
 5. [docs/CLI-GUIDE.md](docs/CLI-GUIDE.md) / [docs/MCP-GUIDE.md](docs/MCP-GUIDE.md) — 터미널 바이너리 / 로컬 MCP 서버.
 6. [docs/BULK-GUIDE.md](docs/BULK-GUIDE.md) — 양식 1개 + 명단 N행 → 완성본 N부(규칙 기반, LLM 호출 0회).
 
-## npm 패키지 4종 (전부 0.0.23, Apache-2.0)
+## npm 패키지 4종 (전부 0.0.24, Apache-2.0)
 
 - `@auto-hwp/engine` — L1. wasm 엔진. 열기·조판(px)·페이지 SVG·Intent 적용·undo·export(PDF/HTML/HWPX).
   폰트 0개 번들, LLM 0, 키 0. 브라우저 **및 Node/Bun**에서 동작.

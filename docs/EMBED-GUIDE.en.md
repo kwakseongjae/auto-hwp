@@ -30,7 +30,7 @@ npm i @auto-hwp/react @auto-hwp/engine @auto-hwp/editor-core @auto-hwp/ai-protoc
 | `@auto-hwp/ai-protocol` | L2' (isomorphic) | EditRequest/Response · `buildDocContext` (prompt fencing) · validators. No fetch, no keys — shared by server and client. |
 | `@auto-hwp/react` | L3 (UI) | `<HwpWorkspace/>` + overlays. Every piece is replaceable. `peerDependencies`: react/react-dom ≥18. |
 
-`@auto-hwp/react` depends on `@auto-hwp/engine` and `@auto-hwp/editor-core` by real version (`^0.0.23`),
+`@auto-hwp/react` depends on `@auto-hwp/engine` and `@auto-hwp/editor-core` by real version (`^0.0.24`),
 so a plain registry install resolves. `@auto-hwp/ai-protocol` is installed separately because your
 server proxy imports the same module.
 
@@ -38,7 +38,7 @@ server proxy imports the same module.
 
 ## 2. Loading the wasm / worker — CDN by default, self-hosting as the override
 
-> The public stable release `0.0.23` includes the **CDN default, `onProgress`, and `prefetch()`** described
+> The public stable release `0.0.24` includes the **CDN default, `onProgress`, and `prefetch()`** described
 > here. `examples/vite-embed` deliberately keeps exercising the explicit self-hosted asset path too.
 
 ### 2.1 Default — copy nothing
@@ -66,12 +66,12 @@ const adapter = new WasmAdapter(undefined, { worker: {} });   // worker engine +
   therefore need `worker-src blob:` (§4).
 - Air-gapped / CDN-blocked deployments: go to §2.2. **The CDN is a default, not a requirement.**
 
-Current `0.0.23` uncompressed wasm size (`WASM_BYTES` in `packages/engine/cdn.js`) and historical
+Current `0.0.24` uncompressed wasm size (`WASM_BYTES` in `packages/engine/cdn.js`) and historical
 transfer baseline measured on 2026-07-30 for `@auto-hwp/engine@0.0.2`:
 
 | | |
 |---|---|
-| `0.0.23` uncompressed size (`WASM_BYTES`) | **8,838,791 B** (≈8.84 MB) |
+| `0.0.24` uncompressed size (`WASM_BYTES`) | **8,860,621 B** (≈8.86 MB) |
 | jsDelivr `content-type` / CORS (`0.0.2` measured) | `application/wasm` / `access-control-allow-origin: *`, `expose-headers: *` |
 | Transfer size (brotli, `0.0.2` measured) | **2,962,776 B** (≈2.96 MB) |
 | Uncompressed size (`0.0.2` measured) | **7,718,539 B** (≈7.72 MB) |
@@ -117,9 +117,9 @@ import wasmUrl from "@auto-hwp/engine/pkg/hwp_wasm_bg.wasm?url";
 const adapter = new WasmAdapter(wasmUrl);   // worker mode still needs worker.js served statically
 ```
 
-### 2.3 Progress + prefetch (stable 0.0.23)
+### 2.3 Progress + prefetch (stable 0.0.24)
 
-The wasm is ~8.84 MB uncompressed (`WASM_BYTES = 8,838,791 B` in `0.0.23`), so the first load is visible. Two hooks:
+The wasm is ~8.86 MB uncompressed (`WASM_BYTES = 8,860,621 B` in `0.0.24`), so the first load is visible. Two hooks:
 
 ```tsx
 const adapter = new WasmAdapter(undefined, {
@@ -158,7 +158,7 @@ useEffect(() => { requestIdleCallback(() => void adapter.prefetch()); }, [adapte
 import { HwpWorkspace, WasmAdapter } from "@auto-hwp/react";
 import "@auto-hwp/react/styles.css";               // side-effect CSS — import it once, manually
 
-const adapter = new WasmAdapter();                  // stable 0.0.23 (0.0.3+): CDN default (§2.1)
+const adapter = new WasmAdapter();                  // stable 0.0.24 (0.0.3+): CDN default (§2.1)
 
 <HwpWorkspace
   adapter={adapter}
@@ -203,7 +203,7 @@ card layout/interaction model are ours. Real products should draw their own pane
 `WorkspaceSidePanel` and take only the editing surface from this package. (SDK i18n — injectable
 message catalogs — is tracked as issue 077.)
 
-### 3.2 `HwpWorkspaceProps` reference (`0.0.23`)
+### 3.2 `HwpWorkspaceProps` reference (`0.0.24`)
 
 Definition: `HwpWorkspaceProps` in [`packages/react/src/components/HwpWorkspace.tsx`](../packages/react/src/components/HwpWorkspace.tsx) (2 required, 26 optional — 28 props total).
 
@@ -332,7 +332,7 @@ The examples install the **registry** packages by default — the same path an o
 
 ```bash
 cd examples/vite-embed
-npm install              # registry @auto-hwp/* install (current 0.0.23; example package.json declares ^0.0.5)
+npm install              # registry @auto-hwp/* install (current 0.0.24; example package.json declares ^0.0.5)
 npm run dev              # predev copies wasm/worker/fonts into public/ (self-hosted path)
 npm run test:e2e         # Playwright: upload → 8-page SVG → cell marking → mock edit → undo
 
