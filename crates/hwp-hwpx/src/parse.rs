@@ -1862,8 +1862,13 @@ pub(crate) fn parse_section(
                         // #643 — a table outside any other table: tell its host paragraph whether it sits in the
                         // host's line (the host's stored line spacing then follows the table).
                         if tbls.is_empty() {
+                            let top_level = paras.len() == 1;
                             if let Some(p) = paras.last_mut() {
-                                p.host_inline = Some(f.inline && f.table.float_placement.is_none());
+                                let inline = f.inline && f.table.float_placement.is_none();
+                                // #647 — 같은 문단의 앞 표도 그 줄에 실렸으면 이 표는 그 줄을 함께 쓴다(한컴은 나란히 놓는다).
+                                f.table.shares_host_line =
+                                    top_level && inline && p.host_inline == Some(true);
+                                p.host_inline = Some(inline);
                             }
                         }
                         if let Some(top) = blocks.last_mut() {
@@ -3824,6 +3829,42 @@ pub(crate) mod tests {
         let nested = host(1, &seg(600), "");
         let nested = host(1, &seg(960), &nested);
         assert_eq!(spacing_after(nested), vec![960, 0]);
+    }
+
+    /// #647 — 한 문단에 글자처럼 취급 표가 둘 이상이면 둘째부터 `shares_host_line`. 문단이 다르거나 떠 있는 표 · 칸 안은 아니다.
+    #[test]
+    fn inline_tables_in_one_paragraph_share_the_host_line() {
+        let tbl = |tac: u8| {
+            format!(
+                r#"<hp:tbl rowCnt="1" colCnt="1"><hp:pos treatAsChar="{tac}"/><hp:tr><hp:tc><hp:subList><hp:p><hp:run><hp:t>셀</hp:t></hp:run></hp:p></hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="1000" height="500"/></hp:tc></hp:tr></hp:tbl>"#
+            )
+        };
+        let shares = |paras: &[String]| {
+            let body: String = paras
+                .iter()
+                .map(|inner| format!(r#"<hp:p><hp:run>{inner}</hp:run></hp:p>"#))
+                .collect();
+            let xml = format!(r#"<hs:sec xmlns:hs="s" xmlns:hp="p">{body}</hs:sec>"#);
+            let mut blocks = Vec::new();
+            parse_section(&xml, &mut blocks, &mut Vec::new(), &Default::default()).unwrap();
+            blocks
+                .iter()
+                .filter_map(|b| match b {
+                    Block::Table(t) => Some(t.shares_host_line),
+                    Block::Paragraph(_) => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            shares(&[format!("{}{}{}", tbl(1), tbl(1), tbl(1))]),
+            vec![false, true, true]
+        );
+        assert_eq!(shares(&[tbl(1), tbl(1)]), vec![false, false], "문단이 다름");
+        assert_eq!(
+            shares(&[format!("{}{}", tbl(0), tbl(1))]),
+            vec![false, false],
+            "앞 표가 줄에 실리지 않음"
+        );
     }
 
     /// 표를 품었어도 **보이는 텍스트가 있으면** 앵커가 아니다 — 그 줄은 실제로 조판돼야 한다.

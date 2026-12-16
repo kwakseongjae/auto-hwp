@@ -544,6 +544,8 @@ impl LayoutEngine for NaiveLayout {
             let last_draw = crate::section_last_drawing_block(sec);
             // #544 — 글 앞 · 글 뒤 표의 자리. place_doc · block_pages 와 같은 판정(LOCKSTEP).
             let floats = SectionFloatTables::of(sec);
+            // #647 — 한 호스트 줄에 나란히 놓이는 표(place_doc · block_pages 와 같은 판정).
+            let mut line_tables = LineTables::of(&sec.blocks, body_w);
             // #541 — 빈 줄 감추기(place_doc · block_pages 와 같은 판정).
             let mut hider = EmptyLineHider::of(sec);
             let mut vert = 0.0f64; // page-relative vertical cursor
@@ -713,6 +715,15 @@ impl LayoutEngine for NaiveLayout {
                         // block_pages → lockstep. (NaiveLayout only sizes, so the frame is discarded here.)
                         let unwrapped = unwrap_frame_table(t);
                         let t = unwrapped.as_ref().map(|(it, _)| it).unwrap_or(t);
+                        // #647 — 한 호스트 줄의 둘째 표부터는 줄 위로 돌아가 나란히(LOCKSTEP: place_doc · block_pages).
+                        let entry_page = pages.len() - 1;
+                        vert = line_tables.begin(t, blk_idx, entry_page, vert, body_h, |w| {
+                            table_page_flow_row_heights(t, w, body_h, doc, fonts)
+                                .iter()
+                                .sum()
+                        });
+                        let entry = (entry_page, vert);
+                        let body_w = line_tables.width(blk_idx, body_w);
                         if vert > 0.0 {
                             vert += t.outer_margin_top.max(0) as f64;
                         }
@@ -828,7 +839,7 @@ impl LayoutEngine for NaiveLayout {
                                 page,
                             );
                         }
-                        vert += crate::table_after_advance(t);
+                        vert = line_tables.end(t, blk_idx, entry, pages.len() - 1, vert);
                     }
                 }
             }
@@ -1430,6 +1441,183 @@ pub(crate) fn cell_block_advance(
             let (top, bottom) = cell_table_host_margins(blocks, i);
             table_height(t, width, doc, fonts) + top + bottom
         }
+    }
+}
+
+/// #647 — 한 호스트 줄에 나란히 놓이는 본문 표. 한컴은 글자처럼 취급한 표 둘 이상을 품은 한 문단을 **줄 하나**에
+/// 싣는다: 표가 그 줄에 가로로 늘어서고(합친 폭이 본문 폭 안일 때), 줄 높이는 가장 큰 「표 + 바깥 위 · 아래 여백」 이다
+/// (양식 한 건: 표 두 개 5,742 · 11,124 를 품은 첫 문단의 저장 줄 `vertsize` = 2,414 + 282). 우리는 그 표를 세로로
+/// 쌓아 첫 쪽이 표 하나만큼(약 2,600) 길어졌다. HWPX 파서의 블록 순서 `[표, 표, …, 호스트 문단]` 에서 호스트 문단 앞에
+/// 사이 문단 없이 이어진 표들이 한 문단에 든 표다. 캡션 · 틀 · 떠 있는 표 · 열 너비 모름은 묶지 않는다. 묶인 표는 제 폭으로
+/// 조판한다(묶이지 않은 표는 예전처럼 본문 폭). LOCKSTEP: place_doc · NaiveLayout · block_pages 가 이 상태로 같이 민다.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct LineTable {
+    /// 줄 왼쪽에서 표 왼쪽 끝까지(바깥 왼 여백 포함).
+    pub x: f64,
+    /// 표 제 폭(열 너비 합).
+    pub width: f64,
+    /// 이 줄의 첫 표 블록.
+    pub leader: usize,
+    /// 이 줄의 마지막 표 — 호스트 줄 간격(`source_anchor_spacing_after`)은 여기 뒤에 더한다.
+    pub last: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct LineGroup {
+    page: usize,
+    top: f64,
+    end: f64,
+}
+
+/// 한 구역의 [`LineTable`] 자리와 지금 놓고 있는 줄.
+pub(crate) struct LineTables {
+    slots: Vec<Option<LineTable>>,
+    group: Option<LineGroup>,
+}
+
+fn own_table_width(t: &Table) -> Option<f64> {
+    (t.cols > 0 && t.col_widths.len() == t.cols && t.col_widths.iter().all(|&w| w > 0))
+        .then(|| t.col_widths.iter().map(|&w| w as f64).sum())
+}
+
+impl LineTables {
+    pub(crate) fn of(blocks: &[Block], body_w: f64) -> Self {
+        let mut slots = vec![None; blocks.len()];
+        let eligible = |b: &Block| match b {
+            Block::Table(t) => {
+                !table_floats_over_text(t)
+                    && t.caption.is_none()
+                    && unwrap_frame_table(t).is_none()
+                    && own_table_width(t).is_some()
+            }
+            Block::Paragraph(_) => false,
+        };
+        let shares = |b: &Block| matches!(b, Block::Table(t) if t.shares_host_line);
+        let mut i = 0;
+        while i < blocks.len() {
+            if !eligible(&blocks[i]) {
+                i += 1;
+                continue;
+            }
+            // 줄의 첫 표 다음으로, 같은 호스트 줄을 함께 쓴다고 파서가 적은 표만 잇는다.
+            let mut j = i + 1;
+            while j < blocks.len() && eligible(&blocks[j]) && shares(&blocks[j]) {
+                j += 1;
+            }
+            let hosted = matches!(
+                blocks.get(j),
+                Some(Block::Paragraph(p))
+                    if p.is_table_anchor && p.provenance.source == Some(SourceFormat::Hwpx)
+            );
+            if hosted && j - i >= 2 {
+                let boxes: Vec<(f64, f64, f64)> = blocks[i..j]
+                    .iter()
+                    .map(|b| match b {
+                        Block::Table(t) => (
+                            t.outer_margin_left.max(0) as f64,
+                            own_table_width(t).unwrap_or(body_w),
+                            t.outer_margin_right.max(0) as f64,
+                        ),
+                        Block::Paragraph(_) => unreachable!("eligible blocks are tables"),
+                    })
+                    .collect();
+                if boxes.iter().map(|(l, w, r)| l + w + r).sum::<f64>() <= body_w {
+                    let mut x = 0.0;
+                    for (n, (l, w, r)) in boxes.into_iter().enumerate() {
+                        slots[i + n] = Some(LineTable {
+                            x: x + l,
+                            width: w,
+                            leader: i,
+                            last: i + n + 1 == j,
+                        });
+                        x += l + w + r;
+                    }
+                }
+            }
+            i = j;
+        }
+        Self { slots, group: None }
+    }
+
+    pub(crate) fn slot(&self, blk: usize) -> Option<LineTable> {
+        self.slots.get(blk).copied().flatten()
+    }
+
+    /// 표를 조판할 폭 — 줄에 묶인 표는 제 폭, 아니면 본문 폭.
+    pub(crate) fn width(&self, blk: usize, body_w: f64) -> f64 {
+        self.slot(blk).map_or(body_w, |s| s.width)
+    }
+
+    /// 표를 놓기 전 세로 커서. 줄의 둘째 표부터는 줄 위(첫 표를 놓기 전 커서)로 돌아간다 — 같은 쪽이고 그 자리에서
+    /// 행이 모두 들어갈 때만(`rows` = 제 폭의 행 높이 합). 아니면 그 줄을 풀고 예전처럼 아래에 쌓는다.
+    pub(crate) fn begin(
+        &mut self,
+        t: &Table,
+        blk: usize,
+        page: usize,
+        vert: f64,
+        body_h: f64,
+        rows: impl FnOnce(f64) -> f64,
+    ) -> f64 {
+        let Some(s) = self.slot(blk) else {
+            return vert;
+        };
+        if s.leader == blk {
+            self.group = None;
+            return vert;
+        }
+        match self.group {
+            Some(g) if g.page == page => {
+                let top = if g.top > 0.0 {
+                    g.top + t.outer_margin_top.max(0) as f64
+                } else {
+                    g.top
+                };
+                if top + rows(s.width) <= body_h {
+                    g.top
+                } else {
+                    self.group = None;
+                    vert
+                }
+            }
+            _ => {
+                self.group = None;
+                vert
+            }
+        }
+    }
+
+    /// 표를 놓은 뒤 세로 커서(`vert` = 표 아래 끝). 묶이지 않은 표는 [`table_after_advance`] 그대로. 묶인 표는 줄의 가장
+    /// 낮은 「표 + 바깥 아래 여백」 까지, 줄의 마지막 표면 거기에 호스트 줄 간격을 더한다. `entry` = 이 표를 놓기 전
+    /// (`begin` 이 돌려준 커서, 그때 쪽).
+    pub(crate) fn end(
+        &mut self,
+        t: &Table,
+        blk: usize,
+        entry: (usize, f64),
+        page: usize,
+        vert: f64,
+    ) -> f64 {
+        let Some(s) = self.slot(blk) else {
+            return vert + table_after_advance(t);
+        };
+        let bottom = vert + t.outer_margin_bottom.max(0) as f64;
+        let mut out = bottom;
+        if s.leader == blk {
+            self.group = (page == entry.0).then_some(LineGroup {
+                page,
+                top: entry.1,
+                end: bottom,
+            });
+        } else if let Some(g) = self.group.as_mut() {
+            g.end = g.end.max(bottom);
+            out = g.end;
+        }
+        if s.last {
+            out += t.source_anchor_spacing_after as f64;
+            self.group = None;
+        }
+        out
     }
 }
 

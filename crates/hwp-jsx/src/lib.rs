@@ -1208,6 +1208,7 @@ fn parse_table(el: &JsxElement) -> Result<Table> {
         col_widths_edited: false,
         row_heights_edited: false,
         lines_reflowed: false,
+        shares_host_line: false,
         outer_margin_top: el
             .attrs
             .get("data-omt")

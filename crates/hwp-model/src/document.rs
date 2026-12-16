@@ -873,6 +873,11 @@ pub struct Table {
     /// [`Table::col_widths_edited`] — a column inserted or deleted, the page layout (body width) changed.
     /// See [`Table::widths_reflowed`].
     pub lines_reflowed: bool,
+    /// RENDER-IR ONLY (#647, never serialized): this 글자처럼 취급(treat-as-char) table sits in the SAME host
+    /// line as the table right before it — one `<hp:p>` holds both (HWPX block order `[표, 표, 호스트]`). Hangul
+    /// lays such tables side by side on that line when they fit its width. Set by the HWPX parser for every
+    /// inline table after the first in a top-level host paragraph; `false` everywhere else.
+    pub shares_host_line: bool,
     /// Outer vertical margins (바깥 여백, HWPUNIT) above/below the table object — the gap HWP keeps
     /// between a table and its neighbours. Lifted from the binary; 0 when unknown. Without these,
     /// consecutive tables abut with no breathing room (the "tables stuck together" artifact).
