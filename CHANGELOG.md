@@ -48,6 +48,11 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
   *(EN — Breaking: new render-only fields `Paragraph.stored_lines` and `LineSeg.from_stored`; struct-literal constructors add
   `stored_lines: Vec::new()` / `from_stored: false` or use `..Default::default()`. Rust only.)*
 
+- **`Table.shares_host_line: bool` 필드가 늘었다 (#647).** 그리기 전용(직렬화 · JSX 동등성 밖). `Table` 을 구조체 리터럴로 만드는 Rust
+  코드는 `shares_host_line: false` 를 적거나 `..Default::default()` 를 쓴다. Rust 크레이트 전용.
+  *(EN — Breaking: new render-only field `Table.shares_host_line`; struct-literal constructors add `shares_host_line: false` or use
+  `..Default::default()`. Rust only.)*
+
 ### 바뀜 (Changed)
 
 - **편집하지 않은 HWPX 칸 문단은 한컴이 저장한 줄이 더 적으면 그 줄에서 끊는다 (#645).** 이 엔진의 글자 폭이 한컴보다 넓어
@@ -84,6 +89,30 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
   *(EN — Changed: the HWPX parser now keeps Hangul's stored line spacing of an empty top-level host paragraph whose table sits in its line
   (`treatAsChar="1"`) as `Table::source_anchor_spacing_after`, the same field the .hwp lift fills from stored-line evidence, so the
   typesetter leaves that gap after the table as Hangul does. Wrap-around tables, files without stored lines and cell hosts are unchanged.)*
+
+### 고침 (Fixed)
+
+- **`hp:switch` 없이 적은 문단 여백 · 고정 줄 간격을 2배 단위로 읽는다 (#647).** 한컴은 `hp:case`(2016 HwpUnitChar)에 실값 V 를,
+  레거시 `hp:default` 에 HWP5 이진과 같은 2V 를 적는다. `hp:switch` 없이 `<hh:margin>` 만 둔 파일(한컴이 아닌 도구가 만든 HWPX)도
+  2V 인데 실값으로 읽어 문단 간격 · 들여쓰기 · 좌우 여백 · 고정 줄 간격이 두 배였다(비공개 보도자료 한 건: `next="600"` 문단 다음
+  문단이 한컴 저장 줄로 300 아래). 상류 rhwp 와 같은 규칙. 비율(PERCENT)은 그대로.
+  *(EN — Fixed: paragraph margins and non-percent line spacing written outside `hp:switch` (legacy 2× unit, as in `hp:default`)
+  are halved, matching Hangul and upstream rhwp.)*
+- **본문 표 호스트 줄의 음수 저장 간격도 적용한다 (#647).** 비율 100 % 아래 호스트 줄(예: 60 %)의 간격은 음수(글자 크기 × (비율 − 1))
+  라 한컴은 다음 블록을 표 아래 여백 안에서 시작한다. #643 은 양수만 실었다. .hwp 경로가 싣던 음수 간격도 이제 적용된다
+  (`table_after_advance` — 조판 세 걸음 한 함수).
+  *(EN — Fixed: a negative stored host-line spacing after a body table is applied too.)*
+- **칸의 마지막 문단 아래 간격은 칸 높이에 넣지 않는다 (#647).** 한컴 양식 · 공공 문서에서 마지막 문단에 아래 간격이 있고 높이가
+  내용으로 정해지는 13칸이 모두 「마지막 줄 아래 + 칸 위아래 여백」 과 같았다. 더하면 그 행이 간격만큼 자랐다.
+  *(EN — Fixed: a cell's last paragraph's space-after no longer adds to the row height.)*
+- **한 문단에 든 글자처럼 취급 표들을 그 줄에 나란히 놓는다 (#647).** 한컴은 그 표들을 줄 하나에 가로로 늘어놓고(합친 폭이 본문 폭
+  안일 때) 줄 높이를 가장 큰 「표 + 바깥 위 · 아래 여백」 으로 둔다. 우리는 세로로 쌓아 쪽이 길어졌다. HWPX 파서가 둘째 표부터
+  `Table::shares_host_line` 을 적고, 조판 세 걸음이 한 상태(`LineTables`)로 같이 민다. 묶인 표는 제 폭으로 조판한다. 캡션 · 틀 ·
+  떠 있는 표 · 폭 초과 · 다단 흐름은 예전처럼 쌓는다. 표 사이 공백 글자의 폭은 아직 두지 않는다.
+  *(EN — Fixed: inline tables hosted by one paragraph are laid side by side on its line when they fit the body width.)*
+- #647 네 고침의 실측: 한컴 PDF 28쌍 · 조판 오라클 82건은 #643+#645 판과 같다(닿는 문서가 없다). 앱 양식 원본 20건 중 한 건(한 문단에
+  표 둘)이 7 → 6쪽(한컴 6). 비공개 보도자료 한 건의 1쪽 머리 구간 초과는 2,657 → 457 HWPUNIT 로 줄었지만 아직 5쪽이다(한컴 4) — 남은
+  것은 저장 줄 없는 첫 문단(구역 정의 문단)의 음수 간격과 쪽 맨 위 표의 위 여백이다.
 
 ---
 
