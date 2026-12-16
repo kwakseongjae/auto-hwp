@@ -40,6 +40,12 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 아직 릴리스되지 않은 사용자 가시 변경은 여기에 기록한다.
 
+---
+
+## [0.0.27] — 2026-12-16
+
+4패키지(`@auto-hwp/engine` · `editor-core` · `ai-protocol` · `react`) lockstep. **JS 표면의 파괴 변경은 없다** — 아래 파괴 변경은 Rust 크레이트 전용(그리기 · 조판 전용 필드)이고 그리기 IR 스키마(3)는 그대로다. 새로 `@auto-hwp/engine/lean`(HWPX 전용 가벼운 엔진)이 생겼고, 표 머리 · 나란한 표 · 호스트 줄 간격 조판과 `.hwp` → HWPX 변환의 표 호스트 문단 모양이 한컴에 가까워졌다.
+
 ### 파괴 변경 (Breaking)
 
 - **`Paragraph.stored_lines: Vec<StoredLine>` · `LineSeg.from_stored: bool` · `Table.lines_reflowed: bool` 필드가 늘었다 (#645).** 셋 다
