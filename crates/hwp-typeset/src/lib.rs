@@ -1785,6 +1785,25 @@ pub(crate) fn host_line_spacing(
         {
             derived_host_line_spacing(host, doc)
         }
+        // 편집 연산이 넣은 표(감싸는 문단 모양을 스스로 가진다)는 다시 열면 그 감싸는 문단이 호스트 앵커로 뒤따라와 위와 같이
+        // 셈한다 — 메모리에는 그 앵커가 없으니 같은 값을 표 자신의 문단 모양과 문서 끝 글자 크기로 셈한다.
+        _ if outer.in_host_line
+            && !outer.host_line_stored
+            && stores
+            && outer.holder_para_shape.is_some() =>
+        {
+            let size = blocks
+                .iter()
+                .rev()
+                .find_map(|b| match b {
+                    Block::Paragraph(p) => p.runs.last().map(|r| r.char_shape),
+                    Block::Table(_) => None,
+                })
+                .and_then(|i| doc.char_shapes.get(i))
+                .map(|c| c.height.max(0))
+                .unwrap_or(0);
+            derived_spacing(outer.holder_para_shape.unwrap_or(0), size, doc)
+        }
         _ => t.source_anchor_spacing_after as f64,
     };
     // 아래 캡션이 있는 표는 음수 간격으로 캡션 위까지 끌어올리지 않는다(캡션 붙은 호스트 줄의 한컴 근거가 없다).
@@ -1809,12 +1828,6 @@ pub(crate) fn stores_host_lines(doc: &SemanticDoc) -> bool {
 /// 저장 줄 없는 호스트 줄 간격 — 비율 줄 간격 `글자 크기 × (비율 − 1)`. 글자 크기는 호스트 런들 가운데 가장 큰 것(한 줄의
 /// 높이는 그 줄의 가장 큰 글자가 정한다 — 구역 정의 런과 표 런이 나뉘어도 같은 값). 비율이 아니거나 글자 크기를 모르면 0.
 fn derived_host_line_spacing(host: &Paragraph, doc: &SemanticDoc) -> f64 {
-    let Some(shape) = doc.para_shapes.get(host.para_shape) else {
-        return 0.0;
-    };
-    if shape.line_spacing_type != LineSpacingType::Percent || shape.line_spacing_value <= 0 {
-        return 0.0;
-    }
     let size = host
         .runs
         .iter()
@@ -1822,6 +1835,16 @@ fn derived_host_line_spacing(host: &Paragraph, doc: &SemanticDoc) -> f64 {
         .map(|c| c.height.max(0))
         .max()
         .unwrap_or(0);
+    derived_spacing(host.para_shape, size, doc)
+}
+
+fn derived_spacing(para_shape: usize, size: i32, doc: &SemanticDoc) -> f64 {
+    let Some(shape) = doc.para_shapes.get(para_shape) else {
+        return 0.0;
+    };
+    if shape.line_spacing_type != LineSpacingType::Percent || shape.line_spacing_value <= 0 {
+        return 0.0;
+    }
     (size as f64) * (shape.line_spacing_value - 100) as f64 / 100.0
 }
 

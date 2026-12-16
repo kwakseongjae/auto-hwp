@@ -9330,6 +9330,16 @@ mod tests {
             .collect();
         assert_eq!(tables[0].y, tables[1].y, "같은 줄");
         assert!(tables[0].h > tables[1].h);
+        let after = out.pages[0]
+            .blocks
+            .iter()
+            .find(|b| b.block == 6)
+            .expect("뒤 글 첫 줄");
+        assert_eq!(
+            after.y,
+            tables[0].y + tables[0].h + 300.0,
+            "다음 블록은 첫 표 아래 끝 + 아래 여백"
+        );
 
         // 줄 첫 표가 통째로 다음 쪽으로 넘어가면 둘째 표도 그 쪽 맨 위에 나란히 놓인다.
         let one_line = place_doc(&doc_with_page(line(1, 1), 60_000), &ApproxFontMetrics);
@@ -9389,6 +9399,134 @@ mod tests {
             .nth(1)
             .unwrap();
         assert_eq!(second.0, second.1, "풀린 표는 줄 왼쪽");
+    }
+
+    /// #647 — 표 뒤 간격의 네 갈래(저장 음수 · 저장 양수 · 저장 줄 없는 호스트의 문단 모양 셈 · 1×1 틀 안쪽 아래 여백)가 쪽 경계
+    /// 어디에 걸려도 세 조판 걸음(place_doc · NaiveLayout · block_pages)의 쪽 수가 같고, 쪽이 넉넉할 때 뒤 글은 표 아래 끝에서
+    /// 그 간격만큼 떨어진 자리에서 시작한다.
+    #[test]
+    fn table_after_spacing_kinds_stay_in_lockstep_across_a_page_boundary() {
+        use crate::LayoutEngine;
+
+        let anchor = || {
+            Block::Paragraph(Paragraph {
+                is_table_anchor: true,
+                para_shape: 1,
+                runs: vec![Run {
+                    char_shape: 1,
+                    ..Default::default()
+                }],
+                provenance: Provenance {
+                    source: Some(SourceFormat::Hwpx),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        };
+        let stored = |bottom: i32, spacing: i32| {
+            let mut t = table_with_margins(0, bottom);
+            t.in_host_line = true;
+            t.host_line_stored = true;
+            t.source_anchor_spacing_after = spacing;
+            t
+        };
+        let frame = || {
+            let mut inner = one_cell_table(0);
+            inner.rows = 2;
+            inner.cells.push(Cell {
+                row: 1,
+                col: 0,
+                blocks: vec![Block::Paragraph(para("나"))],
+                ..Default::default()
+            });
+            inner.outer_margin_bottom = 700;
+            let mut frame = one_cell_table(0);
+            frame.cells[0].blocks = vec![Block::Table(inner)];
+            assert!(crate::unwrap_frame_table(&frame).is_some(), "전제: 틀");
+            frame
+        };
+        let unstored = || {
+            let mut t = table_with_margins(0, 0);
+            t.in_host_line = true;
+            t
+        };
+        // (이름, 표 앞 표지 표, 그 표, 기대 간격)
+        let cases: Vec<(&str, Option<Table>, Table, f64)> = vec![
+            ("저장 음수", None, stored(283, -600), 283.0 - 600.0),
+            ("저장 양수", None, stored(300, 700), 1_000.0),
+            ("문단 모양 셈", Some(stored(0, 300)), unstored(), -600.0),
+            ("틀 안쪽 아래 여백", None, frame(), 700.0),
+        ];
+        for (name, lead, table, expected) in cases {
+            let build = |height: i32| {
+                let mut blocks: Vec<Block> =
+                    (0..3).map(|_| Block::Paragraph(para("앞 글"))).collect();
+                if let Some(lead) = lead.clone() {
+                    blocks.push(Block::Table(lead));
+                    blocks.push(anchor());
+                }
+                blocks.push(Block::Table(table.clone()));
+                blocks.push(anchor());
+                blocks.extend((0..3).map(|_| Block::Paragraph(para("뒤 글"))));
+                let mut doc = doc_with_page(blocks, height);
+                doc.char_shapes.push(CharShape {
+                    height: 1_500,
+                    ..Default::default()
+                });
+                doc.para_shapes.push(ParaShape {
+                    line_spacing_type: LineSpacingType::Percent,
+                    line_spacing_value: 60,
+                    ..Default::default()
+                });
+                doc
+            };
+            let mut seen = std::collections::BTreeSet::new();
+            for height in (3_000..14_000).step_by(100) {
+                let doc = build(height);
+                let placed = place_doc(&doc, &ApproxFontMetrics).pages.len();
+                let naive = crate::NaiveLayout
+                    .layout(&doc, &ApproxFontMetrics)
+                    .unwrap()
+                    .pages
+                    .len();
+                let walked = block_pages(&doc, &ApproxFontMetrics)[0]
+                    .iter()
+                    .max()
+                    .map_or(1, |p| p + 1);
+                assert_eq!(
+                    (placed, naive),
+                    (walked, walked),
+                    "{name}: LOCKSTEP · 쪽 높이 {height}"
+                );
+                seen.insert(placed);
+            }
+            assert!(seen.len() >= 2, "{name}: 쪽 경계를 지나야 한다: {seen:?}");
+            // 쪽이 넉넉할 때: 뒤 글 첫 줄은 마지막 표 아래 끝에서 기대 간격만큼 떨어진다.
+            let doc = build(60_000);
+            let out = place_doc(&doc, &ApproxFontMetrics);
+            let tables: Vec<_> = out.pages[0]
+                .tables
+                .iter()
+                .filter(|t| t.ancestors.is_empty())
+                .collect();
+            let last = tables.last().expect("table");
+            let after_block = doc.sections[0]
+                .blocks
+                .iter()
+                .rposition(|b| matches!(b, Block::Paragraph(p) if !p.is_table_anchor && p.runs.iter().any(|r| r.content.iter().any(|i| matches!(i, Inline::Text(t) if t == "뒤 글")))))
+                .map(|i| i - 2)
+                .expect("뒤 글");
+            let after = out.pages[0]
+                .blocks
+                .iter()
+                .find(|b| b.block == after_block)
+                .expect("뒤 글 첫 줄");
+            assert_eq!(
+                after.y - (last.y + last.h),
+                expected,
+                "{name}: 표 아래 간격"
+            );
+        }
     }
 
     /// #647 — 음수 간격이 커도 커서는 쪽 맨 위(0) 아래로 가지 않는다: 다음 표는 여전히 「쪽 맨 위가 아닌」 표라 위 여백을 받는다.

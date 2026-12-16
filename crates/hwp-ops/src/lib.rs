@@ -2589,6 +2589,13 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
                     t.host_line_lead.clear();
                 }
             }
+            // 글자처럼 취급을 켜면 다시 열 때 파서가 이 표를 호스트 줄에 실린 표(저장 줄 없음)로 읽는다 — 메모리도 같게.
+            if props.treat_as_char == Some(true) && path.is_empty() {
+                if let Some(Block::Table(t)) = section_mut(doc, *section)?.blocks.get_mut(*index) {
+                    t.in_host_line = true;
+                    t.host_line_stored = false;
+                }
+            }
             // #647 — 줄에서 빠진 표 바로 뒤 표는 더 이상 그 줄을 함께 쓰지 않는다(파서와 같은 판정).
             if props.treat_as_char == Some(false) && path.is_empty() {
                 if let Some(Block::Table(next)) = section_mut(doc, *section)?.blocks.get_mut(*index + 1) {
@@ -2664,6 +2671,10 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
             set_cell_para_shape(&mut table.cells, cell_para);
             table.holder_para_shape = Some(holder_para_shape(doc));
             table.treat_as_char = opts.treat_as_char;
+            // 글자처럼 취급 표는 다시 열면 호스트 줄에 실린 표(저장 줄 없음)로 읽힌다 — 메모리도 같게.
+            if opts.treat_as_char != Some(false) {
+                table.in_host_line = true;
+            }
             if let Some(ratios) = &opts.col_widths {
                 table.col_widths = scale_col_widths(ratios, table.cols, text_w)?;
             }

@@ -4150,6 +4150,56 @@ mod tests {
         assert!(crate::export::validate_open_safety(&out).ok);
     }
 
+    /// 표 캡션(과 머리말 · 꼬리말 · 각주가 같은 `emit_blocks` 를 지난다) 안의 뺀 표 앵커도 모양을 감싸는 문단에 넘긴다.
+    #[test]
+    fn a_dropped_anchor_inside_a_caption_lends_its_paragraph_shape() {
+        let inner = |shape: usize| {
+            vec![
+                Block::Paragraph(Paragraph {
+                    para_shape: shape,
+                    is_table_anchor: true,
+                    provenance: Provenance {
+                        source: Some(SourceFormat::Hwp5),
+                        raw: None,
+                    },
+                    ..Default::default()
+                }),
+                Block::Table(Table {
+                    rows: 1,
+                    cols: 1,
+                    ..Default::default()
+                }),
+            ]
+        };
+        let outer = Block::Table(Table {
+            rows: 1,
+            cols: 1,
+            caption: Some(TableCaption {
+                position: TableCaptionPosition::Bottom,
+                blocks: inner(6),
+                spacing: 0,
+                width: 0,
+                max_width: 0,
+                include_margin: false,
+            }),
+            ..Default::default()
+        });
+        let EmitBlock::Table(t) = project_block(&outer) else {
+            panic!("table")
+        };
+        let holders: Vec<Option<usize>> = t
+            .caption
+            .expect("caption")
+            .content
+            .into_iter()
+            .filter_map(|b| match b {
+                EmitBlock::Table(t) => Some(t.holder_para),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(holders, vec![Some(6)]);
+    }
+
     /// 뺀 표 앵커 문단의 모양이 그 표들을 감싸는 문단 모양이 된다 — .hwp 순서(앵커가 앞)와 HWPX 순서(앵커가 뒤) 모두.
     /// 글 문단이 끼면 앞 앵커는 끊기고, 이미 감싸는 모양을 가진 표(넣은 표)는 제 것을 지킨다.
     #[test]

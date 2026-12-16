@@ -1896,8 +1896,14 @@ pub(crate) fn parse_section(
                                 // #647 — 앞 표와 이 표 사이의 글(대개 빈칸)은 한컴이 그 줄에 글자로 놓는다: 나란히 놓을 때 그 폭만큼 띈다.
                                 let text = para_text_so_far(p);
                                 if f.table.shares_host_line {
-                                    f.table.host_line_lead =
+                                    let lead: String =
                                         text.chars().skip(p.host_text_mark).collect();
+                                    // 두 표 사이 강제 줄바꿈(`<hp:lineBreak/>`)이면 뒤 표는 다음 줄 — 나란히 놓지 않는다.
+                                    if lead.contains('\n') {
+                                        f.table.shares_host_line = false;
+                                    } else {
+                                        f.table.host_line_lead = lead;
+                                    }
                                 }
                                 p.host_text_mark = text.chars().count();
                             }
@@ -3963,6 +3969,26 @@ pub(crate) mod tests {
         assert_eq!(
             leads(format!(r#"<hp:run>{}{}</hp:run>"#, tbl(1), tbl(1))),
             vec![String::new(), String::new()]
+        );
+        // 두 표 사이가 강제 줄바꿈이면 뒤 표는 다음 줄이라 줄을 함께 쓰지 않는다.
+        let xml = format!(
+            r#"<hs:sec xmlns:hs="s" xmlns:hp="p"><hp:p><hp:run>{}<hp:lineBreak/>{}</hp:run></hp:p></hs:sec>"#,
+            tbl(1),
+            tbl(1)
+        );
+        let mut blocks = Vec::new();
+        parse_section(&xml, &mut blocks, &mut Vec::new(), &Default::default()).unwrap();
+        let shares: Vec<(bool, String)> = blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Table(t) => Some((t.shares_host_line, t.host_line_lead.clone())),
+                Block::Paragraph(_) => None,
+            })
+            .collect();
+        assert_eq!(
+            shares,
+            vec![(false, String::new()), (false, String::new())],
+            "줄바꿈 사이 두 표"
         );
     }
 
