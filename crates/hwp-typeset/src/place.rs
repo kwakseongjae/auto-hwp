@@ -603,7 +603,7 @@ pub fn place_doc(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDo
         // #544 — 글 앞 · 글 뒤 표의 자리. NaiveLayout · block_pages 와 같은 판정(LOCKSTEP).
         let floats = crate::SectionFloatTables::of(sec);
         // #647 — 한 호스트 줄에 나란히 놓이는 표(NaiveLayout · block_pages 와 같은 판정).
-        let mut line_tables = crate::LineTables::of(&sec.blocks, body_w);
+        let mut line_tables = crate::LineTables::of(&sec.blocks, body_w, doc);
         // #541 — 빈 줄 감추기(NaiveLayout · block_pages 와 같은 판정).
         let mut hider = crate::EmptyLineHider::of(sec);
         // 쪽 아래를 넘은 떠 있는 표의 나머지 행 — 구역을 다 놓은 뒤 다음 쪽들 맨 위에 그린다.
@@ -1178,7 +1178,11 @@ fn place_doc_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Plac
                             });
                         }
                     }
-                    flow.add(crate::table_after_advance(table));
+                    flow.add(crate::table_after_advance(
+                        &section.blocks,
+                        block_index,
+                        doc,
+                    ));
                     started = true;
                 }
             }
@@ -1310,7 +1314,7 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
         let floats = crate::SectionFloatTables::of(sec);
         let mut float_page: Vec<Option<usize>> = vec![None; sec.blocks.len()];
         // #647 — 한 호스트 줄에 나란히 놓이는 표(NaiveLayout · place_doc 과 같은 판정).
-        let mut line_tables = crate::LineTables::of(&sec.blocks, body_w);
+        let mut line_tables = crate::LineTables::of(&sec.blocks, body_w, doc);
         // #541 — 빈 줄 감추기(NaiveLayout · place_doc 과 같은 판정).
         let mut hider = crate::EmptyLineHider::of(sec);
         for (blk_idx, block) in sec.blocks.iter().enumerate() {
@@ -1855,7 +1859,11 @@ fn block_pages_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Ve
                             &mut page_index,
                         );
                     }
-                    flow.add(crate::table_after_advance(table));
+                    flow.add(crate::table_after_advance(
+                        &section.blocks,
+                        block_index,
+                        doc,
+                    ));
                     started = true;
                 }
             }
@@ -9050,6 +9058,78 @@ mod tests {
                 ..Default::default()
             }),
         ]));
+    }
+
+    /// #647 — 저장 줄 없는 호스트 줄(구역 정의 문단 등)의 간격은 문단 모양으로 셈한다: 비율 60 % · 글자 1,500 이면
+    /// −600. 문서에 저장된 호스트 줄이 하나도 없으면(변환 · 합성) 셈하지 않는다(0).
+    #[test]
+    fn an_unstored_host_line_derives_its_spacing_from_the_paragraph_shape() {
+        let host = |para_shape: usize| {
+            Block::Paragraph(Paragraph {
+                is_table_anchor: true,
+                para_shape,
+                runs: vec![Run {
+                    char_shape: 1,
+                    ..Default::default()
+                }],
+                provenance: Provenance {
+                    source: Some(SourceFormat::Hwpx),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        };
+        let table = |stored: bool, spacing: i32| {
+            let mut t = table_with_margins(0, 0);
+            t.in_host_line = true;
+            t.host_line_stored = stored;
+            t.source_anchor_spacing_after = spacing;
+            t
+        };
+        let doc_of = |blocks| {
+            let mut doc = doc_with(blocks);
+            doc.char_shapes.push(CharShape {
+                height: 1_500,
+                ..Default::default()
+            });
+            doc.para_shapes.push(ParaShape {
+                line_spacing_type: LineSpacingType::Percent,
+                line_spacing_value: 60,
+                ..Default::default()
+            });
+            doc
+        };
+        let gap = |doc: &SemanticDoc| {
+            let tops = top_level_table_tops(doc);
+            tops[1].0 - (tops[0].0 + tops[0].1)
+        };
+        // 첫 표는 저장 줄 없음, 둘째 표는 저장 줄(간격 300)이 있는 문서 → 첫 표 뒤 −600
+        let mixed = doc_of(vec![
+            Block::Table(table(false, 0)),
+            host(1),
+            Block::Table(table(true, 300)),
+            host(1),
+            Block::Table(table(true, 0)),
+            host(1),
+        ]);
+        assert_eq!(gap(&mixed), -600.0, "글자 1,500 × (60 % − 100 %)");
+        assert_eq!(
+            crate::table_after_advance(&mixed.sections[0].blocks, 0, &mixed),
+            -600.0
+        );
+        assert_eq!(
+            crate::table_after_advance(&mixed.sections[0].blocks, 2, &mixed),
+            300.0,
+            "저장 줄이 있으면 저장 간격"
+        );
+        // 저장 호스트 줄이 하나도 없는 문서는 셈하지 않는다
+        let unstored = doc_of(vec![
+            Block::Table(table(false, 0)),
+            host(1),
+            Block::Table(table(false, 0)),
+            host(1),
+        ]);
+        assert_eq!(gap(&unstored), 0.0);
     }
 
     /// #647 — 호스트 줄 간격이 음수(비율 100 % 아래)면 다음 표는 앞 표의 아래 여백 안으로 당겨진다. 0 으로 자르던 때는

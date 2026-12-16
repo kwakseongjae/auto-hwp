@@ -545,7 +545,7 @@ impl LayoutEngine for NaiveLayout {
             // #544 — 글 앞 · 글 뒤 표의 자리. place_doc · block_pages 와 같은 판정(LOCKSTEP).
             let floats = SectionFloatTables::of(sec);
             // #647 — 한 호스트 줄에 나란히 놓이는 표(place_doc · block_pages 와 같은 판정).
-            let mut line_tables = LineTables::of(&sec.blocks, body_w);
+            let mut line_tables = LineTables::of(&sec.blocks, body_w, doc);
             // #541 — 빈 줄 감추기(place_doc · block_pages 와 같은 판정).
             let mut hider = EmptyLineHider::of(sec);
             let mut vert = 0.0f64; // page-relative vertical cursor
@@ -1028,7 +1028,11 @@ fn layout_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> LayoutR
                             page,
                         );
                     }
-                    flow.add(crate::table_after_advance(table));
+                    flow.add(crate::table_after_advance(
+                        &section.blocks,
+                        block_index,
+                        doc,
+                    ));
                 }
             }
         }
@@ -1472,6 +1476,8 @@ struct LineGroup {
 /// 한 구역의 [`LineTable`] 자리와 지금 놓고 있는 줄.
 pub(crate) struct LineTables {
     slots: Vec<Option<LineTable>>,
+    /// 표마다 [`table_after_advance`](표가 아닌 블록은 0).
+    after: Vec<f64>,
     group: Option<LineGroup>,
 }
 
@@ -1481,7 +1487,10 @@ fn own_table_width(t: &Table) -> Option<f64> {
 }
 
 impl LineTables {
-    pub(crate) fn of(blocks: &[Block], body_w: f64) -> Self {
+    pub(crate) fn of(blocks: &[Block], body_w: f64, doc: &SemanticDoc) -> Self {
+        let after = (0..blocks.len())
+            .map(|i| table_after_advance(blocks, i, doc))
+            .collect();
         let mut slots = vec![None; blocks.len()];
         let eligible = |b: &Block| match b {
             Block::Table(t) => {
@@ -1536,7 +1545,11 @@ impl LineTables {
             }
             i = j;
         }
-        Self { slots, group: None }
+        Self {
+            slots,
+            after,
+            group: None,
+        }
     }
 
     pub(crate) fn slot(&self, blk: usize) -> Option<LineTable> {
@@ -1598,8 +1611,9 @@ impl LineTables {
         page: usize,
         vert: f64,
     ) -> f64 {
+        let after = self.after.get(blk).copied().unwrap_or(0.0);
         let Some(s) = self.slot(blk) else {
-            return vert + table_after_advance(t);
+            return vert + after;
         };
         let bottom = vert + t.outer_margin_bottom.max(0) as f64;
         let mut out = bottom;
@@ -1614,21 +1628,74 @@ impl LineTables {
             out = g.end;
         }
         if s.last {
-            out += t.source_anchor_spacing_after as f64;
+            // 줄 끝 = 가장 낮은 표 + 아래 여백, 그 뒤 호스트 줄 간격(마지막 표의 `after` − 제 아래 여백).
+            out += after - t.outer_margin_bottom.max(0) as f64;
             self.group = None;
         }
         out
     }
 }
 
-/// #643 · #647 — 본문 표 다음 블록까지 흐름이 더 가는 거리: 바깥 아래 여백 + 호스트 줄의 저장 간격
-/// (`Table::source_anchor_spacing_after`). 한컴은 표를 제 줄에 실은 호스트 줄 다음 블록을 `vertpos + vertsize + spacing` 에
-/// 둔다 — 비율 100 % 아래 호스트 줄(예: 60 %)의 간격은 **음수**(글자 크기 × (비율 − 1))라 다음 블록이 표 아래 여백 안에서
-/// 시작한다. 그 음수를 0 으로 자르면 머리 표마다 그만큼 아래로 밀렸다(비공개 보도자료 한 건: 두 표에서 1,200). 간격이
-/// 없는 표(저장 줄이 없는 파일 · 합성)는 0 이라 그대로다. LOCKSTEP: place_doc · NaiveLayout · block_pages 가 모두 이 값으로
-/// 표 뒤를 민다.
-pub(crate) fn table_after_advance(t: &Table) -> f64 {
-    (t.outer_margin_bottom.max(0) + t.source_anchor_spacing_after) as f64
+/// #643 · #647 — 본문 표 다음 블록까지 흐름이 더 가는 거리: 바깥 아래 여백 + 호스트 줄 간격([`host_line_spacing`]).
+/// 한컴은 표를 제 줄에 실은 호스트 줄 다음 블록을 `vertpos + vertsize + spacing` 에 둔다 — 비율 100 % 아래 호스트 줄
+/// (예: 60 %)의 간격은 **음수**라 다음 블록이 표 아래 여백 안에서 시작한다. LOCKSTEP: place_doc · NaiveLayout · block_pages
+/// (한 단 · 다단 흐름 모두)가 이 값으로 표 뒤를 민다.
+pub(crate) fn table_after_advance(blocks: &[Block], i: usize, doc: &SemanticDoc) -> f64 {
+    match blocks.get(i) {
+        Some(Block::Table(t)) => {
+            t.outer_margin_bottom.max(0) as f64 + host_line_spacing(blocks, i, doc)
+        }
+        _ => 0.0,
+    }
+}
+
+/// #643 · #647 — 표 `blocks[i]` 를 실은 호스트 줄의 간격. 한컴이 그 줄을 저장했으면(`host_line_stored`) 저장 간격
+/// (`Table::source_anchor_spacing_after`, .hwp 경로가 싣는 값도 같은 칸)을 쓴다. 저장 줄이 없는 호스트(한컴이 아닌 도구가
+/// 남기지 않은 구역 정의 문단 · 변환 파일)는 한컴처럼 호스트 문단 모양으로 셈한다: 비율 줄 간격이면
+/// `글자 크기 × (비율 − 1)` — 칸 안 호스트 줄(#613)과 같은 식. 단 문서에 저장된 호스트 줄이 하나라도 있을 때만
+/// ([`stores_host_lines`]). 한컴 PDF 28쌍: 쪽 수 일치 13 → 16 · 쪽 나눔까지 일치 8 → 9 · 줄 세로 오차 중앙값 4.8 → 2.6pt.
+/// 줄의 마지막 표(다음 블록이 그 호스트 앵커)만 간격을 갖는다.
+pub(crate) fn host_line_spacing(blocks: &[Block], i: usize, doc: &SemanticDoc) -> f64 {
+    let Some(Block::Table(t)) = blocks.get(i) else {
+        return 0.0;
+    };
+    if t.in_host_line && !t.host_line_stored && stores_host_lines(doc) {
+        if let Some(Block::Paragraph(host)) = blocks.get(i + 1) {
+            if host.is_table_anchor {
+                return derived_host_line_spacing(host, doc);
+            }
+        }
+    }
+    t.source_anchor_spacing_after as f64
+}
+
+/// 이 문서에 한컴이 저장한 표 호스트 줄이 하나라도 있는가. 저장 줄이 통째로 없는 파일(변환 · 합성)은 한컴 PDF 근거가
+/// 없어 셈하지 않는다(저장소 · 앱 양식 116건 중 그런 파일 7건이 셈하면 쪽이 1 ~ 12 늘었다 — 대조할 한컴 PDF 없음).
+/// 구역 단위로 좁히면 한컴 PDF 28쌍 줄 대조가 조금 나빠졌다(짝지은 줄 5,010 → 4,985) — 문서 단위로 본다.
+fn stores_host_lines(doc: &SemanticDoc) -> bool {
+    doc.sections.iter().any(|s| {
+        s.blocks
+            .iter()
+            .any(|b| matches!(b, Block::Table(t) if t.in_host_line && t.host_line_stored))
+    })
+}
+
+/// 저장 줄 없는 호스트 줄 간격 — 비율 줄 간격 `글자 크기 × (비율 − 1)`(첫 런의 글자 크기). 비율이 아니거나 글자
+/// 크기를 모르면 0.
+fn derived_host_line_spacing(host: &Paragraph, doc: &SemanticDoc) -> f64 {
+    let Some(shape) = doc.para_shapes.get(host.para_shape) else {
+        return 0.0;
+    };
+    if shape.line_spacing_type != LineSpacingType::Percent || shape.line_spacing_value <= 0 {
+        return 0.0;
+    }
+    let size = host
+        .runs
+        .first()
+        .and_then(|run| doc.char_shapes.get(run.char_shape))
+        .map(|c| c.height)
+        .unwrap_or(0);
+    (size as f64) * (shape.line_spacing_value - 100) as f64 / 100.0
 }
 
 /// Whether a caption participates in today's vertical table flow. Side captions are preserved in

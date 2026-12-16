@@ -1642,11 +1642,15 @@ pub(crate) fn parse_section(
                         if top_level && p.hosts_table && text_empty && p.host_inline == Some(true) {
                             // #647 — 음수 간격(비율 100 % 아래 호스트 줄)도 싣는다: 한컴은 그것도 적용한다.
                             let spacing = p.first_line_spacing.filter(|s| *s != 0);
-                            if let (Some(spacing), Some(Block::Table(t))) =
-                                (spacing, blocks.last_mut().and_then(|b| b.last_mut()))
+                            if let Some(Block::Table(t)) =
+                                blocks.last_mut().and_then(|b| b.last_mut())
                             {
-                                if t.source_anchor_spacing_after == 0 {
-                                    t.source_anchor_spacing_after = spacing;
+                                // #647 — 저장 줄이 있었는지도 남긴다: 없으면 조판이 문단 모양으로 간격을 셈한다.
+                                t.host_line_stored = p.first_line_spacing.is_some();
+                                if let Some(spacing) = spacing {
+                                    if t.source_anchor_spacing_after == 0 {
+                                        t.source_anchor_spacing_after = spacing;
+                                    }
                                 }
                             }
                         }
@@ -1868,6 +1872,7 @@ pub(crate) fn parse_section(
                                 // #647 — 같은 문단의 앞 표도 그 줄에 실렸으면 이 표는 그 줄을 함께 쓴다(한컴은 나란히 놓는다).
                                 f.table.shares_host_line =
                                     top_level && inline && p.host_inline == Some(true);
+                                f.table.in_host_line = top_level && inline;
                                 p.host_inline = Some(inline);
                             }
                         }
@@ -3818,6 +3823,22 @@ pub(crate) mod tests {
             "위아래 배치"
         );
         assert_eq!(spacing_after(host(1, "", text)), vec![0], "저장 줄 없음");
+        // #647 — 저장 줄이 있었는지 남긴다(없으면 조판이 문단 모양으로 셈한다).
+        let stored = |xml: String| {
+            let xml = format!(r#"<hs:sec xmlns:hs="s" xmlns:hp="p">{xml}</hs:sec>"#);
+            let mut blocks = Vec::new();
+            parse_section(&xml, &mut blocks, &mut Vec::new(), &Default::default()).unwrap();
+            blocks
+                .iter()
+                .filter_map(|b| match b {
+                    Block::Table(t) => Some((t.in_host_line, t.host_line_stored)),
+                    Block::Paragraph(_) => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(stored(host(1, &seg(0), text)), vec![(true, true)]);
+        assert_eq!(stored(host(1, "", text)), vec![(true, false)]);
+        assert_eq!(stored(host(0, &seg(452), text)), vec![(false, false)]);
         assert_eq!(spacing_after(host(1, &seg(0), text)), vec![0], "간격 0");
         // #647 — 비율 100 % 아래 호스트 줄의 음수 간격도 싣는다(한컴은 다음 블록을 표 아래 여백 안에서 시작한다).
         assert_eq!(

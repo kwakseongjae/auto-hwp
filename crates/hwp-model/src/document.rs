@@ -878,6 +878,15 @@ pub struct Table {
     /// lays such tables side by side on that line when they fit its width. Set by the HWPX parser for every
     /// inline table after the first in a top-level host paragraph; `false` everywhere else.
     pub shares_host_line: bool,
+    /// RENDER-IR ONLY (#647, never serialized): this table sits in its TOP-LEVEL host paragraph's line
+    /// (`<hp:pos treatAsChar="1"`, not floating). Hangul's line box for it is `표 높이 + 바깥 위 · 아래 여백`.
+    pub in_host_line: bool,
+    /// RENDER-IR ONLY (#647, never serialized): Hangul stored the host line of this table
+    /// (`<hp:linesegarray>` on the host paragraph) — [`Table::source_anchor_spacing_after`] is that line's
+    /// spacing (even when 0). `false` with [`Table::in_host_line`] = the host paragraph carries no stored line
+    /// (a section-definition paragraph a non-Hangul writer left uncached, a converted file); the typesetter
+    /// then derives the spacing from the host's paragraph shape the way Hangul does.
+    pub host_line_stored: bool,
     /// Outer vertical margins (바깥 여백, HWPUNIT) above/below the table object — the gap HWP keeps
     /// between a table and its neighbours. Lifted from the binary; 0 when unknown. Without these,
     /// consecutive tables abut with no breathing room (the "tables stuck together" artifact).
