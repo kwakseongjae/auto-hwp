@@ -93,6 +93,8 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ### 고침 (Fixed)
 
+- **`.hwp` → HWPX 변환에서 표를 감싸는 문단이 원래 문단 모양을 지킨다.** 표만 품은 문단을 변환하면 표마다 감싸는 문단의 모양(정렬 · 줄 간격 · 문단 간격 · 여백)이 바탕 모양(0번)으로 바뀌었다. 이제 원래 문단의 모양이 그대로 간다(본문 · 칸 안 · 머리말 · 캡션). 표 넣기 편집으로 만든 표는 제 모양을 지킨다. *(EN — Fixed: converting `.hwp` to HWPX no longer resets the paragraph shape (alignment, line/paragraph spacing, margins) of paragraphs that host tables to the default shape.)*
+
 - **`hp:switch` 없이 적은 문단 여백 · 고정 줄 간격을 2배 단위로 읽는다 (#647).** 한컴은 `hp:case`(2016 HwpUnitChar)에 실값 V 를,
   레거시 `hp:default` 에 HWP5 이진과 같은 2V 를 적는다. `hp:switch` 없이 `<hh:margin>` 만 둔 파일(한컴이 아닌 도구가 만든 HWPX)도
   2V 인데 실값으로 읽어 문단 간격 · 들여쓰기 · 좌우 여백 · 고정 줄 간격이 두 배였다(비공개 보도자료 한 건: `next="600"` 문단 다음

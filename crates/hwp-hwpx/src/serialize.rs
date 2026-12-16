@@ -1087,6 +1087,9 @@ fn patch_section_xml(
         let mut eb = project_block(b);
         if let EmitBlock::Table(t) = &mut eb {
             t.page_break = std::mem::take(&mut pending_pb);
+            t.holder_para = t
+                .holder_para
+                .or_else(|| dropped_anchor_shape(&sec.blocks, bi));
         }
         dirty.push((bi, eb));
     }
@@ -3012,10 +3015,15 @@ fn project_block(b: &Block) -> EmitBlock {
 /// table per round-trip (054 measured: benchmark1 +67 blocks → 18p ballooned past 20p). Skipping it
 /// keeps the reopened block stream 1:1 with the original lift's; a skipped anchor's forced page
 /// break rides on the next table's wrapper.
+///
+/// the skipped anchor's PARAGRAPH SHAPE rides on its tables' wrappers too (`holder_para`), or
+/// every converted table host fell back to the base `paraPrIDRef` (0) and lost its alignment and spacing.
+/// The `.hwp` order puts the anchor BEFORE its tables (`[앵커, 표, 표…]`); the HWPX parser puts it AFTER
+/// (`[표, 표…, 앵커]`, provenance Hwpx). A table that already names its holder (an inserted table) keeps it.
 fn emit_blocks(blocks: &[Block]) -> Vec<EmitBlock> {
     let mut out = Vec::new();
     let mut pending_pb = false;
-    for b in blocks {
+    for (i, b) in blocks.iter().enumerate() {
         if let Block::Paragraph(p) = b {
             if is_pure_table_anchor(p) {
                 pending_pb |= p.page_break_before;
@@ -3025,10 +3033,37 @@ fn emit_blocks(blocks: &[Block]) -> Vec<EmitBlock> {
         let mut eb = project_block(b);
         if let EmitBlock::Table(t) = &mut eb {
             t.page_break = std::mem::take(&mut pending_pb);
+            t.holder_para = t.holder_para.or_else(|| dropped_anchor_shape(blocks, i));
         }
         out.push(eb);
     }
     out
+}
+
+/// the para shape of the pure anchor paragraph that hosts table `blocks[i]` (dropped on emit): the
+/// `.hwp` order puts it before the run of tables (`[앵커, 표, 표…]`), the HWPX parser after (`[표, 표…, 앵커]`,
+/// provenance Hwpx). `None` = no such anchor (the wrapper keeps the base ref).
+fn dropped_anchor_shape(blocks: &[Block], i: usize) -> Option<usize> {
+    let pure = |b: &Block, hwpx: bool| match b {
+        Block::Paragraph(p)
+            if is_pure_table_anchor(p)
+                && (p.provenance.source == Some(SourceFormat::Hwpx)) == hwpx =>
+        {
+            Some(p.para_shape)
+        }
+        _ => None,
+    };
+    let before = blocks[..i]
+        .iter()
+        .rev()
+        .find(|b| !matches!(b, Block::Table(_)))
+        .and_then(|b| pure(b, false));
+    before.or_else(|| {
+        blocks[i..]
+            .iter()
+            .find(|b| !matches!(b, Block::Table(_)))
+            .and_then(|b| pure(b, true))
+    })
 }
 
 /// A paragraph that exists ONLY to anchor a table (the lift's `is_table_anchor` flag: hosts a table
@@ -4113,6 +4148,96 @@ mod tests {
             "container balanced"
         );
         assert!(crate::export::validate_open_safety(&out).ok);
+    }
+
+    /// 뺀 표 앵커 문단의 모양이 그 표들을 감싸는 문단 모양이 된다 — .hwp 순서(앵커가 앞)와 HWPX 순서(앵커가 뒤) 모두.
+    /// 글 문단이 끼면 앞 앵커는 끊기고, 이미 감싸는 모양을 가진 표(넣은 표)는 제 것을 지킨다.
+    #[test]
+    fn a_dropped_table_anchor_lends_its_paragraph_shape_to_the_table_wrappers() {
+        let anchor = |shape: usize, source: SourceFormat| {
+            Block::Paragraph(Paragraph {
+                para_shape: shape,
+                is_table_anchor: true,
+                provenance: Provenance {
+                    source: Some(source),
+                    raw: None,
+                },
+                ..Default::default()
+            })
+        };
+        let text = || {
+            Block::Paragraph(Paragraph {
+                para_shape: 9,
+                runs: vec![Run {
+                    content: vec![Inline::Text("글".into())],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+        };
+        let table = |own: Option<usize>| {
+            Block::Table(Table {
+                rows: 1,
+                cols: 1,
+                holder_para_shape: own,
+                ..Default::default()
+            })
+        };
+        let holders = |blocks: &[Block]| -> Vec<Option<usize>> {
+            emit_blocks(blocks)
+                .into_iter()
+                .filter_map(|b| match b {
+                    EmitBlock::Table(t) => Some(t.holder_para),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            holders(&[
+                anchor(3, SourceFormat::Hwp5),
+                table(None),
+                table(None),
+                text(),
+                table(None),
+                anchor(5, SourceFormat::Hwp5),
+                table(Some(8)),
+            ]),
+            vec![Some(3), Some(3), None, Some(8)],
+            ".hwp 순서"
+        );
+        assert_eq!(
+            holders(&[
+                table(None),
+                table(None),
+                anchor(7, SourceFormat::Hwpx),
+                table(None),
+                text(),
+            ]),
+            vec![Some(7), Some(7), None],
+            "HWPX 순서"
+        );
+        // 칸 안 표도 같은 함수를 지난다.
+        let cell_table = Table {
+            rows: 1,
+            cols: 1,
+            cells: vec![Cell {
+                row: 0,
+                col: 0,
+                blocks: vec![anchor(4, SourceFormat::Hwp5), table(None)],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let cells = placed_cells(&cell_table);
+        let inner: Vec<Option<usize>> = cells[0]
+            .content
+            .iter()
+            .filter_map(|b| match b {
+                EmitBlock::Table(t) => Some(t.holder_para),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(inner, vec![Some(4)], "칸 안");
     }
 
     /// #537: a table read from a binary `.hwp` keeps its all-zero 바깥 여백 as 0 — the binary
