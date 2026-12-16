@@ -2379,11 +2379,14 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
                     });
                 }
             }
+            // A new table names its own holder paragraph shape, so the saver never lends it a neighbour's.
+            let holder = holder_para_shape(doc);
             let sec = section_mut(doc, *section)?;
             sec.blocks.push(Block::Table(Table {
                 rows: grid.len(),
                 cols,
                 cells,
+                holder_para_shape: Some(holder),
                 dirty: Dirty(true),
                 ..Default::default()
             }));
@@ -2392,7 +2395,8 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
         }
         Op::AppendRichTable { section, rows } => {
             let text_w = section_text_width(doc, *section)?;
-            let table = build_rich_table(doc, rows, None, text_w)?;
+            let mut table = build_rich_table(doc, rows, None, text_w)?;
+            table.holder_para_shape = Some(holder_para_shape(doc));
             let sec = section_mut(doc, *section)?;
             sec.blocks.push(Block::Table(table));
             sec.dirty.mark();
@@ -4277,6 +4281,23 @@ mod tests {
             bold: true,
             ..Default::default()
         }
+    }
+
+    /// An appended table names its own holder paragraph shape, so the HWPX saver never lends it the shape
+    /// of a neighbouring table's dropped anchor paragraph.
+    #[test]
+    fn an_appended_table_names_its_own_holder_para_shape() {
+        let mut s = EditSession::new(doc_with(vec![simple_para(1, "가나다")]));
+        s.do_op(&Op::AppendTable {
+            section: 0,
+            header: vec!["가".into()],
+            rows: vec![vec!["나".into()]],
+        })
+        .unwrap();
+        let Some(Block::Table(t)) = s.doc().sections[0].blocks.last() else {
+            panic!("table")
+        };
+        assert!(t.holder_para_shape.is_some());
     }
 
     #[test]
