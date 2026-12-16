@@ -3598,8 +3598,7 @@ mod stored_cell_lines_645_tests {
             let blocks = &placed.pages[0].blocks;
             let table = blocks
                 .iter()
-                .filter(|b| matches!(b.kind, hwp_typeset::BlockKind::Table))
-                .last()
+                .rfind(|b| matches!(b.kind, hwp_typeset::BlockKind::Table))
                 .expect("table band");
             let after = blocks.last().expect("last band");
             after.y - (table.y + table.h)
