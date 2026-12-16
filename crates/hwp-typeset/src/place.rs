@@ -602,6 +602,8 @@ pub fn place_doc(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDo
         let mut marks = PageNumberMarkPages::default();
         // #544 — 글 앞 · 글 뒤 표의 자리. NaiveLayout · block_pages 와 같은 판정(LOCKSTEP).
         let floats = crate::SectionFloatTables::of(sec);
+        // #647 — 한 호스트 줄에 나란히 놓이는 표(NaiveLayout · block_pages 와 같은 판정).
+        let mut line_tables = crate::LineTables::of(&sec.blocks, body_w, doc, fonts);
         // #541 — 빈 줄 감추기(NaiveLayout · block_pages 와 같은 판정).
         let mut hider = crate::EmptyLineHider::of(sec);
         // 쪽 아래를 넘은 떠 있는 표의 나머지 행 — 구역을 다 놓은 뒤 다음 쪽들 맨 위에 그린다.
@@ -750,6 +752,17 @@ pub fn place_doc(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDo
                         Some((inner, f)) => (inner, *f),
                         None => (t, None),
                     };
+                    // #647 — 한 호스트 줄의 둘째 표부터는 줄 위로 돌아가 나란히 — 제 폭으로, 줄 왼쪽에서 앞 표들 다음 자리에
+                    // (LOCKSTEP: NaiveLayout · block_pages).
+                    let entry_page = pages.len() - 1;
+                    vert = line_tables.begin(t, blk_idx, entry_page, vert, body_h, |w| {
+                        crate::table_page_flow_row_heights(t, w, body_h, doc, fonts)
+                            .iter()
+                            .sum()
+                    });
+                    let entry = (entry_page, vert);
+                    let body_w = line_tables.width(blk_idx, body_w);
+                    let ml = ml + line_tables.x(blk_idx);
                     // Outer top margin (바깥 여백): the gap HWP keeps above the table, but only when it
                     // isn't the first block on the page (mirrors paragraph space_before).
                     if vert > 0.0 {
@@ -867,8 +880,14 @@ pub fn place_doc(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDo
                     // vert>body_h and resolved by the NEXT block's page reserve — IDENTICAL to
                     // NaiveLayout, keeping the two page counts in lockstep (a `while vert>body_h` here
                     // would re-fragment an over-tall row that NaiveLayout leaves whole → page drift).
-                    vert += (t.outer_margin_bottom.max(0) + t.source_anchor_spacing_after.max(0))
-                        as f64;
+                    let after = crate::table_after_advance(
+                        t,
+                        &sec.blocks,
+                        blk_idx,
+                        doc,
+                        line_tables.stores(),
+                    );
+                    vert = line_tables.end(t, blk_idx, entry, pages.len() - 1, vert, after);
                     started = true;
                 }
             }
@@ -894,6 +913,8 @@ pub fn place_doc(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDo
 /// Explicit-column placement lane. The established single-column implementation above is retained
 /// unchanged and remains the path for every document without a column-zone/break signal.
 fn place_doc_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDoc {
+    // #647 — 문서에 저장된 호스트 줄이 있는가(표마다 다시 훑지 않게 한 번).
+    let stores = crate::stores_host_lines(doc);
     let mut pages = vec![PlacedPage::default()];
     let mut page_number_off = Vec::new();
     let mut started = false;
@@ -1166,11 +1187,16 @@ fn place_doc_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Plac
                             });
                         }
                     }
-                    flow.add(
-                        (table.outer_margin_bottom.max(0)
-                            + table.source_anchor_spacing_after.max(0))
-                            as f64,
-                    );
+                    flow.add(crate::table_flow_advance(
+                        flow.vert(),
+                        crate::table_after_advance(
+                            table,
+                            &section.blocks,
+                            block_index,
+                            doc,
+                            stores,
+                        ),
+                    ));
                     started = true;
                 }
             }
@@ -1301,6 +1327,8 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
         // 순서)는 호스트를 놓은 뒤 쪽을 고쳐 적고, 앞에 오는 표(.hwp 순서)는 여기 적어 둔 쪽을 쓴다.
         let floats = crate::SectionFloatTables::of(sec);
         let mut float_page: Vec<Option<usize>> = vec![None; sec.blocks.len()];
+        // #647 — 한 호스트 줄에 나란히 놓이는 표(NaiveLayout · place_doc 과 같은 판정).
+        let mut line_tables = crate::LineTables::of(&sec.blocks, body_w, doc, fonts);
         // #541 — 빈 줄 감추기(NaiveLayout · place_doc 과 같은 판정).
         let mut hider = crate::EmptyLineHider::of(sec);
         for (blk_idx, block) in sec.blocks.iter().enumerate() {
@@ -1430,6 +1458,14 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
                     // NaiveLayout so the start pages stay lockstep.
                     let unwrapped = crate::unwrap_frame_table(t);
                     let t = unwrapped.as_ref().map(|(it, _)| it).unwrap_or(t);
+                    // #647 — 한 호스트 줄의 둘째 표부터는 줄 위로 돌아가 나란히(LOCKSTEP: place_doc · NaiveLayout).
+                    vert = line_tables.begin(t, blk_idx, page_idx, vert, body_h, |w| {
+                        crate::table_page_flow_row_heights(t, w, body_h, doc, fonts)
+                            .iter()
+                            .sum()
+                    });
+                    let entry = (page_idx, vert);
+                    let body_w = line_tables.width(blk_idx, body_w);
                     if vert > 0.0 {
                         vert += t.outer_margin_top.max(0) as f64;
                     }
@@ -1526,8 +1562,14 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
                             &mut vert,
                         );
                     }
-                    vert += (t.outer_margin_bottom.max(0) + t.source_anchor_spacing_after.max(0))
-                        as f64;
+                    let after = crate::table_after_advance(
+                        t,
+                        &sec.blocks,
+                        blk_idx,
+                        doc,
+                        line_tables.stores(),
+                    );
+                    vert = line_tables.end(t, blk_idx, entry, page_idx, vert, after);
                     sec_pages.push(vec![table_start, page_idx]);
                     // No trailing page-slice (matches place_doc/NaiveLayout): a leftover over-tall row /
                     // margin spill is resolved by the next block's reserve, so the recorded start pages
@@ -1638,6 +1680,8 @@ fn advance_caption_columns_pages(
 }
 
 fn block_pages_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<Vec<usize>> {
+    // #647 — 문서에 저장된 호스트 줄이 있는가(표마다 다시 훑지 않게 한 번).
+    let stores = crate::stores_host_lines(doc);
     let mut output = Vec::with_capacity(doc.sections.len());
     let mut page_index = 0usize;
     let mut started = false;
@@ -1838,11 +1882,16 @@ fn block_pages_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Ve
                             &mut page_index,
                         );
                     }
-                    flow.add(
-                        (table.outer_margin_bottom.max(0)
-                            + table.source_anchor_spacing_after.max(0))
-                            as f64,
-                    );
+                    flow.add(crate::table_flow_advance(
+                        flow.vert(),
+                        crate::table_after_advance(
+                            table,
+                            &section.blocks,
+                            block_index,
+                            doc,
+                            stores,
+                        ),
+                    ));
                     started = true;
                 }
             }
@@ -1997,7 +2046,9 @@ fn place_paragraph(
             .unwrap_or(atoms.len());
         let mut x = x0;
         for atom in atoms.get(start..end.min(atoms.len())).unwrap_or(&[]) {
-            x += place_atom(pg, atom, x, line_top, baseline, doc, fonts, section, block);
+            x += place_atom(
+                pg, atom, x, line_top, baseline, doc, fonts, section, block, 1.0,
+            );
         }
 
         // (No per-line text-box: the SvgSink strokes fill:None rects as borders, so a box per line
@@ -2163,7 +2214,7 @@ fn place_paragraph_columns(
         let page_out = pages.last_mut().expect("placed document always has a page");
         for atom in atoms.get(start..end.min(atoms.len())).unwrap_or(&[]) {
             x += place_atom(
-                page_out, atom, x, line_top, baseline, doc, fonts, section, block,
+                page_out, atom, x, line_top, baseline, doc, fonts, section, block, 1.0,
             );
         }
         flow.add(crate::line_advance(line, ratio));
@@ -3262,14 +3313,14 @@ fn place_cell_content(
         let lines = layout_paragraph(p, doc, ind.wrap_w, fonts);
         for (li, ls) in lines.iter().enumerate() {
             let line_indent = ind.left + if li == 0 { ind.first_extra } else { 0.0 };
-            let slack = (ind.wrap_w
+            let avail = ind.wrap_w
                 - if li == 0 {
                     ind.first_extra.max(0.0)
                 } else {
                     0.0
-                }
-                - ls.horz_size)
-                .max(0.0);
+                };
+            let fit = stored_line_fit(ls, avail);
+            let slack = (avail - ls.horz_size * fit).max(0.0);
             let x0 = cx
                 + pad_left
                 + line_indent
@@ -3305,6 +3356,7 @@ fn place_cell_content(
                     fonts,
                     ctx.section,
                     ctx.outer_block,
+                    fit,
                 );
             }
             vy += crate::line_advance(ls, ratio);
@@ -3408,6 +3460,18 @@ struct CellLineGeom<'a> {
     para_len: usize,
 }
 
+/// #645 — the horizontal scale a cell line is drawn at: `1.0`, except a line broken at Hangul's stored
+/// breaks ([`LineSeg::from_stored`]) that this engine measures wider than `avail` (its box) is squeezed to
+/// the box — never below [`crate::STORED_LINE_SQUEEZE_FLOOR`] (the break itself was refused past that).
+/// The painter and the caret walk use the same value, so a caret sits on the squeezed glyphs.
+fn stored_line_fit(ls: &LineSeg, avail: f64) -> f64 {
+    if ls.from_stored && ls.horz_size > avail && avail > 0.0 {
+        (avail / ls.horz_size).max(crate::STORED_LINE_SQUEEZE_FLOOR)
+    } else {
+        1.0
+    }
+}
+
 /// Re-drive `place_cell_content`'s EXACT vertical/horizontal accounting over a cell's blocks —
 /// same vertical centering, same indent/align/slack, same per-glyph advances, same trailing-leading
 /// trim — but instead of pushing `PlacedGlyph`s, hand each LINE's geometry to `on_line`. Return
@@ -3476,14 +3540,14 @@ fn walk_cell_lines(
         let lines = layout_paragraph(p, doc, ind.wrap_w, fonts);
         for (li, ls) in lines.iter().enumerate() {
             let line_indent = ind.left + if li == 0 { ind.first_extra } else { 0.0 };
-            let slack = (ind.wrap_w
+            let avail = ind.wrap_w
                 - if li == 0 {
                     ind.first_extra.max(0.0)
                 } else {
                     0.0
-                }
-                - ls.horz_size)
-                .max(0.0);
+                };
+            let fit = stored_line_fit(ls, avail);
+            let slack = (avail - ls.horz_size * fit).max(0.0);
             let x0 = cx
                 + pad_left
                 + line_indent
@@ -3508,7 +3572,7 @@ fn walk_cell_lines(
                         pending_object_advance += atom.advance(fonts)
                     }
                     ParagraphAtom::Glyph(glyph) => {
-                        advances.push(pending_object_advance + atom.advance(fonts));
+                        advances.push(pending_object_advance + atom.advance(fonts) * fit);
                         pending_object_advance = 0.0;
                         chars.push(glyph.ch);
                     }
@@ -3912,6 +3976,8 @@ fn style_probe(
         .unwrap_or_default();
     let first = base.runs.first();
     let mut probe = base.clone();
+    // #645 — the probe's text is not the paragraph's: its stored line breaks do not apply.
+    probe.stored_lines.clear();
     probe.runs = vec![Run {
         char_shape: first.map(|r| r.char_shape).unwrap_or(0),
         char_ref: first.and_then(|r| r.char_ref.clone()),
@@ -4354,6 +4420,8 @@ fn ink_pull_dx(glyph: &GlyphInfo, fonts: &dyn FontMetricsProvider) -> f64 {
 const GLYPH_SCALE_X_FLOOR: f64 = 0.70;
 
 #[allow(clippy::too_many_arguments)]
+/// `fit` (#645): the horizontal scale of the line — `1.0` except on a stored cell line wider than its box
+/// ([`stored_line_fit`]), whose glyphs advance and draw squeezed by it.
 fn place_atom(
     page: &mut PlacedPage,
     atom: &ParagraphAtom,
@@ -4364,10 +4432,11 @@ fn place_atom(
     fonts: &dyn FontMetricsProvider,
     section: usize,
     block: usize,
+    fit: f64,
 ) -> f64 {
     match atom {
         ParagraphAtom::Glyph(glyph) => {
-            let advance = atom.advance(fonts);
+            let advance = atom.advance(fonts) * fit;
             if let Some(shade) = glyph.shade.filter(|_| glyph.ch != '\n') {
                 push_text_shade(page, x, advance, baseline, glyph.size, shade);
             }
@@ -4420,7 +4489,7 @@ fn place_atom(
                     font: glyph.font.clone(),
                     cluster: glyph.cluster.clone(),
                     origin: PlacedGlyphOrigin::SourceText,
-                    scale_x,
+                    scale_x: scale_x * fit,
                     ink_dx: ink_pull_dx(glyph, fonts),
                 });
             }
@@ -7585,6 +7654,112 @@ mod tests {
         );
     }
 
+    /// #645 — 편집하지 않은 HWPX 칸: 우리 줄바꿈(두 줄)이 한컴 저장 줄(한 줄)보다 많으면 저장 줄대로 한 줄로 그리고 고정 높이
+    /// 행은 선언 높이 그대로다(예약 · 그리기 · 쪽 수 LOCKSTEP). 우리 글자 폭으로는 칸보다 넓은 줄이라 칸 폭에 맞게 눌러 그리고,
+    /// 캐럿도 눌린 글자 위에 선다. 문단을 고치면 저장 줄은 무효 — 우리 줄바꿈으로 두 줄 · 행이 자란다(#613).
+    #[test]
+    fn an_unedited_cell_draws_hangul_stored_line_inside_its_declared_row() {
+        use crate::LayoutEngine;
+        let mut t = fixed_height_table(1, 1_500, false);
+        t.col_widths = vec![7_580];
+        t.cells[0].width = Some(7_580);
+        t.cells[0].padding = Some([140, 140, 140, 140]);
+        let mut p = para(&"가".repeat(8));
+        p.stored_lines = vec![StoredLine {
+            text_pos: 0,
+            horz_pos: 0,
+            horz_size: 7_300,
+        }];
+        t.cells[0].blocks = vec![Block::Paragraph(p)];
+        let mut doc = doc_with_page(vec![Block::Table(t.clone())], 800_000);
+        doc.sections[0].page.width = 7_580;
+        let placed = place_doc(&doc, &ApproxFontMetrics);
+        let table = &placed.pages[0].tables[0];
+        assert_eq!(table.h, 1_500.0, "선언 높이 그대로");
+        assert_eq!(
+            crate::table_height(&t, 7_580.0, &doc, &ApproxFontMetrics),
+            1_500.0,
+            "예약도 같은 높이(LOCKSTEP)"
+        );
+        let naive = crate::NaiveLayout.layout(&doc, &ApproxFontMetrics).unwrap();
+        assert_eq!(naive.pages.len(), placed.pages.len());
+        let glyphs: Vec<&PlacedGlyph> = placed.pages[0]
+            .glyphs
+            .iter()
+            .filter(|g| g.ch == '가')
+            .collect();
+        assert_eq!(glyphs.len(), 8, "다 그린다");
+        assert!(
+            glyphs.iter().all(|g| g.baseline == glyphs[0].baseline),
+            "한 줄"
+        );
+        let advance = crate::layout_paragraph_live(&para("가"), &doc, 7_300.0, &ApproxFontMetrics)
+            [0]
+        .horz_size;
+        let fit = 7_300.0 / (8.0 * advance);
+        assert!(
+            (crate::STORED_LINE_SQUEEZE_FLOOR..1.0).contains(&fit),
+            "전제: 누를 줄 {fit}"
+        );
+        for (i, g) in glyphs.iter().enumerate() {
+            assert!((g.scale_x - fit).abs() < 1e-9, "{i}: {}", g.scale_x);
+            assert!(
+                (g.x - (glyphs[0].x + i as f64 * advance * fit)).abs() < 1e-6,
+                "{i}"
+            );
+        }
+        let cell = &table.cells[0];
+        let right = glyphs[7].x + advance * fit;
+        assert!(
+            right <= cell.x + cell.w - 140.0 + 1e-6,
+            "칸 안: {right} > {}",
+            cell.x + cell.w - 140.0
+        );
+        // 캐럿: 줄 끝 캐럿이 눌린 마지막 글자 오른쪽 끝에 선다.
+        let caret =
+            cell_caret_rect(&doc, &placed, &ApproxFontMetrics, 0, 0, 0, 0, 0, 8).expect("caret");
+        assert!((caret.x - right).abs() < 1e-6, "캐럿 {} ≠ {right}", caret.x);
+        // 히트 왕복: 글자마다 캐럿 x 가 그린(눌린) 글자 왼쪽 끝과 같고, 글자 왼쪽 4분의 1 을 누르면 그 글자 앞이 잡힌다.
+        for (i, g) in glyphs.iter().enumerate() {
+            let at = cell_caret_rect(&doc, &placed, &ApproxFontMetrics, 0, 0, 0, 0, 0, i)
+                .expect("caret i");
+            assert!((at.x - g.x).abs() < 1e-6, "캐럿 {i}: {} ≠ {}", at.x, g.x);
+            let hit = cell_text_hit(
+                &doc,
+                &placed,
+                &ApproxFontMetrics,
+                0,
+                g.x + advance * fit * 0.25,
+                g.baseline - 100.0,
+            )
+            .expect("hit");
+            assert_eq!(
+                (hit.row, hit.col, hit.para, hit.offset),
+                (0, 0, 0, i),
+                "글자 {i}"
+            );
+        }
+
+        // 고친 문단 — 저장 줄 무효: 두 줄 · 행이 자란다.
+        let mut edited = doc.clone();
+        let Block::Table(et) = &mut edited.sections[0].blocks[0] else {
+            unreachable!()
+        };
+        let Block::Paragraph(ep) = &mut et.cells[0].blocks[0] else {
+            unreachable!()
+        };
+        ep.dirty.mark();
+        let placed = place_doc(&edited, &ApproxFontMetrics);
+        assert!(placed.pages[0].tables[0].h > 1_500.0);
+        let baselines: std::collections::BTreeSet<i64> = placed.pages[0]
+            .glyphs
+            .iter()
+            .map(|g| g.baseline as i64)
+            .collect();
+        assert_eq!(baselines.len(), 2);
+        assert!(placed.pages[0].glyphs.iter().all(|g| g.scale_x == 1.0));
+    }
+
     /// #613 — HWPX 칸 안 `[표, 표만 품은 호스트 문단, 글 문단]` 최소 재현. 한컴은 호스트 문단에 줄을 **하나만** 건다:
     /// 줄 높이 = 표 높이 + 바깥 위 · 아래 여백, 줄 간격 = (비율 − 1) × 호스트 글자 크기(다음 문단이 있을 때만).
     /// 한컴이 저장한 칸 줄(공개 코퍼스 · 한컴 원본 양식 45개 호스트 줄 전부 `vertsize = 표 + 바깥 위 · 아래`,
@@ -8818,6 +8993,643 @@ mod tests {
             );
             assert_eq!(block_pages(&doc, &ApproxFontMetrics)[0], vec![0, 0]);
         }
+    }
+
+    /// #647 — 한 호스트 문단에 든 글자처럼 취급 표 둘(파서가 둘째 표에 `shares_host_line`)은 그 줄에 나란히 놓인다:
+    /// 같은 위끝 · 제 폭 · 앞 표 다음 x, 줄 높이 = 더 큰 표. 합친 폭이 본문 폭을 넘거나 호스트가 HWPX 앵커가 아니면
+    /// 예전처럼 세로로 쌓인다. 세 조판 걸음이 같은 쪽 수를 낸다(LOCKSTEP).
+    #[test]
+    fn tables_in_one_host_line_sit_side_by_side() {
+        use crate::LayoutEngine;
+
+        let narrow = |w: i32, h_lines: usize, shares: bool| {
+            let mut t = one_cell_table(0);
+            t.col_widths = vec![w];
+            t.cells[0].blocks = (0..h_lines).map(|_| Block::Paragraph(para("가"))).collect();
+            t.outer_margin_left = 100;
+            t.outer_margin_right = 100;
+            t.shares_host_line = shares;
+            t
+        };
+        let anchor = || {
+            Block::Paragraph(Paragraph {
+                is_table_anchor: true,
+                provenance: Provenance {
+                    source: Some(SourceFormat::Hwpx),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        };
+        let side = doc_with(vec![
+            Block::Table(narrow(8_000, 1, false)),
+            Block::Table(narrow(12_000, 3, true)),
+            anchor(),
+            Block::Table(narrow(8_000, 1, false)),
+        ]);
+        let placed = place_doc(&side, &ApproxFontMetrics);
+        let tables: Vec<_> = placed.pages[0]
+            .tables
+            .iter()
+            .filter(|t| t.ancestors.is_empty())
+            .map(|t| (t.x, t.y, t.w, t.h))
+            .collect();
+        let ml = placed.pages[0].margin_left;
+        assert_eq!(tables[0].1, tables[1].1, "같은 줄 = 같은 위끝");
+        assert_eq!(
+            (tables[0].0, tables[0].2),
+            (ml + 100.0, 8_000.0),
+            "제 폭 · 바깥 왼 여백"
+        );
+        assert_eq!(
+            tables[1].0,
+            ml + 100.0 + 8_000.0 + 100.0 + 100.0,
+            "앞 표 다음 자리"
+        );
+        assert!(tables[1].3 > tables[0].3);
+        assert_eq!(
+            tables[2].1,
+            tables[1].1 + tables[1].3,
+            "다음 블록은 더 큰 표 아래(바깥 여백 0 · 간격 0)"
+        );
+        assert_eq!(
+            place_doc(&side, &ApproxFontMetrics).pages.len(),
+            crate::NaiveLayout
+                .layout(&side, &ApproxFontMetrics)
+                .unwrap()
+                .pages
+                .len(),
+            "LOCKSTEP"
+        );
+
+        // 표 사이 글(빈칸 둘 = 0.5 EM × 2 × 1,000)만큼 뒤 표가 오른쪽으로 간다. 글이 남는 폭을 넘으면 줄 끝에 맞춘다.
+        let second_x = |lead: &str| {
+            let mut second = narrow(12_000, 1, true);
+            second.host_line_lead = lead.to_string();
+            let doc = doc_with(vec![
+                Block::Table(narrow(8_000, 1, false)),
+                Block::Table(second),
+                anchor(),
+            ]);
+            let placed = place_doc(&doc, &ApproxFontMetrics);
+            let page = &placed.pages[0];
+            let body_right = page.width - page.margin_right;
+            let t = page
+                .tables
+                .iter()
+                .filter(|t| t.ancestors.is_empty())
+                .nth(1)
+                .unwrap();
+            (t.x - page.margin_left, body_right - (t.x + t.w + 100.0))
+        };
+        assert_eq!(
+            second_x("  ").0,
+            100.0 + 8_000.0 + 100.0 + 1_000.0 + 100.0,
+            "사이 빈칸 폭"
+        );
+        let (x, right_slack) = second_x(&" ".repeat(400));
+        assert!(
+            x > 8_300.0 && right_slack.abs() < 1e-6,
+            "넘치는 글은 줄 끝까지만: x {x} · 남은 폭 {right_slack}"
+        );
+
+        // 묶이지 않는 경우 — 파서 표지 없음 · 본문 폭 초과 · HWPX 앵커 아님: 예전처럼 쌓인다.
+        let stacked = |blocks| {
+            let doc = doc_with(blocks);
+            let tops = top_level_table_tops(&doc);
+            tops[1].0 > tops[0].0
+        };
+        assert!(stacked(vec![
+            Block::Table(narrow(8_000, 1, false)),
+            Block::Table(narrow(12_000, 1, false)),
+            anchor(),
+        ]));
+        assert!(stacked(vec![
+            Block::Table(narrow(40_000, 1, false)),
+            Block::Table(narrow(40_000, 1, true)),
+            anchor(),
+        ]));
+        assert!(stacked(vec![
+            Block::Table(narrow(8_000, 1, false)),
+            Block::Table(narrow(12_000, 1, true)),
+            Block::Paragraph(Paragraph {
+                is_table_anchor: true,
+                ..Default::default()
+            }),
+        ]));
+        // 호스트에 글 아닌 개체(책갈피 등)가 있으면 표만 품은 호스트가 아니다.
+        let mut busy = match anchor() {
+            Block::Paragraph(p) => p,
+            Block::Table(_) => unreachable!(),
+        };
+        busy.runs = vec![Run {
+            content: vec![Inline::Bookmark("표".into())],
+            ..Default::default()
+        }];
+        assert!(stacked(vec![
+            Block::Table(narrow(8_000, 1, false)),
+            Block::Table(narrow(12_000, 1, true)),
+            Block::Paragraph(busy),
+        ]));
+        // 앞 표가 묶이지 못하면(열 너비 모름) 줄을 함께 쓰는 뒤 표들도 묶지 않는다 — 줄 왼쪽부터 놓으면 앞 표 자리를 덮는다.
+        let mut unknown = narrow(8_000, 1, false);
+        unknown.col_widths.clear();
+        let doc = doc_with(vec![
+            Block::Table(unknown),
+            Block::Table(narrow(8_000, 1, true)),
+            Block::Table(narrow(8_000, 1, true)),
+            anchor(),
+        ]);
+        let tops = top_level_table_tops(&doc);
+        assert!(
+            tops[2].0 > tops[1].0 && tops[1].0 > tops[0].0,
+            "셋 다 쌓인다: {tops:?}"
+        );
+    }
+
+    /// #647 — 1×1 틀로 감싼 표 뒤 간격은 벗긴 안쪽 표의 아래 여백(바깥이 0 이면 안쪽 값)이다 — 세 걸음이 같은 값.
+    #[test]
+    fn a_frame_table_keeps_its_inner_tables_bottom_margin() {
+        let mut inner = one_cell_table(0);
+        inner.rows = 2;
+        inner.cells.push(Cell {
+            row: 1,
+            col: 0,
+            blocks: vec![Block::Paragraph(para("나"))],
+            ..Default::default()
+        });
+        inner.outer_margin_bottom = 700;
+        let mut frame = one_cell_table(0);
+        frame.cells[0].blocks = vec![Block::Table(inner)];
+        assert!(crate::unwrap_frame_table(&frame).is_some(), "전제: 틀");
+        let doc = doc_with(vec![
+            Block::Table(frame),
+            Block::Table(table_with_margins(0, 0)),
+        ]);
+        let tops = top_level_table_tops(&doc);
+        let last = tops.last().unwrap().0;
+        let first_bottom = tops
+            .iter()
+            .map(|t| t.0 + t.1)
+            .filter(|b| *b <= last)
+            .fold(0.0, f64::max);
+        assert_eq!(last - first_bottom, 700.0, "안쪽 표 아래 여백: {tops:?}");
+    }
+
+    /// #647 — 저장 줄 없는 호스트 줄(구역 정의 문단 등)의 간격은 문단 모양으로 셈한다: 비율 60 % · 글자 1,500 이면
+    /// −600. 문서에 저장된 호스트 줄이 하나도 없으면(변환 · 합성) 셈하지 않는다(0).
+    #[test]
+    fn an_unstored_host_line_derives_its_spacing_from_the_paragraph_shape() {
+        let host = |para_shape: usize| {
+            Block::Paragraph(Paragraph {
+                is_table_anchor: true,
+                para_shape,
+                runs: vec![Run {
+                    char_shape: 1,
+                    ..Default::default()
+                }],
+                provenance: Provenance {
+                    source: Some(SourceFormat::Hwpx),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        };
+        let table = |stored: bool, spacing: i32| {
+            let mut t = table_with_margins(0, 0);
+            t.in_host_line = true;
+            t.host_line_stored = stored;
+            t.source_anchor_spacing_after = spacing;
+            t
+        };
+        let doc_of = |blocks| {
+            let mut doc = doc_with(blocks);
+            doc.char_shapes.push(CharShape {
+                height: 1_500,
+                ..Default::default()
+            });
+            doc.para_shapes.push(ParaShape {
+                line_spacing_type: LineSpacingType::Percent,
+                line_spacing_value: 60,
+                ..Default::default()
+            });
+            doc
+        };
+        let gap = |doc: &SemanticDoc| {
+            let tops = top_level_table_tops(doc);
+            tops[1].0 - (tops[0].0 + tops[0].1)
+        };
+        // 첫 표는 저장 줄 없음, 둘째 표는 저장 줄(간격 300)이 있는 문서 → 첫 표 뒤 −600
+        let mixed = doc_of(vec![
+            Block::Table(table(false, 0)),
+            host(1),
+            Block::Table(table(true, 300)),
+            host(1),
+            Block::Table(table(true, 0)),
+            host(1),
+        ]);
+        assert_eq!(gap(&mixed), -600.0, "글자 1,500 × (60 % − 100 %)");
+        let after = |i: usize| {
+            let Block::Table(t) = &mixed.sections[0].blocks[i] else {
+                unreachable!()
+            };
+            crate::table_after_advance(t, &mixed.sections[0].blocks, i, &mixed, true)
+        };
+        assert_eq!(after(0), -600.0);
+        assert_eq!(after(2), 300.0, "저장 줄이 있으면 저장 간격");
+        // 저장 호스트 줄이 하나도 없는 문서는 셈하지 않는다
+        let unstored = doc_of(vec![
+            Block::Table(table(false, 0)),
+            host(1),
+            Block::Table(table(false, 0)),
+            host(1),
+        ]);
+        assert_eq!(gap(&unstored), 0.0);
+    }
+
+    /// #647 — 한 줄에 나란히 놓인 표들이 쪽 경계 어디에 걸려도 세 조판 걸음(place_doc · NaiveLayout · block_pages)의 쪽 수가
+    /// 같다. 쪽 높이를 훑어 줄 첫 표가 다음 쪽으로 통째로 넘어가는 경우 · 둘째 표가 줄 위에 안 들어가 풀리는 경우 · 첫 표가 더
+    /// 높은 경우를 모두 지난다. 풀린 표는 줄 왼쪽에, 통째로 넘어간 줄은 새 쪽 맨 위에서 다시 나란히 놓인다.
+    #[test]
+    fn side_by_side_tables_stay_in_lockstep_across_a_page_boundary() {
+        use crate::LayoutEngine;
+
+        let narrow = |w: i32, lines: usize, shares: bool| {
+            let mut t = one_cell_table(0);
+            t.col_widths = vec![w];
+            t.cells[0].blocks = (0..lines).map(|_| Block::Paragraph(para("가"))).collect();
+            t.outer_margin_left = 100;
+            t.outer_margin_right = 100;
+            t.outer_margin_top = 200;
+            t.outer_margin_bottom = 300;
+            t.in_host_line = true;
+            t.shares_host_line = shares;
+            t
+        };
+        let anchor = || {
+            Block::Paragraph(Paragraph {
+                is_table_anchor: true,
+                provenance: Provenance {
+                    source: Some(SourceFormat::Hwpx),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        };
+        let line = |first: usize, second: usize| {
+            let mut blocks: Vec<Block> = (0..3).map(|_| Block::Paragraph(para("앞 글"))).collect();
+            blocks.push(Block::Table(narrow(8_000, first, false)));
+            blocks.push(Block::Table(narrow(12_000, second, true)));
+            blocks.push(anchor());
+            blocks.extend((0..3).map(|_| Block::Paragraph(para("뒤 글"))));
+            blocks
+        };
+        let walks = |doc: &SemanticDoc| {
+            let placed = place_doc(doc, &ApproxFontMetrics).pages.len();
+            let naive = crate::NaiveLayout
+                .layout(doc, &ApproxFontMetrics)
+                .unwrap()
+                .pages
+                .len();
+            let pages = block_pages(doc, &ApproxFontMetrics);
+            let walked = pages[0].iter().max().map_or(1, |p| p + 1);
+            (placed, naive, walked)
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        for (first, second) in [(1, 3), (3, 1), (1, 6)] {
+            for height in (3_000..14_000).step_by(100) {
+                let doc = doc_with_page(line(first, second), height);
+                let (placed, naive, walked) = walks(&doc);
+                assert_eq!(
+                    (placed, naive),
+                    (walked, walked),
+                    "LOCKSTEP: 줄 ({first}, {second}) · 쪽 높이 {height}"
+                );
+                seen.insert(placed);
+                // 둘째 표는 앞 표 다음 자리(나란히)거나 줄 왼쪽(풀림) — 오른쪽 여백을 넘지 않는다.
+                let out = place_doc(&doc, &ApproxFontMetrics);
+                for page in &out.pages {
+                    for t in page.tables.iter().filter(|t| t.ancestors.is_empty()) {
+                        assert!(
+                            t.x + t.w <= page.width - page.margin_right + 1e-6,
+                            "쪽 높이 {height}: 표가 오른쪽 여백을 넘었다"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(seen.len() >= 2, "쪽 경계를 지나야 한다: {seen:?}");
+
+        // 첫 표가 더 높으면 다음 블록은 첫 표 아래(+ 아래 여백)에서 시작한다.
+        let doc = doc_with_page(line(3, 1), 60_000);
+        let out = place_doc(&doc, &ApproxFontMetrics);
+        let tables: Vec<_> = out.pages[0]
+            .tables
+            .iter()
+            .filter(|t| t.ancestors.is_empty())
+            .collect();
+        assert_eq!(tables[0].y, tables[1].y, "같은 줄");
+        assert!(tables[0].h > tables[1].h);
+        let after = out.pages[0]
+            .blocks
+            .iter()
+            .find(|b| b.block == 6)
+            .expect("뒤 글 첫 줄");
+        assert_eq!(
+            after.y,
+            tables[0].y + tables[0].h + 300.0,
+            "다음 블록은 첫 표 아래 끝 + 아래 여백"
+        );
+
+        // 줄 첫 표가 통째로 다음 쪽으로 넘어가면 둘째 표도 그 쪽 맨 위에 나란히 놓인다.
+        let one_line = place_doc(&doc_with_page(line(1, 1), 60_000), &ApproxFontMetrics);
+        let lead_top = one_line.pages[0]
+            .tables
+            .iter()
+            .find(|t| t.ancestors.is_empty())
+            .unwrap()
+            .y;
+        let row = one_line.pages[0]
+            .tables
+            .iter()
+            .find(|t| t.ancestors.is_empty())
+            .unwrap()
+            .h;
+        let moved = doc_with_page(line(1, 1), (lead_top + row * 0.5) as i32);
+        let out = place_doc(&moved, &ApproxFontMetrics);
+        let on: Vec<(usize, f64, f64)> = out
+            .pages
+            .iter()
+            .enumerate()
+            .flat_map(|(i, p)| {
+                p.tables
+                    .iter()
+                    .filter(|t| t.ancestors.is_empty())
+                    .map(move |t| (i, t.x, t.y))
+            })
+            .collect();
+        assert_eq!(on.len(), 2, "{on:?}");
+        assert_eq!(
+            (on[0].0, on[0].2),
+            (on[1].0, on[1].2),
+            "새 쪽 맨 위에서 같은 줄: {on:?}"
+        );
+        assert!(on[1].1 > on[0].1 + 8_000.0, "나란히: {on:?}");
+
+        // 둘째 표가 줄 위에 안 들어가면 줄을 풀고 줄 왼쪽(왼 여백)에 쌓는다.
+        let tall = place_doc(&doc_with_page(line(1, 1), 60_000), &ApproxFontMetrics);
+        let t1 = tall.pages[0]
+            .tables
+            .iter()
+            .filter(|t| t.ancestors.is_empty())
+            .nth(1)
+            .unwrap();
+        let fits_top = t1.y;
+        let unfit = doc_with_page(line(1, 6), (fits_top + row * 2.0) as i32);
+        let out = place_doc(&unfit, &ApproxFontMetrics);
+        let second = out
+            .pages
+            .iter()
+            .flat_map(|p| {
+                p.tables
+                    .iter()
+                    .filter(|t| t.ancestors.is_empty())
+                    .map(move |t| (t.x, p.margin_left))
+            })
+            .nth(1)
+            .unwrap();
+        assert_eq!(second.0, second.1, "풀린 표는 줄 왼쪽");
+    }
+
+    /// #647 — 편집으로 넣은 표(자기 문단 모양을 가진다)의 호스트 줄 간격은 뒤따르는 이웃 앵커의 문단 모양이 아니라 제 문단 모양으로
+    /// 셈한다 — 다시 열면 그 표를 감싸는 문단이 제 모양으로 호스트 앵커가 되기 때문이다.
+    #[test]
+    fn an_inserted_table_derives_its_host_spacing_from_its_own_paragraph_shape() {
+        let anchor = || {
+            Block::Paragraph(Paragraph {
+                is_table_anchor: true,
+                para_shape: 1,
+                runs: vec![Run {
+                    char_shape: 1,
+                    ..Default::default()
+                }],
+                provenance: Provenance {
+                    source: Some(SourceFormat::Hwpx),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        };
+        let mut stored = table_with_margins(0, 0);
+        stored.in_host_line = true;
+        stored.host_line_stored = true;
+        let mut inserted = table_with_margins(0, 0);
+        inserted.in_host_line = true;
+        inserted.holder_para_shape = Some(2);
+        let mut doc = doc_with(vec![
+            Block::Table(stored),
+            anchor(),
+            Block::Table(inserted),
+            anchor(),
+        ]);
+        doc.char_shapes.push(CharShape {
+            height: 1_500,
+            ..Default::default()
+        });
+        for value in [60, 200] {
+            doc.para_shapes.push(ParaShape {
+                line_spacing_type: LineSpacingType::Percent,
+                line_spacing_value: value,
+                ..Default::default()
+            });
+        }
+        let Block::Table(t) = &doc.sections[0].blocks[2] else {
+            unreachable!()
+        };
+        assert_eq!(
+            crate::table_after_advance(t, &doc.sections[0].blocks, 2, &doc, true),
+            1_500.0,
+            "제 문단 모양(200 %): 글자 1,500 × 1.0 — 이웃 앵커 모양(60 %)이 아니다"
+        );
+    }
+
+    /// #647 — 표 뒤 간격의 네 갈래(저장 음수 · 저장 양수 · 저장 줄 없는 호스트의 문단 모양 셈 · 1×1 틀 안쪽 아래 여백)가 쪽 경계
+    /// 어디에 걸려도 세 조판 걸음(place_doc · NaiveLayout · block_pages)의 쪽 수가 같고, 쪽이 넉넉할 때 뒤 글은 표 아래 끝에서
+    /// 그 간격만큼 떨어진 자리에서 시작한다.
+    #[test]
+    fn table_after_spacing_kinds_stay_in_lockstep_across_a_page_boundary() {
+        use crate::LayoutEngine;
+
+        let anchor = || {
+            Block::Paragraph(Paragraph {
+                is_table_anchor: true,
+                para_shape: 1,
+                runs: vec![Run {
+                    char_shape: 1,
+                    ..Default::default()
+                }],
+                provenance: Provenance {
+                    source: Some(SourceFormat::Hwpx),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        };
+        let stored = |bottom: i32, spacing: i32| {
+            let mut t = table_with_margins(0, bottom);
+            t.in_host_line = true;
+            t.host_line_stored = true;
+            t.source_anchor_spacing_after = spacing;
+            t
+        };
+        let frame = || {
+            let mut inner = one_cell_table(0);
+            inner.rows = 2;
+            inner.cells.push(Cell {
+                row: 1,
+                col: 0,
+                blocks: vec![Block::Paragraph(para("나"))],
+                ..Default::default()
+            });
+            inner.outer_margin_bottom = 700;
+            let mut frame = one_cell_table(0);
+            frame.cells[0].blocks = vec![Block::Table(inner)];
+            assert!(crate::unwrap_frame_table(&frame).is_some(), "전제: 틀");
+            frame
+        };
+        let unstored = || {
+            let mut t = table_with_margins(0, 0);
+            t.in_host_line = true;
+            t
+        };
+        // (이름, 표 앞 표지 표, 그 표, 기대 간격)
+        let cases: Vec<(&str, Option<Table>, Table, f64)> = vec![
+            ("저장 음수", None, stored(283, -600), 283.0 - 600.0),
+            ("저장 양수", None, stored(300, 700), 1_000.0),
+            ("문단 모양 셈", Some(stored(0, 300)), unstored(), -600.0),
+            ("틀 안쪽 아래 여백", None, frame(), 700.0),
+        ];
+        for (name, lead, table, expected) in cases {
+            let build = |height: i32| {
+                let mut blocks: Vec<Block> =
+                    (0..3).map(|_| Block::Paragraph(para("앞 글"))).collect();
+                if let Some(lead) = lead.clone() {
+                    blocks.push(Block::Table(lead));
+                    blocks.push(anchor());
+                }
+                blocks.push(Block::Table(table.clone()));
+                blocks.push(anchor());
+                blocks.extend((0..3).map(|_| Block::Paragraph(para("뒤 글"))));
+                let mut doc = doc_with_page(blocks, height);
+                doc.char_shapes.push(CharShape {
+                    height: 1_500,
+                    ..Default::default()
+                });
+                doc.para_shapes.push(ParaShape {
+                    line_spacing_type: LineSpacingType::Percent,
+                    line_spacing_value: 60,
+                    ..Default::default()
+                });
+                doc
+            };
+            let mut seen = std::collections::BTreeSet::new();
+            for height in (3_000..14_000).step_by(100) {
+                let doc = build(height);
+                let placed = place_doc(&doc, &ApproxFontMetrics).pages.len();
+                let naive = crate::NaiveLayout
+                    .layout(&doc, &ApproxFontMetrics)
+                    .unwrap()
+                    .pages
+                    .len();
+                let walked = block_pages(&doc, &ApproxFontMetrics)[0]
+                    .iter()
+                    .max()
+                    .map_or(1, |p| p + 1);
+                assert_eq!(
+                    (placed, naive),
+                    (walked, walked),
+                    "{name}: LOCKSTEP · 쪽 높이 {height}"
+                );
+                seen.insert(placed);
+            }
+            assert!(seen.len() >= 2, "{name}: 쪽 경계를 지나야 한다: {seen:?}");
+            // 쪽이 넉넉할 때: 뒤 글 첫 줄은 마지막 표 아래 끝에서 기대 간격만큼 떨어진다.
+            let doc = build(60_000);
+            let out = place_doc(&doc, &ApproxFontMetrics);
+            let tables: Vec<_> = out.pages[0]
+                .tables
+                .iter()
+                .filter(|t| t.ancestors.is_empty())
+                .collect();
+            let last = tables.last().expect("table");
+            let after_block = doc.sections[0]
+                .blocks
+                .iter()
+                .rposition(|b| matches!(b, Block::Paragraph(p) if !p.is_table_anchor && p.runs.iter().any(|r| r.content.iter().any(|i| matches!(i, Inline::Text(t) if t == "뒤 글")))))
+                .map(|i| i - 2)
+                .expect("뒤 글");
+            let after = out.pages[0]
+                .blocks
+                .iter()
+                .find(|b| b.block == after_block)
+                .expect("뒤 글 첫 줄");
+            assert_eq!(
+                after.y - (last.y + last.h),
+                expected,
+                "{name}: 표 아래 간격"
+            );
+        }
+    }
+
+    /// #647 — 음수 간격이 커도 커서는 쪽 맨 위(0) 아래로 가지 않는다: 다음 표는 여전히 「쪽 맨 위가 아닌」 표라 위 여백을 받는다.
+    #[test]
+    fn a_large_negative_host_spacing_never_rewinds_the_cursor_to_the_page_top() {
+        let mut first = table_with_margins(0, 0);
+        first.source_anchor_spacing_after = -1_000_000;
+        let doc = doc_with(vec![
+            Block::Table(first),
+            Block::Table(table_with_margins(500, 0)),
+        ]);
+        let tops = top_level_table_tops(&doc);
+        assert!(tops[1].0 >= 500.0, "위 여백이 살아 있다: {tops:?}");
+        let lockstep = (
+            place_doc(&doc, &ApproxFontMetrics).pages.len(),
+            block_pages(&doc, &ApproxFontMetrics)[0]
+                .iter()
+                .max()
+                .map_or(1, |p| p + 1),
+        );
+        assert_eq!(lockstep.0, lockstep.1);
+    }
+
+    /// #647 — 호스트 줄 간격이 음수(비율 100 % 아래)면 다음 블록은 앞 표 아래 끝보다 위에서 시작한다 — 한컴 식
+    /// `vertpos + vertsize + spacing` 그대로(저장소 문서 17곳이 아래 여백 283 · 간격 −600: 표 아래 끝보다 317 위). 다음 표는 제 위
+    /// 여백만큼 내려와 앞 표 아래 끝과 34 겹친다 — 한컴 식이 주는 자리. 0 으로 자르던 때는 머리 표마다 그만큼 아래로 밀렸다.
+    #[test]
+    fn negative_anchor_spacing_pulls_the_next_block_into_the_bottom_margin() {
+        use crate::LayoutEngine;
+
+        let mut first = table_with_margins(0, 283);
+        first.source_anchor_spacing_after = -600;
+        let doc = doc_with(vec![
+            Block::Table(first),
+            Block::Table(table_with_margins(283, 0)),
+        ]);
+        let tables = top_level_table_tops(&doc);
+        assert_eq!(
+            tables[1].0 - (tables[0].0 + tables[0].1),
+            283.0 - 600.0 + 283.0,
+            "bottom margin + negative stored spacing + next top margin"
+        );
+        assert_eq!(
+            place_doc(&doc, &ApproxFontMetrics).pages.len(),
+            crate::NaiveLayout
+                .layout(&doc, &ApproxFontMetrics)
+                .unwrap()
+                .pages
+                .len(),
+            "LOCKSTEP"
+        );
     }
 
     #[test]

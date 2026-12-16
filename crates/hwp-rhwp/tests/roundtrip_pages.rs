@@ -515,3 +515,78 @@ fn converted_hwpx_keeps_rows_grown_for_stored_lines() {
         }
     }
 }
+
+/// .hwp → HWPX 변환에서 표를 품은 문단의 모양(정렬 · 줄 간격 · 문단 위아래 간격 · 여백)이 산다. 예전에는 표를 감싸는
+/// 문단이 모두 바탕 문단 모양(0)으로 적혀, 가운데 정렬된 표 호스트 등이 다시 열면 0번 모양이 됐다.
+#[test]
+fn table_host_paragraph_shapes_survive_the_conversion() {
+    let key = |s: &ParaShape| {
+        (
+            s.align,
+            s.line_spacing_type,
+            s.line_spacing_value,
+            s.space_before,
+            s.space_after,
+            s.left_margin,
+            s.indent,
+        )
+    };
+    for name in ["benchmark1.hwp", "benchmark2.hwp"] {
+        let path = format!("{}/../../benchmarks/{name}", env!("CARGO_MANIFEST_DIR"));
+        let orig = parse(&std::fs::read(&path).expect("read"));
+        let reopened = reopen_hwpx(&hwp_hwpx::serialize::serialize(&orig).expect("serialize"));
+        // .hwp 순서: [앵커, 표, 표…] — 표마다 바로 앞 앵커의 모양.
+        let before: Vec<_> = orig
+            .sections
+            .iter()
+            .flat_map(|s| {
+                let mut host = None;
+                let mut out = Vec::new();
+                for b in &s.blocks {
+                    match b {
+                        Block::Paragraph(p) if p.is_table_anchor => host = Some(p.para_shape),
+                        Block::Paragraph(_) => host = None,
+                        Block::Table(_) => out.push(host.map(|i| key(&orig.para_shapes[i]))),
+                    }
+                }
+                out
+            })
+            .collect();
+        // HWPX 순서: [표, 표…, 앵커] — 표마다 뒤따르는 앵커의 모양.
+        let after: Vec<_> = reopened
+            .sections
+            .iter()
+            .flat_map(|s| {
+                (0..s.blocks.len())
+                    .filter(|&i| matches!(s.blocks[i], Block::Table(_)))
+                    .map(|i| {
+                        s.blocks[i..]
+                            .iter()
+                            .find(|b| !matches!(b, Block::Table(_)))
+                            .and_then(|b| match b {
+                                Block::Paragraph(p) if p.is_table_anchor => {
+                                    Some(key(&reopened.para_shapes[p.para_shape]))
+                                }
+                                _ => None,
+                            })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert_eq!(before.len(), after.len(), "{name}: 표 수");
+        let hosted: Vec<_> = before
+            .iter()
+            .zip(&after)
+            .filter(|(b, _)| b.is_some())
+            .collect();
+        assert!(!hosted.is_empty(), "{name}: 전제 — 앵커 문단이 있다");
+        let base = key(&ParaShape::default());
+        assert!(
+            hosted.iter().any(|(b, _)| b.as_ref() != Some(&base)),
+            "{name}: 전제 — 바탕과 다른 호스트 모양이 있다"
+        );
+        for (i, (b, a)) in hosted.iter().enumerate() {
+            assert_eq!(b, a, "{name}: 표 {i} 의 호스트 문단 모양");
+        }
+    }
+}

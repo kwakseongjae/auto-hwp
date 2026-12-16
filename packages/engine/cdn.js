@@ -18,7 +18,7 @@
 
 /** The version this build of the JS ships with — the CDN pin. Kept in lockstep with package.json by
  *  `scripts/build-wasm.mjs` (the prepack hook), which fails the pack when the two disagree. */
-export const ENGINE_VERSION = '0.0.26';
+export const ENGINE_VERSION = '0.0.27';
 
 /** UNCOMPRESSED size of `pkg/hwp_wasm_bg.wasm` as published in ENGINE_VERSION (measured: 0.0.17 publish workflow,
  *  binaryen 119 `wasm-opt -Oz` with the binary's own target_features — #364 → 8,860,621 B; 0.0.25 publish dry-run 49290449912 → 8,865,428 B).
@@ -26,7 +26,7 @@ export const ENGINE_VERSION = '0.0.26';
  *  reports the COMPRESSED byte count in `Content-Length` while `response.body` yields DECOMPRESSED
  *  bytes, so the header cannot be the denominator (progress is then flagged `estimated`).
  *  `scripts/build-wasm.mjs` warns when the local artifact drifts from this number. */
-export const WASM_BYTES = 8865672;
+export const WASM_BYTES = 8884649;
 
 const CDN_ORIGIN = 'https://cdn.jsdelivr.net';
 
@@ -40,6 +40,11 @@ export function cdnBase(version = ENGINE_VERSION) {
  *  bundler: `import wasmUrl from "@auto-hwp/engine/pkg/hwp_wasm_bg.wasm?url"` (Vite). */
 export function defaultWasmUrl(version) {
   return `${cdnBase(version)}/pkg/hwp_wasm_bg.wasm`;
+}
+
+/** lean 변형(HWPX 전용, `@auto-hwp/engine/lean`)의 기본 wasm 주소 — 같은 버전의 `pkg-lean/`. 글루와 wasm 은 한 몸이라 lean 글루는 이 wasm 만 쓴다 */
+export function defaultLeanWasmUrl(version) {
+  return `${cdnBase(version)}/pkg-lean/hwp_wasm_bg.wasm`;
 }
 
 /** Default MODULE-worker URL (same pin). Cross-origin worker scripts cannot be passed to `new Worker`
@@ -200,6 +205,7 @@ export default {
   WASM_BYTES,
   cdnBase,
   defaultWasmUrl,
+  defaultLeanWasmUrl,
   defaultWorkerUrl,
   isSameOriginUrl,
   fetchWasmResponse,

@@ -42,6 +42,117 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ---
 
+## [0.0.27] — 2026-12-16
+
+4패키지(`@auto-hwp/engine` · `editor-core` · `ai-protocol` · `react`) lockstep. **JS 표면의 파괴 변경은 없다** — 아래 파괴 변경은 Rust 크레이트 전용(그리기 · 조판 전용 필드)이고 그리기 IR 스키마(3)는 그대로다. 새로 `@auto-hwp/engine/lean`(HWPX 전용 가벼운 엔진)이 생겼고, 표 머리 · 나란한 표 · 호스트 줄 간격 조판과 `.hwp` → HWPX 변환의 표 호스트 문단 모양이 한컴에 가까워졌다.
+
+### 파괴 변경 (Breaking)
+
+- **`Paragraph.stored_lines: Vec<StoredLine>` · `LineSeg.from_stored: bool` · `Table.lines_reflowed: bool` 필드가 늘었다 (#645).** 셋 다
+  그리기 · 조판 전용이라 저장 파일 · JS 표면은 그대로다. 마이그레이션: `Paragraph` · `LineSeg` · `Table` 을 구조체 리터럴로 만드는 Rust
+  코드는 `stored_lines: Vec::new()` · `from_stored: false` · `lines_reflowed: false` 를 적거나 `..Default::default()` 를 쓴다. Rust 크레이트 전용.
+  *(EN — Breaking: new render-only fields `Paragraph.stored_lines`, `LineSeg.from_stored` and `Table.lines_reflowed`; struct-literal
+  constructors add `stored_lines: Vec::new()` / `from_stored: false` / `lines_reflowed: false` or use `..Default::default()`. Rust only.)*
+
+- **`Table.shares_host_line` · `in_host_line` · `host_line_stored: bool` · `host_line_lead: String` 필드가 늘었다 (#647).** 그리기
+  전용(직렬화 · JSX 동등성 밖). `Table` 을 구조체 리터럴로 만드는 Rust 코드는 앞 셋을 `false`, 마지막을 `String::new()` 로 적거나
+  `..Default::default()` 를 쓴다. Rust 크레이트 전용.
+  *(EN — Breaking: new render-only fields `Table.shares_host_line`, `in_host_line`, `host_line_stored`, `host_line_lead`; struct-literal
+  constructors add them as `false` / `String::new()` or use `..Default::default()`. Rust only.)*
+
+### 추가 (Added)
+
+- **`@auto-hwp/engine/lean` — HWPX 전용 가벼운 엔진.** HWP5(이진 .hwp) 읽기를 뺀 같은 엔진으로 wasm 이 8.9MB → 3.8MB(기본의 44%, brotli 약 1.1MB)다. HWPX 만 여는 곳(브라우저 편집 · 채우기)은 `import … from "@auto-hwp/engine/lean"` 한 줄로 바꾸면 되고 API · 쪽 그림 · 편집 결과는 같다(발행 전 `scripts/verify-lean.mjs` 가 같은 문서의 모든 쪽 SVG 를 바이트로 대조한다). 이진 .hwp 를 열면 실패한다 — 그런 곳은 기본 엔진을 쓴다. 기본 엔진은 그대로다. (Added `@auto-hwp/engine/lean`: HWPX-only build, 44% of the wasm size, identical output.)
+
+### 바뀜 (Changed)
+
+- **편집하지 않은 HWPX 칸 문단은 한컴이 저장한 줄이 더 적으면 그 줄에서 끊는다 (#645).** 이 엔진의 글자 폭이 한컴보다 넓어
+  한컴이 한 줄로 저장한 칸 글(예: 좁은 칸의 8글자 이름)을 두 줄로 나누면, 고정 높이(`noAdjust="1"`) 행이 #613 바닥값 규칙에 따라
+  자라 표 · 쪽이 한컴보다 길어졌다. 이제 HWPX 파서가 칸 안 **글만 든** 문단의 저장 줄(`<hp:lineseg>` `textpos` · `horzpos` · `horzsize`)을
+  싣고, 조판(`layout_paragraph` — 예약 · 그리기 · 캐럿 · 가려짐 판정이 모두 이 함수를 지난다)이 우리 줄바꿈이 **더 많은 줄**을 낼 때만
+  저장 줄에서 끊는다. 조건: 문단을 고치지 않음 · 저장 줄 폭이 우리 줄 폭과 20 % 안 · 탭 · 개체 · 강제 줄바꿈 없음 · 시작이 0 에서
+  오름. 우리 폭으로 칸보다 넓은 저장 줄은 칸 폭에 맞게 가로로 눌러 그린다(최소 0.75 배 — 그보다 더 눌러야 하면 믿지 않는다).
+  편집 뒤 저장 줄을 버리는 규칙은 한 곳(`hwp_model::document::drop_stale_stored_lines`)이고, HWPX 쓰개가 어느 칸의
+  `<hp:linesegarray>` 를 남길지도 같은 규칙으로 정한다 — 저장하고 다시 연 문서가 저장 전과 같게 놓인다. 표의 칸 폭이 바뀔 수
+  있으면(열 너비 · 열 넣기 · 열 지우기 · 쪽 너비/여백) 그 표의 저장 줄을 모두 버리고 저장 때 그 표의 `<hp:linesegarray>` 를 뺀다
+  (`Table::lines_reflowed` · `widths_reflowed`). 칸 안 표의 칸 폭이 바뀌어도 쓰개처럼 그 본문 표 전체의 저장 줄을 버린다. 칸 내용을 고치면 그 칸의 문단과 편집이 든 안쪽 표만, 쓰개가 표를 통째로 다시 쓰는
+  편집(행 높이 · 칸 밖 글자 모양 등)이면 그 표 전체를 버린다. 음영만 바꾼 칸 · 다른 칸 · 손대지 않은 안쪽 표는 그대로다.
+  첫 줄 양수 들여쓰기가 있으면 누를 몫은 그 줄의 좁아진 칸으로 잰다. 우리 줄바꿈이 더 적은 쪽은 그대로다. 조판 오라클(`layout-check` 칸 줄 수)은 계속 이 엔진의 줄바꿈만
+  잰다(`layout_paragraph_live` · `layout_cell_paragraph_live`). 실측(저장소 · 비공개 HWPX 87건 + 한컴 PDF 18쌍, 대조한 칸 문단 16,757개):
+  우리 줄이 더 많은 86개 가운데 80개가 저장 줄을 쓴다(나머지 6개는 탭 · 인라인 제어 글자가 든 문단). 한컴 PDF 에서 읽히는 저장 한 줄
+  문단은 PDF 에서도 한 줄이고, 저장 두 줄 문단 셋은 PDF 의 둘째 줄이 저장 `textpos` 에서 시작한다. 우리 줄이 더 적은 195개(176개가
+  hwpxlib 오류 표본)는 그대로다.
+  *(EN — Changed: an unedited plain-text HWPX table-cell paragraph now breaks at Hangul's stored lines when this engine's greedy break
+  would make more lines at the same wrap width (stored width within 20 %, no tab/object/forced break), so a fixed-height row keeps
+  Hangul's height instead of growing (#613 floor). A stored line wider than its box is drawn squeezed to it (at least 0.75×). Edits drop stored lines by one rule
+  (`drop_stale_stored_lines`) that the HWPX writer also follows for `<hp:linesegarray>`, so a saved and reopened document lays out the
+  same; width changes (column widths, column insert/delete, page width/margins) drop a whole table's. The cell-lineseg oracle keeps measuring the live breaker
+  (`layout_paragraph_live` / `layout_cell_paragraph_live`).)*
+- **한컴이 저장한 본문 표 호스트 줄의 간격을 표 뒤에 남긴다 — 표가 많은 HWPX 문서의 줄 위치 · 쪽 나눔이 달라진다 (#643).**
+  한컴은 본문 표를 그 표만 품은 호스트 문단의 줄 하나에 싣고, 다음 블록을 `그 줄 위치 + 줄 높이(표 + 바깥 위 · 아래 여백) + 줄 간격`에
+  놓는다(저장 줄 `<hp:lineseg spacing>`, 다음 블록이 다른 표여도). HWPX 파서는 이 간격을 버려 표마다(16pt · 160% 면 9.6pt) 줄이 한컴보다
+  위로 쌓였다. 이제 표를 제 줄에 싣는(`treatAsChar="1"`) 빈 호스트 문단의 저장 줄 간격을 `Table::source_anchor_spacing_after` 로
+  싣는다 — .hwp 가 저장 줄 증거로 싣는 같은 칸이라 조판 세 걸음이 이미 표 뒤에 더한다. 위아래 배치 표 · 저장 줄이 없는 파일(변환 · 합성) ·
+  칸 안 호스트(#613 칸 규칙)는 그대로다. 한컴 PDF 28쌍(`--skip-visual`, 0.0.25 → 이 변경만 → #645 와 함께): 줄 세로 오차
+  중앙값 11.2 → 5.4 → 4.8pt · 2pt 안 15.6 → 27.8 → 30.2% · 쪽 나눔까지 일치 6 → 8 → 8 · 쪽 수 일치 13 → 12 → 13 · 같은 쪽에서 짝지은 줄
+  4,915 → 4,534 → 4,902. 이 변경만으로는 한컴 PDF 쌍 중 같은 양식의 원본 · 채운 견본 두 문서가 한 쪽씩 늘어(16 → 17 · 20 → 21, 한컴 15 · 20) 멀어졌는데, 칸 줄바꿈이 한컴보다 많아 자란
+  행을 빠진 간격이 가리고 있었기 때문이다 — #645 가 그 행을 한컴 높이로 되돌린다.
+  *(EN — Changed: the HWPX parser now keeps Hangul's stored line spacing of an empty top-level host paragraph whose table sits in its line
+  (`treatAsChar="1"`) as `Table::source_anchor_spacing_after`, the same field the .hwp lift fills from stored-line evidence, so the
+  typesetter leaves that gap after the table as Hangul does. Wrap-around tables, files without stored lines and cell hosts are unchanged.)*
+
+### 고침 (Fixed)
+
+- **편집으로 넣은 표(`InsertTableAt` · `SetTableProps` 글자처럼 취급 켜기)의 표 아래 간격이 저장 → 다시 열기 뒤와 같다 (#647).** 다시 열면 파서가 글자처럼 취급 표를 호스트 줄에 실린 표(저장 줄 없음)로 읽어 호스트 문단 모양으로 줄 간격을 셈하는데, 메모리의 새 표는 그 표지가 없어 0 이라 쪽 높이가 갈렸다. 메모리 표에도 같은 표지를 달고, 뒤따르는 호스트 앵커가 없어도 표 자신의 문단 모양으로 같은 값을 낸다. 알려진 한계: 한컴이 저장한 떠 있는 표를 글자처럼 취급으로 켜는 편집은, 그 호스트 문단에 이미 있는 저장 줄을 쓰개가 지우지 않아 다시 열면 저장 간격이 되살아날 수 있다(후속). *(EN — Fixed: the gap below an inline table inserted by an edit op now matches the reopened file.)*
+
+- **`<hp:lineBreak/>` 로 나뉜 두 표는 한 줄에 나란히 놓지 않는다 (#647).** 표 사이 글에 강제 줄바꿈이 있으면 뒤 표는 다음 줄이다. *(EN — Fixed: tables separated by a forced line break are no longer laid side by side.)*
+
+- **`.hwp` → HWPX 변환에서 표를 감싸는 문단이 원래 문단 모양을 지킨다.** 표만 품은 문단을 변환하면 표마다 감싸는 문단의 모양(정렬 · 줄 간격 · 문단 간격 · 여백)이 바탕 모양(0번)으로 바뀌었다. 이제 원래 문단의 모양이 그대로 간다(본문 · 칸 안 · 머리말 · 캡션). 표 넣기 편집으로 만든 표는 제 모양을 지킨다. *(EN — Fixed: converting `.hwp` to HWPX no longer resets the paragraph shape (alignment, line/paragraph spacing, margins) of paragraphs that host tables to the default shape.)*
+
+- **`hp:switch` 없이 적은 문단 여백 · 고정 줄 간격을 2배 단위로 읽는다 (#647).** 한컴은 `hp:case`(2016 HwpUnitChar)에 실값 V 를,
+  레거시 `hp:default` 에 HWP5 이진과 같은 2V 를 적는다. `hp:switch` 없이 `<hh:margin>` 만 둔 파일(한컴이 아닌 도구가 만든 HWPX)도
+  2V 인데 실값으로 읽어 문단 간격 · 들여쓰기 · 좌우 여백 · 고정 줄 간격이 두 배였다(비공개 보도자료 한 건: `next="600"` 문단 다음
+  문단이 한컴 저장 줄로 300 아래). 상류 rhwp 와 같은 규칙. 실값으로 읽는 것은 `HwpUnitChar` 이름공간을 요구하는 `hp:case` 안뿐이다.
+  비율(PERCENT)은 그대로. 새 문단 모양을 만들 때 바탕이 `hp:switch` 없는 고정 줄 간격이면 그것도 반으로 읽는다(아니면 2배로 적혔다).
+  *(EN — Fixed: paragraph margins and non-percent line spacing written outside `hp:switch` (legacy 2× unit, as in `hp:default`)
+  are halved, matching Hangul and upstream rhwp.)*
+- **본문 표 호스트 줄의 음수 저장 간격도 적용한다 (#647).** 비율 100 % 아래 호스트 줄(예: 60 %)의 간격은 음수(글자 크기 × (비율 − 1))
+  라 한컴은 다음 블록을 표 아래 여백 안에서 시작한다. #643 은 양수만 실었다. .hwp 경로가 싣던 음수 간격도 이제 적용된다
+  (`table_after_advance` — 조판 세 걸음 한 함수). 간격이 커도 커서는 쪽 맨 위(0) 아래로 돌아가지 않는다(다음 블록이 쪽 맨 위로 읽혀
+  위 여백 · 쪽 넘김 판정이 꺼지지 않게). 캡션이 있는 표 뒤의 음수 간격은 0 으로 둔다(캡션 위로 끌어올릴 한컴 근거가 없다). 1×1 틀로
+  감싼 표는 예전처럼 벗긴 안쪽 표의 아래 여백 · 저장 간격을 쓴다.
+  *(EN — Fixed: a negative stored host-line spacing after a body table is applied too; the cursor never rewinds to the page top, a
+  captioned table keeps it at 0, and a 1×1 frame uses its inner table's margin and spacing.)*
+- **칸의 마지막 문단 아래 간격은 칸 높이에 넣지 않는다 (#647).** 한컴 양식 · 공공 문서에서 마지막 문단에 아래 간격이 있고 높이가
+  내용으로 정해지는 13칸이 모두 「마지막 줄 아래 + 칸 위아래 여백」 과 같았다. 더하면 그 행이 간격만큼 자랐다.
+  *(EN — Fixed: a cell's last paragraph's space-after no longer adds to the row height.)*
+- **한 문단에 든 글자처럼 취급 표들을 그 줄에 나란히 놓는다 (#647).** 한컴은 그 표들을 줄 하나에 가로로 늘어놓고(합친 폭이 본문 폭
+  안일 때) 줄 높이를 가장 큰 「표 + 바깥 위 · 아래 여백」 으로 둔다. 우리는 세로로 쌓아 쪽이 길어졌다. HWPX 파서가 둘째 표부터
+  `Table::shares_host_line` 을 적고, 조판 세 걸음이 한 상태(`LineTables`)로 같이 민다. 묶인 표는 제 폭으로 조판한다. 캡션 · 틀 ·
+  떠 있는 표 · 폭 초과 · 다단 흐름은 예전처럼 쌓는다. 표 사이 글(대개 빈칸)은 한컴처럼 그 폭만큼 띄운다 — 파서가 뒤 표에
+  `Table::host_line_lead` 로 싣고, 폭은 호스트 문단 글자 모양으로 줄 나누기와 같은 어림을 쓴다. 묶을지는 표 상자만으로 정하고(글 폭
+  어림 차이로 줄이 풀리지 않게) 글이 남는 폭을 넘으면 줄 끝에 맞춘다 — 쪽 나눔은 바뀌지 않는다(코퍼스 116건 `layout-check` 같음).
+  둘째 표가 줄 위에 안 들어가 줄이 풀리면 그 표는 줄 왼쪽에 쌓이고(앞 표 다음 자리에 그려 오른쪽 여백을 넘던 것), 줄 첫 표가 통째로
+  다음 쪽으로 넘어가면 뒤 표도 그 쪽 맨 위에서 나란히 놓인다. 앞 표가 묶이지 못한(캡션 · 틀) 줄은 묶지 않고, 호스트는 글 · 개체 없이
+  표만 품은 문단만 본다.
+  *(EN — Fixed: inline tables hosted by one paragraph are laid side by side on its line when they fit the body width, with the text
+  between them (usually spaces) as a horizontal gap.)*
+- **저장 줄 없는 표 호스트 줄의 간격을 문단 모양으로 셈한다 (#647).** 한컴은 호스트 줄 다음 블록을 `vertpos + vertsize + spacing` 에
+  두고 spacing 은 `글자 크기 × (비율 − 1)` 이다. 호스트 문단에 저장 줄이 없으면(한컴이 아닌 도구가 남기지 않은 구역 정의 문단 · 변환된
+  양식의 일부 문단) 0 이었다. HWPX 파서가 `Table::in_host_line` · `Table::host_line_stored` 를 적고, 조판이 저장 간격이 없을 때 문단
+  모양으로 셈한다(`host_line_spacing`). 글자 크기는 호스트 런 가운데 가장 큰 것이다. 문서에 저장된 호스트 줄이 하나라도 있을 때만 —
+  통째로 저장 줄이 없는 변환 · 합성 파일은 한컴 PDF 근거가 없어 그대로다. 글자처럼 취급을 끄는 편집(`SetTableProps`)은 이 표지와 바로 뒤
+  표의 줄 함께 쓰기도 지워 다시 연 파일과 같게 둔다.
+  *(EN — Fixed: an inline table's host line without a stored line now takes Hangul's spacing `size × (ratio − 1)` from the host
+  paragraph shape, in documents that store host lines elsewhere.)*
+- #647 다섯 고침의 실측(저장소 · 비공개 · 앱 양식 HWPX 중복 뺀 116건 · 한컴 PDF 28쌍 · 조판 오라클 82건): 앞의 넷은 28쌍 · 오라클에 닿지
+  않는다. 마지막(저장 줄 없는 호스트 줄)은 116건 중 5건을 바꾸고, 28쌍 쪽 수 일치 13 → 16 · 쪽 나눔까지 일치 8 → 9 · 짝지은 줄
+  4,902 → 5,010 · 줄 세로 오차 중앙값 4.8 → 2.6pt · 2pt 안 30.2 → 39.1%. 비공개 보도자료 한 건 5 → 4쪽(한컴 4) · 앱 양식 원본 20건 중 셋이
+  한컴 쪽 수로(7 → 6 · 11 → 12 · 8 → 9). 「쪽 맨 위 호스트 줄 표의 위 여백」 도 쟀으나 28쌍 쪽 수 일치 13 → 11 로 나빠져 넣지 않았다.
+- 조판 오라클 기준선(82건)을 다시 찍었다: 나빠진 문서 0건, 바뀐 8건(공공 문서)이 모두 개선(쪽 수 일치 59 → 61 · 쪽 격차 9 → 7). 단 이 갱신에는 #647 의 효과만 있는 것이 아니다 — 앞서 부분 갱신(`50c4baa`)에서 빠졌던 공공 문서가 이번 환경에서 한꺼번에 다시 재어진 몫(`.hwp` 문서의 본문 줄 정확 상승 등)이 섞여 있다. 그 몫은 #647 로 돌리지 않는다.
+
+---
+
 ## [0.0.26] — 2026-12-16
 
 4패키지(`@auto-hwp/engine` · `editor-core` · `ai-protocol` · `react`) lockstep. **파괴 변경 없음** — JS · Rust 표면과 그리기 IR 스키마(3)가

@@ -2878,6 +2878,10 @@ mod hwpx_blank_run_tests {
     const HEADER: &str = r#"<hh:head xmlns:hh="h"><hh:refList><hh:charProperties itemCnt="2"><hh:charPr id="0" height="1000"><hh:fontRef hangul="0"/></hh:charPr><hh:charPr id="1" height="500"><hh:fontRef hangul="0"/></hh:charPr></hh:charProperties></hh:refList></hh:head>"#;
 
     pub(super) fn package(section: &str) -> Vec<u8> {
+        package_with_header(HEADER, section)
+    }
+
+    pub(super) fn package_with_header(header: &str, section: &str) -> Vec<u8> {
         let mut bytes = Vec::new();
         {
             let mut zw = zip::ZipWriter::new(Cursor::new(&mut bytes));
@@ -2886,7 +2890,7 @@ mod hwpx_blank_run_tests {
             zw.start_file("mimetype", opts).unwrap();
             zw.write_all(b"application/hwp+zip").unwrap();
             zw.start_file("Contents/header.xml", opts).unwrap();
-            zw.write_all(HEADER.as_bytes()).unwrap();
+            zw.write_all(header.as_bytes()).unwrap();
             zw.start_file("Contents/section0.xml", opts).unwrap();
             zw.write_all(section.as_bytes()).unwrap();
             zw.finish().unwrap();
@@ -3073,5 +3077,573 @@ mod hwpx_settext_char_shape_tests {
             text_runs(&reopened, 75),
             vec![("나".to_string(), original_id, 1200)]
         );
+    }
+}
+
+#[cfg(test)]
+mod stored_cell_lines_645_tests {
+    use super::*;
+    use hwp_model::document::Block;
+
+    /// 1 × 1 고정 높이 표 — 칸 문단 하나에 한컴 저장 줄 한 줄(폭 `width`).
+    fn cell_package(text: &str, width: i32) -> Vec<u8> {
+        let section = format!(
+            r#"<hs:sec xmlns:hs="s" xmlns:hp="p"><hp:p id="1"><hp:run charPrIDRef="0"><hp:tbl rowCnt="1" colCnt="1" noAdjust="1"><hp:tr><hp:tc><hp:subList><hp:p id="2"><hp:run charPrIDRef="0"><hp:t>{text}</hp:t></hp:run><hp:linesegarray><hp:lineseg textpos="0" vertpos="0" vertsize="1000" horzpos="0" horzsize="{width}"/></hp:linesegarray></hp:p></hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="{}" height="1500"/></hp:tc></hp:tr></hp:tbl></hp:run></hp:p></hs:sec>"#,
+            width + 1020
+        );
+        super::hwpx_blank_run_tests::package(&section)
+    }
+
+    fn cell_paragraph(doc: &SemanticDoc) -> &hwp_model::document::Paragraph {
+        let Some(Block::Table(t)) = doc.sections[0]
+            .blocks
+            .iter()
+            .find(|b| matches!(b, Block::Table(_)))
+        else {
+            panic!("table");
+        };
+        let Block::Paragraph(p) = &t.cells[0].blocks[0] else {
+            panic!("cell paragraph");
+        };
+        p
+    }
+
+    fn table_index(doc: &SemanticDoc) -> usize {
+        doc.sections[0]
+            .blocks
+            .iter()
+            .position(|b| matches!(b, Block::Table(_)))
+            .expect("table")
+    }
+
+    /// #645 — 채운 칸은 저장 줄을 잃는다: 그 자리에서(`hwp_ops::apply`) 그리고 저장 → 다시 열기 뒤에도(쓰개가 고친
+    /// 문단의 `linesegarray` 를 빼므로). 다시 연 문서의 칸 줄은 우리 줄바꿈과 같다 — 낡은 한 줄 배치가 되살아나지 않는다.
+    #[test]
+    fn a_filled_cell_loses_hangul_stored_lines_and_reopens_on_live_layout() {
+        let mut doc = Engine::open(&cell_package("가나다라", 7_000)).expect("open");
+        assert_eq!(
+            cell_paragraph(&doc).stored_lines.len(),
+            1,
+            "전제: 저장 줄을 싣는다"
+        );
+        let index = table_index(&doc);
+        hwp_ops::apply(
+            &mut doc,
+            &hwp_ops::Op::SetTableCell {
+                section: 0,
+                index,
+                row: 0,
+                col: 0,
+                runs: vec![hwp_ops::RunSpec {
+                    text: "가".repeat(30),
+                    ..Default::default()
+                }],
+            },
+        )
+        .expect("fill");
+        assert!(cell_paragraph(&doc).stored_lines.is_empty(), "고친 칸");
+        let out = serialize_hwpx(&doc).expect("save");
+        let reopened = Engine::open(&out).expect("reopen");
+        let p = cell_paragraph(&reopened);
+        assert!(
+            p.stored_lines.is_empty(),
+            "다시 연 칸에 낡은 저장 줄이 없다"
+        );
+        let fonts = hwp_typeset::ApproxFontMetrics;
+        assert_eq!(
+            hwp_typeset::layout_paragraph(p, &reopened, 7_000.0, &fonts).len(),
+            hwp_typeset::layout_paragraph_live(p, &reopened, 7_000.0, &fonts).len()
+        );
+        assert!(hwp_typeset::layout_paragraph_live(p, &reopened, 7_000.0, &fonts).len() > 1);
+    }
+
+    /// #645 — 열 너비를 고치면 그 표 칸들의 저장 줄은 무효다(`Table::cell_lines_stale`).
+    #[test]
+    fn a_column_width_edit_drops_the_tables_stored_lines() {
+        let mut doc = Engine::open(&cell_package("가나다라", 7_000)).expect("open");
+        assert_eq!(cell_paragraph(&doc).stored_lines.len(), 1);
+        let index = table_index(&doc);
+        hwp_ops::apply(
+            &mut doc,
+            &hwp_ops::Op::SetTableColWidths {
+                section: 0,
+                index,
+                widths: vec![6_000],
+            },
+        )
+        .expect("widths");
+        assert!(cell_paragraph(&doc).stored_lines.is_empty());
+    }
+
+    /// #645 — 저장 → 다시 열기 = 메모리: 편집 뒤 모델에서 저장 줄이 남은 문단과, 저장한 파일을 다시 열었을 때 저장 줄이 있는
+    /// 문단이 같아야 한다(`drop_stale_stored_lines` 와 HWPX 쓰개가 같은 규칙). 편집마다 새로 연 문서에서 잰다.
+    #[test]
+    fn stored_lines_after_an_edit_match_the_saved_and_reopened_file() {
+        let mut id = 10;
+        let mut cell = |r: usize, c: usize, text: &str, width: i32| {
+            id += 1;
+            format!(
+                r#"<hp:tc><hp:subList><hp:p id="{id}"><hp:run charPrIDRef="0"><hp:t>{text}</hp:t></hp:run><hp:linesegarray><hp:lineseg textpos="0" vertpos="0" vertsize="1000" horzpos="0" horzsize="{}"/></hp:linesegarray></hp:p></hp:subList><hp:cellAddr colAddr="{c}" rowAddr="{r}"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="{width}" height="1500"/></hp:tc>"#,
+                width - 1020
+            )
+        };
+        let grid = format!(
+            r#"<hp:tbl rowCnt="2" colCnt="2" noAdjust="1"><hp:tr>{}{}</hp:tr><hp:tr>{}{}</hp:tr></hp:tbl>"#,
+            cell(0, 0, "가나다라", 8000),
+            cell(0, 1, "마바사아", 8000),
+            cell(1, 0, "자차카타", 8000),
+            {
+                // 글 문단 + 안쪽 1 × 1 표(저장 줄 있음)를 함께 품은 칸.
+                let nested = format!(
+                    r#"<hp:tbl rowCnt="1" colCnt="1" noAdjust="1"><hp:tr>{}</hp:tr></hp:tbl>"#,
+                    cell(0, 0, "속표글자", 6000)
+                );
+                let plain = cell(1, 1, "파하가나", 8000);
+                plain.replacen(
+                    "</hp:subList>",
+                    &format!(r#"<hp:p id="95"><hp:run charPrIDRef="0">{nested}<hp:t></hp:t></hp:run></hp:p></hp:subList>"#),
+                    1,
+                )
+            }
+        );
+        let inner = format!(
+            r#"<hp:tbl rowCnt="2" colCnt="1" noAdjust="1"><hp:tr>{}</hp:tr><hp:tr>{}</hp:tr></hp:tbl>"#,
+            cell(0, 0, "안쪽하나", 7000),
+            cell(1, 0, "안쪽둘셋", 7000)
+        );
+        let wrapper = format!(
+            r#"<hp:tbl rowCnt="1" colCnt="1" noAdjust="1"><hp:tr><hp:tc><hp:subList><hp:p id="90"><hp:run charPrIDRef="0">{inner}<hp:t></hp:t></hp:run></hp:p></hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="8000" height="4000"/></hp:tc></hp:tr></hp:tbl>"#
+        );
+        let section = format!(
+            r#"<hs:sec xmlns:hs="s" xmlns:hp="p"><hp:p id="1"><hp:run charPrIDRef="0">{grid}<hp:t></hp:t></hp:run></hp:p><hp:p id="2"><hp:run charPrIDRef="0">{wrapper}<hp:t></hp:t></hp:run></hp:p></hs:sec>"#
+        );
+        let bytes = super::hwpx_blank_run_tests::package(&section);
+
+        fn kept(blocks: &[Block], path: &str, out: &mut Vec<(String, bool)>) {
+            for (bi, b) in blocks.iter().enumerate() {
+                match b {
+                    Block::Paragraph(p) => {
+                        let text: String = p
+                            .runs
+                            .iter()
+                            .flat_map(|r| &r.content)
+                            .filter_map(|i| match i {
+                                hwp_model::document::Inline::Text(t) => Some(t.as_str()),
+                                _ => None,
+                            })
+                            .collect();
+                        if !text.is_empty() {
+                            out.push((format!("{path}/{bi}:{text}"), !p.stored_lines.is_empty()));
+                        }
+                    }
+                    Block::Table(t) => {
+                        for c in &t.cells {
+                            kept(&c.blocks, &format!("{path}/{bi}[{},{}]", c.row, c.col), out);
+                        }
+                    }
+                }
+            }
+        }
+        let map = |doc: &SemanticDoc| {
+            let mut out = Vec::new();
+            kept(&doc.sections[0].blocks, "", &mut out);
+            out.sort();
+            out
+        };
+        let base = Engine::open(&bytes).expect("open");
+        let all = map(&base);
+        assert_eq!(all.len(), 7, "{all:?}");
+        assert!(
+            all.iter().all(|(_, k)| *k),
+            "전제: 모든 칸 문단이 저장 줄을 싣는다 {all:?}"
+        );
+        let grid_at = base.sections[0]
+            .blocks
+            .iter()
+            .position(|b| matches!(b, Block::Table(t) if t.cols == 2))
+            .expect("grid");
+        let wrap_at = base.sections[0]
+            .blocks
+            .iter()
+            .position(|b| matches!(b, Block::Table(t) if t.cols == 1))
+            .expect("wrapper");
+        let text = |s: &str| {
+            vec![hwp_ops::RunSpec {
+                text: s.into(),
+                ..Default::default()
+            }]
+        };
+        let step = |block, row, col| hwp_ops::CellStep { block, row, col };
+        let cases: Vec<(&str, Vec<hwp_ops::Op>, usize)> = vec![
+            (
+                "칸 채우기",
+                vec![hwp_ops::Op::SetTableCell {
+                    section: 0,
+                    index: grid_at,
+                    row: 0,
+                    col: 0,
+                    runs: text("새 글"),
+                }],
+                6,
+            ),
+            (
+                "음영",
+                vec![hwp_ops::Op::SetTableCellShade {
+                    section: 0,
+                    index: grid_at,
+                    sel: hwp_ops::CellSel::Cell(0, 1),
+                    shade: Some("#FFEEAA".into()),
+                }],
+                7,
+            ),
+            (
+                "안쪽 표 든 칸 채우기",
+                vec![hwp_ops::Op::SetTableCell {
+                    section: 0,
+                    index: grid_at,
+                    row: 1,
+                    col: 1,
+                    runs: text("새 글"),
+                }],
+                6,
+            ),
+            (
+                "열 넣기",
+                vec![hwp_ops::Op::TableInsertCols {
+                    section: 0,
+                    index: grid_at,
+                    path: vec![],
+                    at: 2,
+                    count: 1,
+                }],
+                2,
+            ),
+            (
+                "열 지우기",
+                vec![hwp_ops::Op::TableDeleteCols {
+                    section: 0,
+                    index: grid_at,
+                    path: vec![],
+                    at: 1,
+                    count: 1,
+                }],
+                2,
+            ),
+            (
+                "행 넣기",
+                vec![hwp_ops::Op::TableInsertRows {
+                    section: 0,
+                    index: grid_at,
+                    at: 2,
+                    rows: vec![vec![
+                        hwp_ops::CellSpec::default(),
+                        hwp_ops::CellSpec::default(),
+                    ]],
+                }],
+                7,
+            ),
+            (
+                "열 너비 + 행 넣기",
+                vec![
+                    hwp_ops::Op::SetTableColWidths {
+                        section: 0,
+                        index: grid_at,
+                        widths: vec![7000, 9000],
+                    },
+                    hwp_ops::Op::TableInsertRows {
+                        section: 0,
+                        index: grid_at,
+                        at: 1,
+                        rows: vec![vec![
+                            hwp_ops::CellSpec::default(),
+                            hwp_ops::CellSpec::default(),
+                        ]],
+                    },
+                ],
+                2,
+            ),
+            (
+                // 칸 안 표의 열을 바꾸면 쓰개는 바깥 표 전체의 저장 줄을 버린다 — 메모리도 같이.
+                "칸 안 표 열 넣기",
+                vec![hwp_ops::Op::TableInsertCols {
+                    section: 0,
+                    index: 1,
+                    path: vec![step(grid_at, 1, 1)],
+                    at: 1,
+                    count: 1,
+                }],
+                2,
+            ),
+            (
+                "중첩 칸 채우기",
+                vec![hwp_ops::Op::SetTableCellPath {
+                    section: 0,
+                    path: vec![step(wrap_at, 1, 0)],
+                    runs: text("새 안쪽"),
+                }],
+                6,
+            ),
+            (
+                "쪽 여백",
+                vec![hwp_ops::Op::SetPageLayout {
+                    section: 0,
+                    orientation: None,
+                    margins_mm: Some(hwp_ops::PageMargins {
+                        left: 40.0,
+                        right: 40.0,
+                        top: 20.0,
+                        bottom: 15.0,
+                    }),
+                }],
+                0,
+            ),
+        ];
+        for (name, ops, keep) in cases {
+            let mut doc = Engine::open(&bytes).expect("open");
+            for op in &ops {
+                hwp_ops::apply(&mut doc, op).unwrap_or_else(|e| panic!("{name}: {e}"));
+            }
+            let memory = map(&doc);
+            let reopened =
+                map(&Engine::open(&serialize_hwpx(&doc).expect("save")).expect("reopen"));
+            assert_eq!(
+                memory, reopened,
+                "{name}: 메모리와 다시 연 파일의 저장 줄이 다르다"
+            );
+            assert_eq!(
+                memory.iter().filter(|(_, k)| *k).count(),
+                keep,
+                "{name}: 남은 저장 줄 {memory:?}"
+            );
+        }
+    }
+
+    /// #645 — 열 너비를 모르는 표(`col_widths` 비어 있음)의 끝에 열을 넣어도 앞 열들의 폭이 바뀐다(고르게 다시 나눔) —
+    /// 그 표의 저장 줄은 모두 버린다.
+    #[test]
+    fn a_column_insert_into_a_table_without_widths_drops_its_stored_lines() {
+        let mut doc = Engine::open(&cell_package("가나다라", 7_000)).expect("open");
+        let index = table_index(&doc);
+        if let Block::Table(t) = &mut doc.sections[0].blocks[index] {
+            t.col_widths.clear();
+        }
+        assert_eq!(cell_paragraph(&doc).stored_lines.len(), 1);
+        hwp_ops::apply(
+            &mut doc,
+            &hwp_ops::Op::TableInsertCols {
+                section: 0,
+                index,
+                path: vec![],
+                at: 1,
+                count: 1,
+            },
+        )
+        .expect("insert");
+        assert!(cell_paragraph(&doc).stored_lines.is_empty());
+    }
+
+    /// #643 — 글자처럼 취급을 끄면(위아래 배치) 표 호스트 줄의 저장 간격도 버린다 — 다시 연 파일과 같게.
+    #[test]
+    fn turning_treat_as_char_off_drops_the_host_line_gap() {
+        let mut doc = Engine::open(&cell_package("가나다라", 7_000)).expect("open");
+        let index = table_index(&doc);
+        if let Block::Table(t) = &mut doc.sections[0].blocks[index] {
+            t.source_anchor_spacing_after = 600;
+        }
+        hwp_ops::apply(
+            &mut doc,
+            &hwp_ops::Op::SetTableProps {
+                section: 0,
+                index,
+                path: None,
+                props: hwp_model::document::TablePropsPatch {
+                    treat_as_char: Some(false),
+                    ..Default::default()
+                },
+            },
+        )
+        .expect("props");
+        let Block::Table(t) = &doc.sections[0].blocks[index] else {
+            panic!("table")
+        };
+        assert_eq!(t.source_anchor_spacing_after, 0);
+    }
+
+    /// #647 — 한 줄에 나란히 놓인 표 가운데 하나의 글자처럼 취급을 끄면, 메모리의 호스트 줄 표지(줄에 실림 · 저장 줄 · 줄 함께
+    /// 쓰기 · 사이 글 · 저장 간격)가 저장 → 다시 열기 뒤와 같다.
+    #[test]
+    fn turning_treat_as_char_off_in_a_shared_host_line_matches_the_reopened_file() {
+        let tbl = |id: u32| {
+            format!(
+                r#"<hp:tbl id="{id}" rowCnt="1" colCnt="1"><hp:sz width="3000" height="1000"/><hp:pos treatAsChar="1" vertRelTo="PARA" horzRelTo="PARA"/><hp:outMargin left="141" right="141" top="141" bottom="141"/><hp:tr><hp:tc><hp:subList><hp:p id="{}"><hp:run charPrIDRef="0"><hp:t>셀</hp:t></hp:run></hp:p></hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="3000" height="1000"/></hp:tc></hp:tr></hp:tbl>"#,
+                id + 100
+            )
+        };
+        let section = format!(
+            r#"<hs:sec xmlns:hs="s" xmlns:hp="p"><hp:p id="1" paraPrIDRef="0"><hp:run charPrIDRef="0">{}<hp:t>  </hp:t>{}<hp:t/></hp:run><hp:linesegarray><hp:lineseg textpos="0" vertpos="0" vertsize="1282" textheight="1282" baseline="1000" spacing="-600" horzpos="0" horzsize="40000" flags="393216"/></hp:linesegarray></hp:p><hp:p id="2" paraPrIDRef="0"><hp:run charPrIDRef="0"><hp:t>뒤 글</hp:t></hp:run></hp:p></hs:sec>"#,
+            tbl(11),
+            tbl(12)
+        );
+        let bytes = super::hwpx_blank_run_tests::package(&section);
+        let flags = |doc: &SemanticDoc| -> Vec<(bool, bool, bool, String, i32)> {
+            doc.sections[0]
+                .blocks
+                .iter()
+                .filter_map(|b| match b {
+                    Block::Table(t) => Some((
+                        t.in_host_line,
+                        t.host_line_stored,
+                        t.shares_host_line,
+                        t.host_line_lead.clone(),
+                        t.source_anchor_spacing_after,
+                    )),
+                    Block::Paragraph(_) => None,
+                })
+                .collect()
+        };
+        let base = Engine::open(&bytes).expect("open");
+        assert_eq!(
+            flags(&base),
+            vec![
+                (true, false, false, String::new(), 0),
+                (true, true, true, "  ".to_string(), -600),
+            ],
+            "전제"
+        );
+        let tables: Vec<usize> = base.sections[0]
+            .blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| matches!(b, Block::Table(_)).then_some(i))
+            .collect();
+        for &index in &tables {
+            let mut doc = Engine::open(&bytes).expect("open");
+            hwp_ops::apply(
+                &mut doc,
+                &hwp_ops::Op::SetTableProps {
+                    section: 0,
+                    index,
+                    path: None,
+                    props: hwp_model::document::TablePropsPatch {
+                        treat_as_char: Some(false),
+                        ..Default::default()
+                    },
+                },
+            )
+            .expect("props");
+            let reopened = Engine::open(&serialize_hwpx(&doc).expect("save")).expect("reopen");
+            assert_eq!(
+                flags(&doc),
+                flags(&reopened),
+                "표 {index} 의 글자처럼 취급 끄기"
+            );
+        }
+    }
+
+    /// #647 — `InsertTableAt`(기본 글자처럼 취급)으로 넣은 표의 호스트 줄 표지가 저장 → 다시 열기 뒤와 같다.
+    #[test]
+    fn an_inserted_inline_table_matches_the_reopened_file_in_its_host_line() {
+        let tbl = |id: u32| {
+            format!(
+                r#"<hp:tbl id="{id}" rowCnt="1" colCnt="1"><hp:sz width="3000" height="1000"/><hp:pos treatAsChar="1" vertRelTo="PARA" horzRelTo="PARA"/><hp:outMargin left="141" right="141" top="141" bottom="141"/><hp:tr><hp:tc><hp:subList><hp:p id="{}"><hp:run charPrIDRef="0"><hp:t>셀</hp:t></hp:run></hp:p></hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="3000" height="1000"/></hp:tc></hp:tr></hp:tbl>"#,
+                id + 100
+            )
+        };
+        let section = format!(
+            r#"<hs:sec xmlns:hs="s" xmlns:hp="p"><hp:p id="1" paraPrIDRef="0"><hp:run charPrIDRef="0">{}<hp:t/></hp:run><hp:linesegarray><hp:lineseg textpos="0" vertpos="0" vertsize="1282" textheight="1282" baseline="1000" spacing="600" horzpos="0" horzsize="40000" flags="393216"/></hp:linesegarray></hp:p><hp:p id="2" paraPrIDRef="0"><hp:run charPrIDRef="0"><hp:t>뒤 글</hp:t></hp:run></hp:p></hs:sec>"#,
+            tbl(11)
+        );
+        // 문단 모양 0 = 비율 160 % (호스트 줄 간격이 글자 크기 × 0.6).
+        let header = r#"<hh:head xmlns:hh="h"><hh:refList><hh:charProperties itemCnt="1"><hh:charPr id="0" height="1000"><hh:fontRef hangul="0"/></hh:charPr></hh:charProperties><hh:paraProperties itemCnt="1"><hh:paraPr id="0"><hh:align horizontal="JUSTIFY" vertical="BASELINE"/><hh:lineSpacing type="PERCENT" value="160" unit="HWPUNIT"/></hh:paraPr></hh:paraProperties></hh:refList></hh:head>"#;
+        let bytes = super::hwpx_blank_run_tests::package_with_header(header, &section);
+        let flags = |doc: &SemanticDoc| -> Vec<String> {
+            doc.sections[0]
+                .blocks
+                .iter()
+                .map(|b| match b {
+                    Block::Table(t) => format!(
+                        "표 in={} stored={} shares={} after={}",
+                        t.in_host_line,
+                        t.host_line_stored,
+                        t.shares_host_line,
+                        t.source_anchor_spacing_after
+                    ),
+                    Block::Paragraph(p) => format!("문단 anchor={}", p.is_table_anchor),
+                })
+                .collect()
+        };
+        let mut doc = Engine::open(&bytes).expect("open");
+        hwp_ops::apply(
+            &mut doc,
+            &hwp_ops::Op::InsertTableAt {
+                section: 0,
+                index: 2,
+                rows: vec![vec![hwp_ops::CellSpec::default()]],
+                opts: Default::default(),
+            },
+        )
+        .expect("insert");
+        let reopened = Engine::open(&serialize_hwpx(&doc).expect("save")).expect("reopen");
+        let tables = |doc: &SemanticDoc| -> Vec<String> {
+            flags(doc)
+                .into_iter()
+                .filter(|f| f.starts_with('표'))
+                .collect()
+        };
+        assert_eq!(tables(&doc), tables(&reopened));
+        // 표 아래 끝에서 뒤 글까지의 간격(바깥 아래 여백 + 호스트 줄 간격)이 메모리와 다시 연 파일에서 같다.
+        // (표 자신의 높이는 다시 열면 칸 안 여백만큼 달라질 수 있어 따로 뺀다.)
+        let gap = |doc: &SemanticDoc| -> f64 {
+            let placed = hwp_typeset::place_doc(doc, &hwp_typeset::ApproxFontMetrics);
+            let blocks = &placed.pages[0].blocks;
+            let table = blocks
+                .iter()
+                .rfind(|b| matches!(b.kind, hwp_typeset::BlockKind::Table))
+                .expect("table band");
+            let after = blocks.last().expect("last band");
+            after.y - (table.y + table.h)
+        };
+        assert!(
+            (gap(&doc) - gap(&reopened)).abs() < 0.01,
+            "표 아래 간격 {} vs {}",
+            gap(&doc),
+            gap(&reopened)
+        );
+    }
+
+    /// #647 — 떠 있던 표의 글자처럼 취급을 켜면, 메모리의 호스트 줄 표지가 저장 → 다시 열기 뒤와 같다.
+    #[test]
+    fn turning_treat_as_char_on_matches_the_reopened_file() {
+        let section = r#"<hs:sec xmlns:hs="s" xmlns:hp="p"><hp:p id="1" paraPrIDRef="0"><hp:run charPrIDRef="0"><hp:tbl id="11" rowCnt="1" colCnt="1"><hp:sz width="3000" height="1000"/><hp:pos treatAsChar="0" vertRelTo="PARA" horzRelTo="PARA"/><hp:outMargin left="141" right="141" top="141" bottom="141"/><hp:tr><hp:tc><hp:subList><hp:p id="111"><hp:run charPrIDRef="0"><hp:t>셀</hp:t></hp:run></hp:p></hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="3000" height="1000"/></hp:tc></hp:tr></hp:tbl><hp:t/></hp:run></hp:p></hs:sec>"#;
+        let bytes = super::hwpx_blank_run_tests::package(section);
+        let flags = |doc: &SemanticDoc| -> Vec<(bool, bool, bool)> {
+            doc.sections[0]
+                .blocks
+                .iter()
+                .filter_map(|b| match b {
+                    Block::Table(t) => {
+                        Some((t.in_host_line, t.host_line_stored, t.shares_host_line))
+                    }
+                    Block::Paragraph(_) => None,
+                })
+                .collect()
+        };
+        let mut doc = Engine::open(&bytes).expect("open");
+        assert_eq!(flags(&doc), vec![(false, false, false)], "전제");
+        hwp_ops::apply(
+            &mut doc,
+            &hwp_ops::Op::SetTableProps {
+                section: 0,
+                index: 0,
+                path: None,
+                props: hwp_model::document::TablePropsPatch {
+                    treat_as_char: Some(true),
+                    ..Default::default()
+                },
+            },
+        )
+        .expect("props");
+        let reopened = Engine::open(&serialize_hwpx(&doc).expect("save")).expect("reopen");
+        assert_eq!(flags(&doc), flags(&reopened));
     }
 }

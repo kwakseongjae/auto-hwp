@@ -4,7 +4,7 @@
 >
 > 변환 .hwpx의 빈 `linesegarray`는 **채점 불가**이지 0점이 아니다.
 
-재현: `node scripts/oracle-sweep.mjs` (이슈 #72). 생성 2026-12-14. CLI: `auto-hwp layout-check --json` (features rhwp,shaper). 태그는 `corpus/typeset-coverage.json`(#71)과 조인.
+재현: `node scripts/oracle-sweep.mjs` (이슈 #72). 생성 2026-12-16. CLI: `auto-hwp layout-check --json` (features rhwp,shaper). 태그는 `corpus/typeset-coverage.json`(#71)과 조인.
 
 전수 재실행은 **로컬 전용**. CI는 `--check-committed`(요약 정합)만 본다. 기존 게이트 8==8 · 18==18 · 24==24 · 줄바꿈 98.9%+ 는 이 파일과 별개다.
 
@@ -17,11 +17,11 @@
 | 채점 불가 (lineseg 없음) | 3 |
 | 실패 | 0 |
 | 미반입 (GOV) | 0 |
-| 일치 (쪽수 + 줄 98.9%+) | 60 |
+| 일치 (쪽수 + 줄 98.9%+) | 61 |
 | 줄격차 | 11 |
-| 쪽격차 | 8 |
-| 본문 줄정확 평균 (채점 가능·본문 오라클만) | 97.7% |
-| 셀 줄정확 평균 (채점 가능·셀 오라클만) | 97.6% |
+| 쪽격차 | 7 |
+| 본문 줄정확 평균 (채점 가능·본문 오라클만) | 98.2% |
+| 셀 줄정확 평균 (채점 가능·셀 오라클만) | 97.8% |
 
 ## 요소별 점수 (채점 가능 문서만 — 채점 불가를 0으로 넣지 않음)
 
@@ -31,12 +31,12 @@
 | `form_control` | 폼 컨트롤 | 4 | 4 | 0 | 100 | 100 | — |
 | `mixed_orientation` | 가로세로 혼합 | 0 | 0 | 0 | — | — | — |
 | `nested_table` | 중첩 표 | 10 | 10 | 0 | 60 | 98.4 | 99 |
-| `multipage_table` | 다쪽 표 | 16 | 15 | 1 | 73.3 | 98 | 96.4 |
+| `multipage_table` | 다쪽 표 | 16 | 15 | 1 | 80 | 98.7 | 96.7 |
 | `footnote` | 각주 | 1 | 1 | 0 | 0 | 90 | 100 |
 | `multicolumn` | 다단 | 2 | 2 | 0 | 50 | 91.7 | — |
 | `chart` | 차트 | 1 | 1 | 0 | 100 | 99 | 100 |
 | `equation` | 수식 | 3 | 2 | 1 | 100 | 100 | — |
-| `shape_ole` | 도형/OLE | 33 | 33 | 0 | 87.9 | 98.6 | 98.1 |
+| `shape_ole` | 도형/OLE | 33 | 33 | 0 | 90.9 | 99 | 98.3 |
 
 ## 가장 낮은 요소 축 (다음 수리 티켓 근거)
 
@@ -54,6 +54,8 @@
 | `benchmarks/benchmark1.hwp` | benchmark | 일치 | 18 | 18 | 99.2 | 99.8 | nested_table, multipage_table |
 | `benchmarks/benchmark1.hwpx` | benchmark | 쪽격차 | 33 | 25 | 92 | — | nested_table, multipage_table |
 | `benchmarks/benchmark2.hwp` | benchmark | 일치 | 24 | 24 | 99.7 | 99.2 | nested_table, multipage_table |
+| `corpus/hwp/복학원서.hwp` | corpus-hwp | 줄격차 | 1 | 1 | 94.1 | 100 | shape_ole |
+| `corpus/hwp/한셀OLE.hwp` | corpus-hwp | 일치 | 1 | 1 | 100 | — | shape_ole |
 | `corpus/hwp/draw-group.hwp` | corpus-hwp | 일치 | 1 | 1 | 100 | — | shape_ole |
 | `corpus/hwp/field-01.hwp` | corpus-hwp | 일치 | 3 | 3 | 100 | — | shape_ole |
 | `corpus/hwp/hwp-multi-001.hwp` | corpus-hwp | 줄격차 | 9 | 9 | 98.4 | 91.1 | multipage_table, shape_ole |
@@ -64,8 +66,6 @@
 | `corpus/hwp/shape-001.hwp` | corpus-hwp | 일치 | 1 | 1 | 100 | — | shape_ole |
 | `corpus/hwp/tac-img-02.hwp` | corpus-hwp | 쪽격차 | 65 | 66 | 98.5 | 99.5 | nested_table, multipage_table, shape_ole |
 | `corpus/hwp/test-image.hwp` | corpus-hwp | 일치 | 5 | 5 | 100 | — | — |
-| `corpus/hwp/복학원서.hwp` | corpus-hwp | 줄격차 | 1 | 1 | 94.1 | 100 | shape_ole |
-| `corpus/hwp/한셀OLE.hwp` | corpus-hwp | 일치 | 1 | 1 | 100 | — | shape_ole |
 | `corpus/hwpx/00_smoke_min.hwpx` | corpus-hwpx | 일치 | 1 | 1 | 100 | — | — |
 | `corpus/hwpx/footnote-01.hwpx` | corpus-hwpx | 쪽격차 | 5 | 7 | 90 | 100 | footnote |
 | `corpus/hwpx/form-01.hwpx` | corpus-hwpx | 일치 | 1 | 1 | 100 | — | form_control |
@@ -120,17 +120,17 @@
 | `corpus/hwpxlib_corpus/tool/textextractor/RectInPara.hwpx` | hwpxlib | 일치 | 1 | 1 | 100 | — | shape_ole |
 | `corpus/hwpxlib_corpus/tool/textextractor/RectInRect.hwpx` | hwpxlib | 일치 | 1 | 1 | 100 | — | shape_ole |
 | `corpus/hwpxlib_corpus/tool/textextractor/Table.hwpx` | hwpxlib | 일치 | 1 | 1 | 100 | 100 | shape_ole |
-| `corpus/private/bench-public/files/kogl__붙임_개방지원_사업_신청서.hwp` | gov | 일치 | 11 | 11 | 100 | 99.5 | nested_table, multipage_table |
-| `corpus/private/bench-public/files/kogl__서식1_저작재산권_양도_계약서.hwp` | gov | 줄격차 | 4 | 4 | 88.5 | 96.4 | — |
+| `corpus/private/bench-public/files/kogl__붙임_개방지원_사업_신청서.hwp` | gov | 일치 | 11 | 11 | 100 | 99.8 | nested_table, multipage_table |
+| `corpus/private/bench-public/files/kogl__서식1_저작재산권_양도_계약서.hwp` | gov | 줄격차 | 4 | 4 | 98.1 | 96.4 | — |
 | `corpus/private/bench-public/files/kogl__서식2_공공저작물_자유이용_허락_동의서.hwp` | gov | 일치 | 1 | 1 | 100 | 100 | — |
 | `corpus/private/bench-public/files/kogl__서식3_초상이용_동의서.hwp` | gov | 일치 | 1 | 1 | 100 | 100 | — |
-| `corpus/private/bench-public/files/korea-kr-mcst__0212_개선이_필요한_공공언어_30선_발표.hwpx` | gov | 줄격차 | 5 | 5 | 88.6 | 96.9 | multipage_table, shape_ole |
-| `corpus/private/bench-public/files/korea-kr-mcst__0326_광화문_현판_토론회_개최.hwpx` | gov | 줄격차 | 3 | 3 | 92.9 | 100 | — |
-| `corpus/private/bench-public/files/korea-kr-mcst__0411_문체부_2026년_1회_추경_확정.hwpx` | gov | 줄격차 | 4 | 4 | 95.1 | 97.7 | — |
-| `corpus/private/bench-public/files/korea-kr-mcst__0413_사회문화시설_활용_인문_프로그램_공모.hwpx` | gov | 줄격차 | 5 | 5 | 92.7 | 97.9 | — |
-| `corpus/private/bench-public/files/korea-kr-moel__260331_보도참고_2026년_제1차_추경예산안_주요내용.hwpx` | gov | 쪽격차 | 7 | 6 | 98.1 | 93.8 | multipage_table, shape_ole |
-| `corpus/private/bench-public/files/korea-kr-mpva__260413_보도자료_2026년_국외_보훈사적지_답사_참가자_모집.hwpx` | gov | 일치 | 4 | 4 | 100 | 98.7 | multipage_table, shape_ole |
-| `corpus/private/bench-public/files/mohw__보도참고_도수치료_관리급여_전환_3종_고시개정안_행정예고.hwpx` | gov | 줄격차 | 4 | 4 | 92.2 | 98.1 | — |
+| `corpus/private/bench-public/files/korea-kr-mcst__0212_개선이_필요한_공공언어_30선_발표.hwpx` | gov | 줄격차 | 5 | 5 | 97.1 | 99.4 | multipage_table, shape_ole |
+| `corpus/private/bench-public/files/korea-kr-mcst__0326_광화문_현판_토론회_개최.hwpx` | gov | 줄격차 | 3 | 3 | 96.4 | 100 | — |
+| `corpus/private/bench-public/files/korea-kr-mcst__0411_문체부_2026년_1회_추경_확정.hwpx` | gov | 줄격차 | 4 | 4 | 97.6 | 93 | — |
+| `corpus/private/bench-public/files/korea-kr-mcst__0413_사회문화시설_활용_인문_프로그램_공모.hwpx` | gov | 줄격차 | 5 | 5 | 97.6 | 100 | — |
+| `corpus/private/bench-public/files/korea-kr-moel__260331_보도참고_2026년_제1차_추경예산안_주요내용.hwpx` | gov | 일치 | 6 | 6 | 100 | 94.6 | multipage_table, shape_ole |
+| `corpus/private/bench-public/files/korea-kr-mpva__260413_보도자료_2026년_국외_보훈사적지_답사_참가자_모집.hwpx` | gov | 일치 | 4 | 4 | 100 | 99.3 | multipage_table, shape_ole |
+| `corpus/private/bench-public/files/mohw__보도참고_도수치료_관리급여_전환_3종_고시개정안_행정예고.hwpx` | gov | 줄격차 | 4 | 4 | 98 | 100 | — |
 | `corpus/sample.hwpx` | corpus-hwpx | 채점불가 | — | — | — | — | — |
 
 GOV 바이너리는 커밋하지 않는다. 재현: `node scripts/fetch-gov-corpus.mjs`.

@@ -1,3 +1,6 @@
 node_modules/
 *.tgz
 pkg/
+pkg-lean/
+lean.js
+lean-worker.js

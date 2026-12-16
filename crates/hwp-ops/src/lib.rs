@@ -1524,6 +1524,8 @@ fn table_delete_rows(t: &mut Table, at: usize, count: usize) -> Result<()> {
 /// #442 — delete columns `[at, at+count)` (see [`Op::TableDeleteCols`]).
 fn table_delete_cols(t: &mut Table, at: usize, count: usize) -> Result<()> {
     let end = delete_range("TableDeleteCols", "column", t.cols, at, count)?;
+    // #645 — the remaining columns change width (or are re-split evenly when widths are unknown).
+    t.lines_reflowed = true;
     // Width plan: the table keeps its total width; the remaining columns grow proportionally.
     let widths_ok = t.col_widths.len() == t.cols && t.col_widths.iter().all(|&w| w > 0);
     let old_b = boundaries(&t.col_widths);
@@ -1593,6 +1595,8 @@ fn table_insert_cols(t: &mut Table, at: usize, count: usize) -> Result<()> {
             "TableInsertCols: at most {MAX_TABLE_COLS} columns"
         )));
     }
+    // #645 — the other columns change width (or are re-split evenly when widths are unknown).
+    t.lines_reflowed = true;
     // Width plan: the new columns copy the neighbour column's width, then every column is rescaled
     // so the table keeps its total width.
     let widths_ok =
@@ -2279,7 +2283,34 @@ fn delete_run_range(runs: &mut Vec<Run>, ri0: usize, b0: usize, ri1: usize, b1: 
 
 /// Apply an op to the document, marking touched nodes dirty (drives dirty-only export).
 /// MVP: `AppendParagraph` (round-trip-safe append). Other ops land as the editor grows.
+///
+/// #645 — after an op, the stored line breaks ([`Paragraph::stored_lines`]) that no longer hold are cleared
+/// by [`hwp_model::document::drop_stale_stored_lines`] — the same rule the HWPX writer follows when it
+/// decides which cell bodies keep their `<hp:linesegarray>`, so a saved and reopened document lays out as
+/// it did before saving.
 pub fn apply(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
+    let applied = apply_op(doc, op);
+    if applied.is_ok() {
+        for section in &mut doc.sections {
+            hwp_model::document::drop_stale_stored_lines(&mut section.blocks);
+        }
+    }
+    applied
+}
+
+/// #645 — flag every table in `blocks` (nested ones too) as reflowed ([`Table::lines_reflowed`]).
+fn flag_tables_reflowed(blocks: &mut [Block]) {
+    for block in blocks {
+        if let Block::Table(t) = block {
+            t.lines_reflowed = true;
+            for cell in &mut t.cells {
+                flag_tables_reflowed(&mut cell.blocks);
+            }
+        }
+    }
+}
+
+fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
     match op {
         Op::AppendParagraph { section, text } => {
             let plain = intern_char_shape(doc, CharShape::default());
@@ -2348,11 +2379,15 @@ pub fn apply(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
                     });
                 }
             }
+            // A new table names its own holder paragraph shape, so the saver never lends it a neighbour's.
+            let holder = holder_para_shape(doc);
             let sec = section_mut(doc, *section)?;
             sec.blocks.push(Block::Table(Table {
                 rows: grid.len(),
                 cols,
                 cells,
+                holder_para_shape: Some(holder),
+                in_host_line: true,
                 dirty: Dirty(true),
                 ..Default::default()
             }));
@@ -2361,7 +2396,9 @@ pub fn apply(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
         }
         Op::AppendRichTable { section, rows } => {
             let text_w = section_text_width(doc, *section)?;
-            let table = build_rich_table(doc, rows, None, text_w)?;
+            let mut table = build_rich_table(doc, rows, None, text_w)?;
+            table.holder_para_shape = Some(holder_para_shape(doc));
+            table.in_host_line = true;
             let sec = section_mut(doc, *section)?;
             sec.blocks.push(Block::Table(table));
             sec.dirty.mark();
@@ -2390,6 +2427,13 @@ pub fn apply(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
                 page.margin_right = mm(m.right);
                 page.margin_top = mm(m.top);
                 page.margin_bottom = mm(m.bottom);
+            }
+            // #645 — the body width may have changed, and with it every table's cell widths.
+            if page.width != sec.page.width
+                || page.margin_left != sec.page.margin_left
+                || page.margin_right != sec.page.margin_right
+            {
+                flag_tables_reflowed(&mut sec.blocks);
             }
             sec.page = page;
             sec.page_edited = true;
@@ -2536,6 +2580,30 @@ pub fn apply(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
             {
                 let t = table_at_mut(doc, *section, path, *index, "SetTableProps")?;
                 t.props_override = t.props_override.overlay(props);
+                // #643 — the host-line gap is Hangul's for a table in its line; reopened as a floating
+                // table it is gone (the parser keeps it only for `treatAsChar="1"`).
+                if props.treat_as_char == Some(false) {
+                    t.source_anchor_spacing_after = 0;
+                    // #647 — 다시 열면 파서가 이 표를 호스트 줄 밖으로 읽는다: 줄 간격 셈 · 나란히 놓기도 같이 끈다.
+                    t.in_host_line = false;
+                    t.host_line_stored = false;
+                    t.shares_host_line = false;
+                    t.host_line_lead.clear();
+                }
+            }
+            // 글자처럼 취급을 켜면 다시 열 때 파서가 이 표를 호스트 줄에 실린 표(저장 줄 없음)로 읽는다 — 메모리도 같게.
+            if props.treat_as_char == Some(true) && path.is_empty() {
+                if let Some(Block::Table(t)) = section_mut(doc, *section)?.blocks.get_mut(*index) {
+                    // 이미 호스트 줄에 실린 표(저장 줄 · 저장 간격이 있는)는 그대로 둔다.
+                    t.in_host_line = true;
+                }
+            }
+            // #647 — 줄에서 빠진 표 바로 뒤 표는 더 이상 그 줄을 함께 쓰지 않는다(파서와 같은 판정).
+            if props.treat_as_char == Some(false) && path.is_empty() {
+                if let Some(Block::Table(next)) = section_mut(doc, *section)?.blocks.get_mut(*index + 1) {
+                    next.shares_host_line = false;
+                    next.host_line_lead.clear();
+                }
             }
             // Export-only: the cells stay byte-verbatim; the writer patches the table's own attributes.
             section_mut(doc, *section)?.dirty.mark();
@@ -2605,6 +2673,10 @@ pub fn apply(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
             set_cell_para_shape(&mut table.cells, cell_para);
             table.holder_para_shape = Some(holder_para_shape(doc));
             table.treat_as_char = opts.treat_as_char;
+            // 글자처럼 취급 표는 다시 열면 호스트 줄에 실린 표(저장 줄 없음)로 읽힌다 — 메모리도 같게.
+            if opts.treat_as_char != Some(false) {
+                table.in_host_line = true;
+            }
             if let Some(ratios) = &opts.col_widths {
                 table.col_widths = scale_col_widths(ratios, table.cols, text_w)?;
             }
@@ -4222,6 +4294,70 @@ mod tests {
             bold: true,
             ..Default::default()
         }
+    }
+
+    /// An appended table names its own holder paragraph shape, so the HWPX saver never lends it the shape
+    /// of a neighbouring table's dropped anchor paragraph.
+    #[test]
+    fn an_appended_table_names_its_own_holder_para_shape() {
+        let mut s = EditSession::new(doc_with(vec![simple_para(1, "가나다")]));
+        s.do_op(&Op::AppendTable {
+            section: 0,
+            header: vec!["가".into()],
+            rows: vec![vec!["나".into()]],
+        })
+        .unwrap();
+        let Some(Block::Table(t)) = s.doc().sections[0].blocks.last() else {
+            panic!("table")
+        };
+        assert!(t.holder_para_shape.is_some());
+    }
+
+    /// 덧붙인 표 · 글자처럼 취급 켜기가 호스트 줄 표지를 다룬다 — 다시 열면 글자처럼 취급 표는 호스트 줄에 실린 표로 읽힌다.
+    #[test]
+    fn appended_tables_sit_in_their_host_line_and_turning_inline_on_keeps_stored_lines() {
+        let mut s = EditSession::new(doc_with(vec![simple_para(1, "가나다")]));
+        s.do_op(&Op::AppendTable {
+            section: 0,
+            header: vec!["가".into()],
+            rows: vec![vec!["나".into()]],
+        })
+        .unwrap();
+        s.do_op(&Op::AppendRichTable {
+            section: 0,
+            rows: vec![vec![CellSpec::default()]],
+        })
+        .unwrap();
+        let flags = |s: &EditSession| -> Vec<bool> {
+            s.doc().sections[0]
+                .blocks
+                .iter()
+                .filter_map(|b| match b {
+                    Block::Table(t) => Some(t.in_host_line),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(flags(&s), vec![true, true]);
+        // 이미 호스트 줄에 실린 저장 줄 표는 글자처럼 취급을 다시 켜도 저장 표지를 잃지 않는다.
+        if let Block::Table(t) = &mut s.doc_mut().sections[0].blocks[1] {
+            t.host_line_stored = true;
+            t.source_anchor_spacing_after = -600;
+        }
+        s.do_op(&Op::SetTableProps {
+            section: 0,
+            index: 1,
+            path: None,
+            props: TablePropsPatch {
+                treat_as_char: Some(true),
+                ..Default::default()
+            },
+        })
+        .unwrap();
+        let Block::Table(t) = &s.doc().sections[0].blocks[1] else {
+            panic!("table")
+        };
+        assert!(t.in_host_line && t.host_line_stored && t.source_anchor_spacing_after == -600);
     }
 
     #[test]

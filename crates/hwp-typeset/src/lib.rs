@@ -544,6 +544,8 @@ impl LayoutEngine for NaiveLayout {
             let last_draw = crate::section_last_drawing_block(sec);
             // #544 — 글 앞 · 글 뒤 표의 자리. place_doc · block_pages 와 같은 판정(LOCKSTEP).
             let floats = SectionFloatTables::of(sec);
+            // #647 — 한 호스트 줄에 나란히 놓이는 표(place_doc · block_pages 와 같은 판정).
+            let mut line_tables = LineTables::of(&sec.blocks, body_w, doc, fonts);
             // #541 — 빈 줄 감추기(place_doc · block_pages 와 같은 판정).
             let mut hider = EmptyLineHider::of(sec);
             let mut vert = 0.0f64; // page-relative vertical cursor
@@ -713,6 +715,15 @@ impl LayoutEngine for NaiveLayout {
                         // block_pages → lockstep. (NaiveLayout only sizes, so the frame is discarded here.)
                         let unwrapped = unwrap_frame_table(t);
                         let t = unwrapped.as_ref().map(|(it, _)| it).unwrap_or(t);
+                        // #647 — 한 호스트 줄의 둘째 표부터는 줄 위로 돌아가 나란히(LOCKSTEP: place_doc · block_pages).
+                        let entry_page = pages.len() - 1;
+                        vert = line_tables.begin(t, blk_idx, entry_page, vert, body_h, |w| {
+                            table_page_flow_row_heights(t, w, body_h, doc, fonts)
+                                .iter()
+                                .sum()
+                        });
+                        let entry = (entry_page, vert);
+                        let body_w = line_tables.width(blk_idx, body_w);
                         if vert > 0.0 {
                             vert += t.outer_margin_top.max(0) as f64;
                         }
@@ -828,9 +839,14 @@ impl LayoutEngine for NaiveLayout {
                                 page,
                             );
                         }
-                        vert += (t.outer_margin_bottom.max(0)
-                            + t.source_anchor_spacing_after.max(0))
-                            as f64;
+                        let after = crate::table_after_advance(
+                            t,
+                            &sec.blocks,
+                            blk_idx,
+                            doc,
+                            line_tables.stores(),
+                        );
+                        vert = line_tables.end(t, blk_idx, entry, pages.len() - 1, vert, after);
                     }
                 }
             }
@@ -843,6 +859,8 @@ impl LayoutEngine for NaiveLayout {
 /// Column-enabled pagination lane. The historic lane above remains byte-for-byte untouched and is
 /// selected for every document without an explicit column-zone/break signal.
 fn layout_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> LayoutResult {
+    // #647 — 문서에 저장된 호스트 줄이 있는가(표마다 다시 훑지 않게 한 번).
+    let stores = crate::stores_host_lines(doc);
     let mut pages = vec![PageLayout::default()];
     // #537 — 한 단 걸음과 같은 판정(앞 구역에 놓은 블록이 있는가 — place_doc_columns 의 `started`).
     let mut started = false;
@@ -1019,11 +1037,16 @@ fn layout_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> LayoutR
                             page,
                         );
                     }
-                    flow.add(
-                        (table.outer_margin_bottom.max(0)
-                            + table.source_anchor_spacing_after.max(0))
-                            as f64,
-                    );
+                    flow.add(crate::table_flow_advance(
+                        flow.vert(),
+                        crate::table_after_advance(
+                            table,
+                            &section.blocks,
+                            block_index,
+                            doc,
+                            stores,
+                        ),
+                    ));
                 }
             }
         }
@@ -1318,6 +1341,15 @@ fn cell_paragraph_height_parts(
     (sb + (text - last_leading) + sa, last_leading)
 }
 
+/// 문단 뒤 간격(음수는 0) — [`cell_paragraph_height_parts`] 가 더한 그 값.
+fn last_paragraph_space_after(p: &Paragraph, doc: &SemanticDoc) -> f64 {
+    doc.para_shapes
+        .get(p.para_shape)
+        .map(|s| s.space_after)
+        .unwrap_or(0)
+        .max(0) as f64
+}
+
 /// Whether the paragraph at `blocks[i]` keeps its last line's leading in a cell stack: only when a
 /// PARAGRAPH follows it (#596). Before a nested table — or at the end of the cell — it trims as before;
 /// Hangul's stored lines were only checked paragraph → paragraph.
@@ -1414,6 +1446,11 @@ pub(crate) fn cell_block_advance(
             let (height, leading) = cell_paragraph_height_parts(p, doc, width, fonts);
             if keeps_trailing_leading(blocks, i) {
                 height + leading
+            } else if i + 1 == blocks.len() {
+                // #647 — 칸의 마지막 문단 아래 간격(문단 뒤)은 칸 높이에 들지 않는다. 한컴이 만든 양식 · 공공 문서에서
+                // 마지막 문단에 아래 간격이 있는 칸 중 높이가 내용으로 정해지는 13칸이 모두 「마지막 줄 아래 + 칸 위아래
+                // 여백」 과 같았다(간격을 더한 값과 같은 칸 0). 그 간격을 더하면 행이 간격만큼 자랐다.
+                height - last_paragraph_space_after(p, doc)
             } else {
                 height
             }
@@ -1423,6 +1460,392 @@ pub(crate) fn cell_block_advance(
             table_height(t, width, doc, fonts) + top + bottom
         }
     }
+}
+
+/// #647 — 한 호스트 줄에 나란히 놓이는 본문 표. 한컴은 글자처럼 취급한 표 둘 이상을 품은 한 문단을 **줄 하나**에
+/// 싣는다: 표가 그 줄에 가로로 늘어서고(합친 폭이 본문 폭 안일 때), 줄 높이는 가장 큰 「표 + 바깥 위 · 아래 여백」 이다
+/// (양식 한 건: 표 두 개 5,742 · 11,124 를 품은 첫 문단의 저장 줄 `vertsize` = 2,414 + 282). 우리는 그 표를 세로로
+/// 쌓아 첫 쪽이 표 하나만큼(약 2,600) 길어졌다. HWPX 파서의 블록 순서 `[표, 표, …, 호스트 문단]` 에서 호스트 문단 앞에
+/// 사이 문단 없이 이어진 표들이 한 문단에 든 표다. 캡션 · 틀 · 떠 있는 표 · 열 너비 모름은 묶지 않는다. 묶인 표는 제 폭으로
+/// 조판한다(묶이지 않은 표는 예전처럼 본문 폭). LOCKSTEP: place_doc · NaiveLayout · block_pages 가 이 상태로 같이 민다.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct LineTable {
+    /// 줄 왼쪽에서 표 왼쪽 끝까지(앞 표와의 사이 글 · 바깥 왼 여백 포함).
+    pub x: f64,
+    /// 표 제 폭(열 너비 합).
+    pub width: f64,
+    /// 이 줄의 첫 표 블록.
+    pub leader: usize,
+    /// 이 줄의 마지막 표 — 호스트 줄 간격(`source_anchor_spacing_after`)은 여기 뒤에 더한다.
+    pub last: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct LineGroup {
+    page: usize,
+    top: f64,
+    end: f64,
+}
+
+/// 한 구역의 [`LineTable`] 자리와 지금 놓고 있는 줄.
+pub(crate) struct LineTables {
+    slots: Vec<Option<LineTable>>,
+    /// [`stores_host_lines`] — 구역을 놓기 전에 한 번 잰다(표마다 문서를 다시 훑지 않게).
+    stores: bool,
+    group: Option<LineGroup>,
+    /// `begin` 이 줄 위로 돌려 나란히 놓은 표 — 이 표만 `x` 자리에 그린다(풀린 표는 줄 왼쪽).
+    joined: Option<usize>,
+    /// 줄 첫 표의 행 높이 합(제 폭) — 그 표가 통째로 다음 쪽 맨 위로 넘어갔는지 알아본다.
+    lead_rows: f64,
+}
+
+/// #647 — 나란한 표 사이 글의 폭: 호스트 문단의 글자 모양(글이 든 첫 런)으로 줄 나누기와 같은 어림을 쓴다.
+fn host_line_lead_width(
+    lead: &str,
+    host: &Paragraph,
+    doc: &SemanticDoc,
+    fonts: &dyn FontMetricsProvider,
+) -> f64 {
+    if lead.is_empty() {
+        return 0.0;
+    }
+    let run = host
+        .runs
+        .iter()
+        .find(|r| {
+            r.content
+                .iter()
+                .any(|c| matches!(c, Inline::Text(t) if !t.is_empty()))
+        })
+        .or(host.runs.first());
+    let cs = run.and_then(|r| doc.char_shapes.get(r.char_shape));
+    let size = cs.map(|c| c.height).filter(|&h| h > 0).unwrap_or(1000);
+    lead.chars()
+        .map(|ch| {
+            let ch = subst_glyph(ch);
+            let font = resolved_font_key(cs, ch, fonts);
+            scaled_advance(ch, size, cs, &font, fonts)
+        })
+        .sum()
+}
+
+fn own_table_width(t: &Table) -> Option<f64> {
+    (t.cols > 0 && t.col_widths.len() == t.cols && t.col_widths.iter().all(|&w| w > 0))
+        .then(|| t.col_widths.iter().map(|&w| w as f64).sum())
+}
+
+impl LineTables {
+    pub(crate) fn of(
+        blocks: &[Block],
+        body_w: f64,
+        doc: &SemanticDoc,
+        fonts: &dyn FontMetricsProvider,
+    ) -> Self {
+        let stores = stores_host_lines(doc);
+        let mut slots = vec![None; blocks.len()];
+        let eligible = |b: &Block| match b {
+            Block::Table(t) => {
+                !table_floats_over_text(t)
+                    && t.caption.is_none()
+                    && unwrap_frame_table(t).is_none()
+                    && own_table_width(t).is_some()
+            }
+            Block::Paragraph(_) => false,
+        };
+        let shares = |b: &Block| matches!(b, Block::Table(t) if t.shares_host_line);
+        let mut i = 0;
+        while i < blocks.len() {
+            // 줄 첫 표는 앞 표와 줄을 함께 쓰지 않는 표다. 함께 쓴다고 적혔는데 앞 표가 묶이지 못했으면(캡션 · 틀 · 폭 모름)
+            // 그 줄은 묶지 않는다 — 뒤 표들을 줄 왼쪽부터 나란히 놓으면 앞 표 자리를 덮는다.
+            if !eligible(&blocks[i]) || shares(&blocks[i]) {
+                i += 1;
+                continue;
+            }
+            // 줄의 첫 표 다음으로, 같은 호스트 줄을 함께 쓴다고 파서가 적은 표만 잇는다.
+            let mut j = i + 1;
+            while j < blocks.len() && eligible(&blocks[j]) && shares(&blocks[j]) {
+                j += 1;
+            }
+            // 호스트는 글 · 개체 없이 표만 품은 HWPX 문단(칸 안 #613 과 같은 판정).
+            let hosted = matches!(blocks.get(j), Some(Block::Paragraph(p)) if is_bare_hwpx_host(p));
+            if hosted && j - i >= 2 {
+                let boxes: Vec<(f64, f64, f64)> = blocks[i..j]
+                    .iter()
+                    .map(|b| match b {
+                        Block::Table(t) => (
+                            t.outer_margin_left.max(0) as f64,
+                            own_table_width(t).unwrap_or(body_w),
+                            t.outer_margin_right.max(0) as f64,
+                        ),
+                        Block::Paragraph(_) => unreachable!("eligible blocks are tables"),
+                    })
+                    .collect();
+                let filled = boxes.iter().map(|(l, w, r)| l + w + r).sum::<f64>();
+                // 표 사이 글(대개 빈칸)의 폭. 묶을지는 표 상자만으로 정한다 — 한컴이 그 줄을 한 줄로 저장했고, 글
+                // 폭은 글꼴 어림이라 판정에 넣으면 어림 차이로 줄이 풀린다. 넘치면 남는 폭 안으로 줄인다.
+                let host = match &blocks[j] {
+                    Block::Paragraph(p) => p,
+                    Block::Table(_) => unreachable!("hosted = a paragraph follows"),
+                };
+                let leads: Vec<f64> = blocks[i..j]
+                    .iter()
+                    .map(|b| match b {
+                        Block::Table(t) => {
+                            host_line_lead_width(&t.host_line_lead, host, doc, fonts)
+                        }
+                        Block::Paragraph(_) => 0.0,
+                    })
+                    .collect();
+                let lead_sum: f64 = leads.iter().sum();
+                let fit = if lead_sum > body_w - filled && lead_sum > 0.0 {
+                    ((body_w - filled) / lead_sum).max(0.0)
+                } else {
+                    1.0
+                };
+                if filled <= body_w {
+                    let mut x = 0.0;
+                    for (n, (l, w, r)) in boxes.into_iter().enumerate() {
+                        x += leads[n] * fit;
+                        slots[i + n] = Some(LineTable {
+                            x: x + l,
+                            width: w,
+                            leader: i,
+                            last: i + n + 1 == j,
+                        });
+                        x += l + w + r;
+                    }
+                }
+            }
+            i = j;
+        }
+        Self {
+            slots,
+            stores,
+            group: None,
+            joined: None,
+            lead_rows: 0.0,
+        }
+    }
+
+    /// [`stores_host_lines`] — `table_after_advance` 에 넘긴다.
+    pub(crate) fn stores(&self) -> bool {
+        self.stores
+    }
+
+    /// 표를 그릴 가로 자리(줄 왼쪽에서). 줄 첫 표와 `begin` 이 나란히 놓은 표만 제 자리, 줄이 풀려 아래에 쌓인 표는 0 —
+    /// 풀린 표를 앞 표 다음 자리에 그리면 오른쪽 여백을 넘었다.
+    pub(crate) fn x(&self, blk: usize) -> f64 {
+        match self.slot(blk) {
+            Some(s) if s.leader == blk || self.joined == Some(blk) => s.x,
+            _ => 0.0,
+        }
+    }
+
+    pub(crate) fn slot(&self, blk: usize) -> Option<LineTable> {
+        self.slots.get(blk).copied().flatten()
+    }
+
+    /// 표를 조판할 폭 — 줄에 묶인 표는 제 폭, 아니면 본문 폭.
+    pub(crate) fn width(&self, blk: usize, body_w: f64) -> f64 {
+        self.slot(blk).map_or(body_w, |s| s.width)
+    }
+
+    /// 표를 놓기 전 세로 커서. 줄의 둘째 표부터는 줄 위(첫 표를 놓기 전 커서)로 돌아간다 — 같은 쪽이고 그 자리에서
+    /// 행이 모두 들어갈 때만(`rows` = 제 폭의 행 높이 합). 아니면 그 줄을 풀고 예전처럼 아래에 쌓는다.
+    pub(crate) fn begin(
+        &mut self,
+        t: &Table,
+        blk: usize,
+        page: usize,
+        vert: f64,
+        body_h: f64,
+        rows: impl FnOnce(f64) -> f64,
+    ) -> f64 {
+        self.joined = None;
+        let Some(s) = self.slot(blk) else {
+            return vert;
+        };
+        if s.leader == blk {
+            self.group = None;
+            self.lead_rows = rows(s.width);
+            return vert;
+        }
+        match self.group {
+            Some(g) if g.page == page => {
+                let top = if g.top > 0.0 {
+                    g.top + t.outer_margin_top.max(0) as f64
+                } else {
+                    g.top
+                };
+                if top + rows(s.width) <= body_h {
+                    self.joined = Some(blk);
+                    g.top
+                } else {
+                    self.group = None;
+                    vert
+                }
+            }
+            _ => {
+                self.group = None;
+                vert
+            }
+        }
+    }
+
+    /// 표를 놓은 뒤 세로 커서(`vert` = 표 아래 끝). 묶이지 않은 표는 [`table_after_advance`] 그대로. 묶인 표는 줄의 가장
+    /// 낮은 「표 + 바깥 아래 여백」 까지, 줄의 마지막 표면 거기에 호스트 줄 간격을 더한다. `entry` = 이 표를 놓기 전
+    /// (`begin` 이 돌려준 커서, 그때 쪽).
+    /// `after` = 이 표의 [`table_after_advance`](틀을 벗긴 표로 잰 값).
+    pub(crate) fn end(
+        &mut self,
+        t: &Table,
+        blk: usize,
+        entry: (usize, f64),
+        page: usize,
+        vert: f64,
+        after: f64,
+    ) -> f64 {
+        let Some(s) = self.slot(blk) else {
+            return vert + table_flow_advance(vert, after);
+        };
+        let bottom = vert + t.outer_margin_bottom.max(0) as f64;
+        let mut out = bottom;
+        if s.leader == blk {
+            // 같은 쪽이면 줄 위 = 놓기 전 커서. 줄 첫 표가 통째로 다음 쪽 맨 위로 넘어갔으면(쪽 맨 위라 위 여백 없이 행 높이
+            // 합만큼 내려왔다) 그 쪽 맨 위가 줄 위다 — 한컴은 그 줄을 통째로 넘긴다. 행이 쪽에 걸쳐 나뉘었으면 줄을 푼다.
+            let top = if page == entry.0 {
+                Some(entry.1)
+            } else if (vert - self.lead_rows).abs() < 0.5 {
+                Some(0.0)
+            } else {
+                None
+            };
+            self.group = top.map(|top| LineGroup {
+                page,
+                top,
+                end: bottom,
+            });
+        } else if let Some(g) = self.group.as_mut() {
+            g.end = g.end.max(bottom);
+            out = g.end;
+        }
+        if s.last {
+            // 줄 끝 = 가장 낮은 표 + 아래 여백, 그 뒤 호스트 줄 간격(마지막 표의 `after` − 제 아래 여백).
+            out = (out + after - t.outer_margin_bottom.max(0) as f64).max(vert.min(1.0));
+            self.group = None;
+        }
+        out
+    }
+}
+
+/// #643 · #647 — 본문 표 다음 블록까지 흐름이 더 가는 거리: 바깥 아래 여백 + 호스트 줄 간격([`host_line_spacing`]).
+/// 한컴은 표를 제 줄에 실은 호스트 줄 다음 블록을 `vertpos + vertsize + spacing` 에 둔다 — 비율 100 % 아래 호스트 줄
+/// (예: 60 %)의 간격은 **음수**라 다음 블록이 표 아래 여백 안에서 시작한다. LOCKSTEP: place_doc · NaiveLayout · block_pages
+/// (한 단 · 다단 흐름 모두)가 이 값으로 표 뒤를 민다.
+/// `t` = 놓은 표(1×1 틀이면 벗긴 안쪽 표 — 여백 · 저장 간격은 그 표 것), `blocks[i]` = 구역의 그 블록(호스트 줄 표지는
+/// 파서가 바깥 표에 적는다). `stores` = [`stores_host_lines`](걸음마다 한 번 잰 값).
+pub(crate) fn table_after_advance(
+    t: &Table,
+    blocks: &[Block],
+    i: usize,
+    doc: &SemanticDoc,
+    stores: bool,
+) -> f64 {
+    t.outer_margin_bottom.max(0) as f64 + host_line_spacing(t, blocks, i, doc, stores)
+}
+
+/// 표 아래 끝 `bottom` 에서 흐름이 더 갈 거리 `advance` — 음수 간격이 커서가 쪽 맨 위(0) 이하로 가지 않게 한다. 0 이하가 되면
+/// 다음 블록이 「쪽 맨 위」 로 읽혀 위 여백 · 쪽 넘김 판정이 꺼진다. 표를 놓은 쪽의 커서는 늘 0 보다 크다.
+pub(crate) fn table_flow_advance(bottom: f64, advance: f64) -> f64 {
+    (bottom + advance).max(bottom.min(1.0)) - bottom
+}
+
+/// #643 · #647 — 표 `blocks[i]` 를 실은 호스트 줄의 간격. 한컴이 그 줄을 저장했으면(`host_line_stored`) 저장 간격
+/// (`Table::source_anchor_spacing_after`, .hwp 경로가 싣는 값도 같은 칸)을 쓴다. 저장 줄이 없는 호스트(한컴이 아닌 도구가
+/// 남기지 않은 구역 정의 문단 · 변환 파일)는 한컴처럼 호스트 문단 모양으로 셈한다: 비율 줄 간격이면
+/// `글자 크기 × (비율 − 1)` — 칸 안 호스트 줄(#613)과 같은 식. 단 문서에 저장된 호스트 줄이 하나라도 있을 때만
+/// ([`stores_host_lines`]). 한컴 PDF 28쌍: 쪽 수 일치 13 → 16 · 쪽 나눔까지 일치 8 → 9 · 줄 세로 오차 중앙값 4.8 → 2.6pt.
+/// 줄의 마지막 표(다음 블록이 그 호스트 앵커)만 간격을 갖는다.
+pub(crate) fn host_line_spacing(
+    t: &Table,
+    blocks: &[Block],
+    i: usize,
+    doc: &SemanticDoc,
+    stores: bool,
+) -> f64 {
+    let Some(Block::Table(outer)) = blocks.get(i) else {
+        return 0.0;
+    };
+    let spacing = match blocks.get(i + 1) {
+        // 편집 연산이 넣은 표(감싸는 문단 모양을 스스로 가진다)는 다시 열면 그 감싸는 문단이 호스트 앵커로 뒤따라와 위와 같이
+        // 셈한다 — 메모리에는 그 앵커가 없으니 같은 값을 표 자신의 문단 모양과 문서 끝 글자 크기로 셈한다.
+        _ if outer.in_host_line
+            && !outer.host_line_stored
+            && stores
+            && outer.holder_para_shape.is_some() =>
+        {
+            let size = blocks
+                .iter()
+                .rev()
+                .find_map(|b| match b {
+                    Block::Paragraph(p) => p.runs.last().map(|r| r.char_shape),
+                    Block::Table(_) => None,
+                })
+                .and_then(|i| doc.char_shapes.get(i))
+                .map(|c| c.height.max(0))
+                .unwrap_or(0);
+            derived_spacing(outer.holder_para_shape.unwrap_or(0), size, doc)
+        }
+        Some(Block::Paragraph(host))
+            if outer.in_host_line
+                && !outer.host_line_stored
+                && stores
+                && is_bare_hwpx_host(host) =>
+        {
+            derived_host_line_spacing(host, doc)
+        }
+        _ => t.source_anchor_spacing_after as f64,
+    };
+    // 아래 캡션이 있는 표는 음수 간격으로 캡션 위까지 끌어올리지 않는다(캡션 붙은 호스트 줄의 한컴 근거가 없다).
+    if t.caption.is_some() {
+        spacing.max(0.0)
+    } else {
+        spacing
+    }
+}
+
+/// 이 문서에 한컴이 저장한 표 호스트 줄이 하나라도 있는가. 저장 줄이 통째로 없는 파일(변환 · 합성)은 한컴 PDF 근거가
+/// 없어 셈하지 않는다(저장소 · 앱 양식 116건 중 그런 파일 7건이 셈하면 쪽이 1 ~ 12 늘었다 — 대조할 한컴 PDF 없음).
+/// 구역 단위로 좁히면 한컴 PDF 28쌍 줄 대조가 조금 나빠졌다(짝지은 줄 5,010 → 4,985) — 문서 단위로 본다.
+pub(crate) fn stores_host_lines(doc: &SemanticDoc) -> bool {
+    doc.sections.iter().any(|s| {
+        s.blocks
+            .iter()
+            .any(|b| matches!(b, Block::Table(t) if t.in_host_line && t.host_line_stored))
+    })
+}
+
+/// 저장 줄 없는 호스트 줄 간격 — 비율 줄 간격 `글자 크기 × (비율 − 1)`. 글자 크기는 호스트 런들 가운데 가장 큰 것(한 줄의
+/// 높이는 그 줄의 가장 큰 글자가 정한다 — 구역 정의 런과 표 런이 나뉘어도 같은 값). 비율이 아니거나 글자 크기를 모르면 0.
+fn derived_host_line_spacing(host: &Paragraph, doc: &SemanticDoc) -> f64 {
+    let size = host
+        .runs
+        .iter()
+        .filter_map(|run| doc.char_shapes.get(run.char_shape))
+        .map(|c| c.height.max(0))
+        .max()
+        .unwrap_or(0);
+    derived_spacing(host.para_shape, size, doc)
+}
+
+fn derived_spacing(para_shape: usize, size: i32, doc: &SemanticDoc) -> f64 {
+    let Some(shape) = doc.para_shapes.get(para_shape) else {
+        return 0.0;
+    };
+    if shape.line_spacing_type != LineSpacingType::Percent || shape.line_spacing_value <= 0 {
+        return 0.0;
+    }
+    (size as f64) * (shape.line_spacing_value - 100) as f64 / 100.0
 }
 
 /// Whether a caption participates in today's vertical table flow. Side captions are preserved in
@@ -1582,6 +2005,20 @@ pub fn layout_cell_paragraph(
     let left = ps.map(|s| s.left_margin).unwrap_or(0).max(0) as f64;
     let right = ps.map(|s| s.right_margin).unwrap_or(0).max(0) as f64;
     layout_paragraph(p, doc, (cell_text_w - left - right).max(1.0), fonts)
+}
+
+/// [`layout_cell_paragraph`] with this engine's greedy break only ([`layout_paragraph_live`]) — what the
+/// cell-lineseg oracle compares against Hangul's stored lines (#645).
+pub fn layout_cell_paragraph_live(
+    p: &Paragraph,
+    doc: &SemanticDoc,
+    cell_text_w: f64,
+    fonts: &dyn FontMetricsProvider,
+) -> Vec<LineSeg> {
+    let ps = doc.para_shapes.get(p.para_shape);
+    let left = ps.map(|s| s.left_margin).unwrap_or(0).max(0) as f64;
+    let right = ps.map(|s| s.right_margin).unwrap_or(0).max(0) as f64;
+    layout_paragraph_live(p, doc, (cell_text_w - left - right).max(1.0), fonts)
 }
 
 /// Per-row heights (HWPUNIT) — the SINGLE sizing truth shared by the pagination reserve
@@ -2204,52 +2641,110 @@ fn is_break_space(ch: char) -> bool {
 /// break respecting `ParaShape::{break_latin, break_non_latin}` (어절/단어 경계 보존 · 줄 끝 공백 매달기 ·
 /// 금칙 · 강제 줄바꿈). Exposed for per-paragraph `linesegarray` emission and shared by `NaiveLayout`,
 /// `place_doc`, and `block_pages` (LOCKSTEP).
+///
+/// #645 — an unedited HWPX table-cell paragraph carrying Hangul's stored lines
+/// ([`Paragraph::stored_lines`]) is broken at those lines instead when the greedy break would make MORE
+/// lines at a wrap width the stored lines were laid out in ([`stored_cell_lines`]). Every walk (reserve,
+/// paint, caret, ink test) goes through here, so they agree. [`layout_paragraph_live`] is the greedy
+/// break alone (the cell-lineseg oracle measures it).
 pub fn layout_paragraph(
     p: &Paragraph,
     doc: &SemanticDoc,
     line_width: f64,
     fonts: &dyn FontMetricsProvider,
 ) -> Vec<LineSeg> {
-    // One ordered flow slot per text glyph or embedded object. U+FFFC is only an internal metric
-    // proxy: the placer walks the identical Inline order and draws the actual object at that slot.
-    let mut chars: Vec<(char, i32)> = Vec::new();
-    let mut advs: Vec<f64> = Vec::new();
-    let mut object_heights: Vec<f64> = Vec::new();
-    // #556: the font size of the run that owns each slot — an object slot's metric size is 1, but
-    // percent spacing on an object line is (ratio − 1) × the FONT size of the line's runs.
-    let mut run_sizes: Vec<i32> = Vec::new();
-    for run in &p.runs {
-        let cs = doc.char_shapes.get(run.char_shape);
-        let size = cs.map(|c| c.height).filter(|&h| h > 0).unwrap_or(1000);
-        // The key depends only on (char shape, script slot) — resolve once per slot per run, not per
-        // glyph (the per-glyph family substitution made 0.0.6 typesetting ~4× slower, #350).
-        let mut keys: [Option<FontKey>; 7] = Default::default();
-        for inl in &run.content {
-            match inl {
-                Inline::Text(t) => {
-                    for ch in t.chars() {
-                        let sch = subst_glyph(ch);
-                        let font = keys[script_slot(sch) as usize]
-                            .get_or_insert_with(|| resolved_font_key(cs, sch, fonts));
-                        chars.push((sch, size));
-                        run_sizes.push(size);
-                        advs.push(scaled_advance(sch, size, cs, font, fonts));
-                        object_heights.push(0.0);
+    let slots = ParagraphSlots::collect(p, doc, fonts);
+    let live = break_slots(p, doc, &slots, line_width, fonts);
+    stored_cell_lines(p, doc, &slots, &live, line_width, fonts).unwrap_or(live)
+}
+
+/// [`layout_paragraph`] without #645's stored cell lines — this engine's greedy break only. The
+/// cell-lineseg oracle (`layout-check`) compares THIS against Hangul's stored lines; measuring the
+/// stored-aware break would compare the stored lines with themselves.
+pub fn layout_paragraph_live(
+    p: &Paragraph,
+    doc: &SemanticDoc,
+    line_width: f64,
+    fonts: &dyn FontMetricsProvider,
+) -> Vec<LineSeg> {
+    let slots = ParagraphSlots::collect(p, doc, fonts);
+    break_slots(p, doc, &slots, line_width, fonts)
+}
+
+/// A paragraph's flow slots — one per text glyph or embedded object, in order.
+struct ParagraphSlots {
+    chars: Vec<(char, i32)>,
+    advs: Vec<f64>,
+    object_heights: Vec<f64>,
+    run_sizes: Vec<i32>,
+}
+
+impl ParagraphSlots {
+    fn collect(p: &Paragraph, doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Self {
+        // One ordered flow slot per text glyph or embedded object. U+FFFC is only an internal metric
+        // proxy: the placer walks the identical Inline order and draws the actual object at that slot.
+        let mut chars: Vec<(char, i32)> = Vec::new();
+        let mut advs: Vec<f64> = Vec::new();
+        let mut object_heights: Vec<f64> = Vec::new();
+        // #556: the font size of the run that owns each slot — an object slot's metric size is 1, but
+        // percent spacing on an object line is (ratio − 1) × the FONT size of the line's runs.
+        let mut run_sizes: Vec<i32> = Vec::new();
+        for run in &p.runs {
+            let cs = doc.char_shapes.get(run.char_shape);
+            let size = cs.map(|c| c.height).filter(|&h| h > 0).unwrap_or(1000);
+            // The key depends only on (char shape, script slot) — resolve once per slot per run, not per
+            // glyph (the per-glyph family substitution made 0.0.6 typesetting ~4× slower, #350).
+            let mut keys: [Option<FontKey>; 7] = Default::default();
+            for inl in &run.content {
+                match inl {
+                    Inline::Text(t) => {
+                        for ch in t.chars() {
+                            let sch = subst_glyph(ch);
+                            let font = keys[script_slot(sch) as usize]
+                                .get_or_insert_with(|| resolved_font_key(cs, sch, fonts));
+                            chars.push((sch, size));
+                            run_sizes.push(size);
+                            advs.push(scaled_advance(sch, size, cs, font, fonts));
+                            object_heights.push(0.0);
+                        }
                     }
-                }
-                // One slot per object, by the same rule the editor caret uses to map slots back to
-                // model chars ([`inline_object_slot`]). U+FFFC is only the metric proxy; its size is 1.
-                other => {
-                    if let Some((width, height)) = inline_object_slot(other) {
-                        chars.push(('\u{FFFC}', 1));
-                        run_sizes.push(size);
-                        advs.push(width);
-                        object_heights.push(height);
+                    // One slot per object, by the same rule the editor caret uses to map slots back to
+                    // model chars ([`inline_object_slot`]). U+FFFC is only the metric proxy; its size is 1.
+                    other => {
+                        if let Some((width, height)) = inline_object_slot(other) {
+                            chars.push(('\u{FFFC}', 1));
+                            run_sizes.push(size);
+                            advs.push(width);
+                            object_heights.push(height);
+                        }
                     }
                 }
             }
         }
+
+        ParagraphSlots {
+            chars,
+            advs,
+            object_heights,
+            run_sizes,
+        }
     }
+}
+
+/// The greedy break over [`ParagraphSlots`] — the body of [`layout_paragraph_live`].
+fn break_slots(
+    p: &Paragraph,
+    doc: &SemanticDoc,
+    slots: &ParagraphSlots,
+    line_width: f64,
+    fonts: &dyn FontMetricsProvider,
+) -> Vec<LineSeg> {
+    let ParagraphSlots {
+        chars,
+        advs,
+        object_heights,
+        run_sizes,
+    } = slots;
     let n = chars.len();
     let adv = |i: usize| advs[i];
     let para_shape = doc.para_shapes.get(p.para_shape);
@@ -2357,7 +2852,7 @@ pub fn layout_paragraph(
         let line_end = if forced {
             raw_end
         } else {
-            kinsoku_adjust(&chars, start, raw_end, n)
+            kinsoku_adjust(chars, start, raw_end, n)
         };
         // 줄 끝에 매단 공백은 `LineSeg.horz_size` 에서 뺀다: 매단 공백이 줄 폭을 넘겨
         // 가운데·오른쪽 정렬 여백(`slack`)이나 기존 줄 폭 단언·그림 x 위치에 영향을 주지 않도록
@@ -2366,8 +2861,8 @@ pub fn layout_paragraph(
             Some(hf) if line_end == end => hf,
             _ => line_end,
         };
-        let (lw, _) = measure(&chars, &advs, start, horz_end);
-        let (_, measured_size) = measure(&chars, &advs, start, line_end);
+        let (lw, _) = measure(chars, advs, start, horz_end);
+        let (_, measured_size) = measure(chars, advs, start, line_end);
         // An empty line (a '\n' at the line start → blank line) has no glyph to size from; use the
         // break char's own font size so the blank line gets a real height, not a collapsed sliver.
         let max_size = if line_end == start {
@@ -2403,6 +2898,106 @@ pub fn layout_paragraph(
         };
     }
     lines
+}
+
+/// #645 — the narrowest a stored cell line is drawn: a stored line that this engine measures wider than
+/// its box is squeezed to the box, but never below this share of its width. A stored line that would
+/// need more is not trusted (the stored lines then came from a different font or width) and the
+/// paragraph lays out live.
+///
+/// Measured (87 HWPX files + 18 Hancom PDF pairs: 86 of 16,757 compared cell paragraphs where this engine
+/// made more lines than Hangul stored, 80 of them plain text): the stored lines need 0.77 – 1.05 of their
+/// measured width; the Hancom PDFs that can be read draw those paragraphs on Hangul's stored lines (a
+/// narrow face this engine has no metrics for — the squeeze stands in for it).
+pub const STORED_LINE_SQUEEZE_FLOOR: f64 = 0.75;
+
+/// #645 — the share of the wrap width by which the width Hangul laid a stored line out in
+/// (`horzpos + horzsize`) may differ from this engine's wrap width for the stored breaks to still describe
+/// the paragraph. Hangul's width differs from ours by −7 % … +4 % in 90 % of 10,553 distinct stored cell paragraphs
+/// (its cell inner width is not always ours) and by up to +17 % where it made fewer lines; a cache written
+/// for a much wider or narrower box — or one with no width at all — is not trusted.
+const STORED_LINE_WIDTH_SLACK: f64 = 0.20;
+
+/// #645 — Hangul's stored line breaks for an unedited table-cell paragraph, when this engine's greedy break
+/// (`live`) makes MORE lines than Hangul stored at the same wrap width. A cell's row then keeps the height
+/// Hangul saved (a fixed-height `noAdjust="1"` row no longer grows past it, #613's floor) and the lines
+/// break where Hangul broke them. `None` (lay out live) unless every check holds:
+///
+/// - the paragraph is clean and carries stored lines ([`Paragraph::stored_lines`] — plain text only,
+///   so a stored `textpos` is a slot index); no object, tab or forced break slot;
+/// - the starts begin at 0, rise strictly and stay inside the text;
+/// - every stored line was laid out at this wrap width (within [`STORED_LINE_WIDTH_SLACK`]) — a column
+///   width edit or a file whose cache was written for another width falls back to live layout;
+/// - no stored line needs squeezing below [`STORED_LINE_SQUEEZE_FLOOR`].
+///
+/// Only the «more lines» direction: where this engine makes FEWER lines than Hangul stored, it keeps its
+/// own (growing those rows is not measured against Hangul PDFs yet).
+fn stored_cell_lines(
+    p: &Paragraph,
+    doc: &SemanticDoc,
+    slots: &ParagraphSlots,
+    live: &[LineSeg],
+    line_width: f64,
+    fonts: &dyn FontMetricsProvider,
+) -> Option<Vec<LineSeg>> {
+    let stored = &p.stored_lines;
+    if stored.is_empty() || p.dirty.is_dirty() {
+        return None;
+    }
+    let chars = &slots.chars;
+    let n = chars.len();
+    if stored.len() >= live.len()
+        || n == 0
+        || chars
+            .iter()
+            .any(|&(c, _)| matches!(c, '\u{FFFC}' | '\n' | '\t'))
+        || stored[0].text_pos != 0
+        || !stored.windows(2).all(|w| w[0].text_pos < w[1].text_pos)
+        || stored.last().is_some_and(|s| s.text_pos as usize >= n)
+    {
+        return None;
+    }
+    let slack = line_width * STORED_LINE_WIDTH_SLACK;
+    if stored.iter().any(|s| {
+        s.horz_size <= 0 || (s.horz_pos as f64 + s.horz_size as f64 - line_width).abs() > slack
+    }) {
+        return None;
+    }
+    // The box each line is drawn in — the placer's `avail` (`place::stored_line_fit`): a positive
+    // first-line indent narrows line 0.
+    let ps = doc.para_shapes.get(p.para_shape);
+    let left = ps.map(|s| s.left_margin).unwrap_or(0).max(0) as f64;
+    let first_extra = (ps.map(|s| s.indent).unwrap_or(0) as f64)
+        .max(-left)
+        .max(0.0);
+    let mut lines = Vec::with_capacity(stored.len());
+    for (i, s) in stored.iter().enumerate() {
+        let start = s.text_pos as usize;
+        let end = stored.get(i + 1).map_or(n, |next| next.text_pos as usize);
+        let avail = if i == 0 {
+            line_width - first_extra
+        } else {
+            line_width
+        };
+        let (full, size) = measure(chars, &slots.advs, start, end);
+        // Trailing break spaces hang past the box (the greedy rule), so they do not widen the line.
+        let width = if full <= avail {
+            full
+        } else {
+            let mut trim = end;
+            while trim > start && is_break_space(chars[trim - 1].0) {
+                trim -= 1;
+            }
+            measure(chars, &slots.advs, start, trim).0
+        };
+        if width * STORED_LINE_SQUEEZE_FLOOR > avail {
+            return None;
+        }
+        let mut line = mk_line(start as u32, fonts.line_height(size), width);
+        line.from_stored = true;
+        lines.push(line);
+    }
+    Some(lines)
 }
 
 /// Reuse Hancom's stored line-box metrics for an empty paragraph while it is structurally safe. This
@@ -2532,6 +3127,7 @@ fn mk_line(text_pos: u32, height: f64, width: f64) -> LineSeg {
         horz_pos: 0.0,
         horz_size: width,
         font_size: 0.0,
+        from_stored: false,
     }
 }
 
@@ -3766,6 +4362,159 @@ mod tests {
         );
     }
 
+    /// #645 — 한컴이 저장한 칸 줄(`Paragraph::stored_lines`). 편집하지 않은 문단을 우리 줄바꿈이 **더 많은 줄**로 나눌 때만
+    /// 저장 줄에서 끊는다(저장 줄의 폭이 우리 줄 폭과 같고, 누를 몫이 바닥값 안일 때).
+    fn stored_at(starts: &[u32], width: i32) -> Vec<StoredLine> {
+        starts
+            .iter()
+            .map(|&text_pos| StoredLine {
+                text_pos,
+                horz_pos: 0,
+                horz_size: width,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn stored_cell_lines_win_only_where_the_greedy_break_makes_more_lines() {
+        let mut doc = SemanticDoc::default();
+        doc.char_shapes.push(CharShape::default());
+        let fonts = ApproxFontMetrics;
+        let w = 7_300.0;
+        let mut p = para(&"가".repeat(8));
+        assert_eq!(
+            layout_paragraph(&p, &doc, w, &fonts).len(),
+            2,
+            "전제: 우리 줄바꿈은 두 줄"
+        );
+
+        p.stored_lines = stored_at(&[0], 7_300);
+        let lines = layout_paragraph(&p, &doc, w, &fonts);
+        assert_eq!(lines.len(), 1, "저장 줄 한 줄을 믿는다");
+        assert!(lines[0].from_stored);
+        assert_eq!(lines[0].text_pos, 0);
+        let live_one = layout_paragraph_live(&para("가"), &doc, w, &fonts)[0].horz_size;
+        assert_eq!(
+            lines[0].horz_size,
+            8.0 * live_one,
+            "폭은 우리 글자 폭 그대로(그릴 때 누른다)"
+        );
+        assert_eq!(
+            lines[0].vert_size,
+            layout_paragraph_live(&p, &doc, w, &fonts)[0].vert_size
+        );
+        assert_eq!(
+            layout_paragraph_live(&p, &doc, w, &fonts).len(),
+            2,
+            "오라클은 우리 줄바꿈"
+        );
+
+        let live = |q: &Paragraph, width: f64| {
+            let lines = layout_paragraph(q, &doc, width, &fonts);
+            assert!(lines.iter().all(|l| !l.from_stored), "{lines:?}");
+            lines.len()
+        };
+        // 편집한 문단 — 저장 줄은 무효.
+        let mut dirty = p.clone();
+        dirty.dirty.mark();
+        assert_eq!(live(&dirty, w), 2);
+        // 다른 폭에서 저장한 줄(20 % 넘게 다름) · 폭이 없는 줄은 믿지 않는다.
+        let mut wide = p.clone();
+        wide.stored_lines = stored_at(&[0], 9_000);
+        assert_eq!(live(&wide, w), 2);
+        let mut no_width = p.clone();
+        no_width.stored_lines = stored_at(&[0], 0);
+        assert_eq!(live(&no_width, w), 2);
+        // 바닥값(0.75)보다 더 눌러야 하는 줄은 믿지 않는다: 8,000 × 0.75 = 6,000 > 5,800.
+        let mut squeezed = p.clone();
+        squeezed.stored_lines = stored_at(&[0], 5_800);
+        assert_eq!(live(&squeezed, 5_800.0), 2);
+        // 우리가 더 적게 나누는 쪽은 우리 줄바꿈 그대로.
+        let mut fewer = p.clone();
+        fewer.stored_lines = stored_at(&[0, 3, 6], 7_300);
+        assert_eq!(live(&fewer, w), 2);
+        // 시작이 0 이 아니거나 · 오르지 않거나 · 글 밖이면 믿지 않는다.
+        for starts in [&[3_u32][..], &[0, 0][..], &[0, 8][..]] {
+            let mut bad = para(&"가".repeat(12));
+            bad.stored_lines = stored_at(starts, 7_300);
+            assert!(
+                layout_paragraph(&bad, &doc, w, &fonts)
+                    .iter()
+                    .all(|l| !l.from_stored),
+                "{starts:?}"
+            );
+        }
+        // 첫 줄 들여쓰기(양수)는 그 줄의 칸을 좁힌다 — 누를 몫을 그 칸으로 잰다(그리기와 같은 칸):
+        // 7,300 − 1,500 = 5,800 < 8,000 × 0.75 = 6,000 이라 믿지 않는다.
+        let mut indented_doc = doc.clone();
+        indented_doc.para_shapes.push(ParaShape {
+            indent: 1_500,
+            ..Default::default()
+        });
+        let mut indented = p.clone();
+        indented.para_shape = indented_doc.para_shapes.len() - 1;
+        assert!(
+            layout_paragraph(&indented, &indented_doc, w, &fonts)
+                .iter()
+                .all(|l| !l.from_stored),
+            "첫 줄 들여쓰기로 바닥값 밑"
+        );
+        indented_doc.para_shapes.push(ParaShape::default());
+        let mut flush = p.clone();
+        flush.para_shape = indented_doc.para_shapes.len() - 1;
+        assert!(
+            layout_paragraph(&flush, &indented_doc, w, &fonts)[0].from_stored,
+            "전제: 들여쓰기가 없으면 믿는다"
+        );
+        // 강제 줄바꿈 · 탭이 든 문단은 믿지 않는다.
+        for text in ["가가가가\n가가가가", "가가가가\t가가가"] {
+            let mut ctl = para(text);
+            ctl.stored_lines = stored_at(&[0], 7_300);
+            assert!(
+                layout_paragraph(&ctl, &doc, w, &fonts)
+                    .iter()
+                    .all(|l| !l.from_stored),
+                "{text:?}"
+            );
+        }
+    }
+
+    /// #645 — 고정 높이(`noAdjust="1"`) 행: 우리 줄바꿈이면 두 줄째가 가려져 바닥값으로 자라지만(#613), 한컴 저장 줄이
+    /// 한 줄이면 선언 높이 그대로다 — 예약(`table_height`)과 행 높이가 같다.
+    #[test]
+    fn a_stored_single_line_keeps_a_declared_floor_row() {
+        let mut doc = SemanticDoc::default();
+        doc.char_shapes.push(CharShape::default());
+        let mut t = Table {
+            rows: 1,
+            cols: 1,
+            col_widths: vec![7_580],
+            row_heights: vec![1_500],
+            fixed_row_heights: true,
+            ..Default::default()
+        };
+        t.cells.push(Cell {
+            row: 0,
+            col: 0,
+            row_span: 1,
+            col_span: 1,
+            active: true,
+            width: Some(7_580),
+            padding: Some([140, 140, 140, 140]),
+            blocks: vec![Block::Paragraph(para(&"가".repeat(8)))],
+            ..Default::default()
+        });
+        let tw = table_cell_text_width(&t, 7_580.0, 0);
+        assert_eq!(tw, 7_300.0, "전제: 칸 글 폭");
+        let grown = table_height(&t, 7_580.0, &doc, &ApproxFontMetrics);
+        assert!(grown > 1_500.0, "전제: 우리 줄바꿈이면 행이 자란다 {grown}");
+        let Block::Paragraph(p) = &mut t.cells[0].blocks[0] else {
+            unreachable!()
+        };
+        p.stored_lines = stored_at(&[0], 7_300);
+        assert_eq!(table_height(&t, 7_580.0, &doc, &ApproxFontMetrics), 1_500.0);
+    }
+
     /// 빈 문단의 줄 높이는 **그 문단의 글자 크기** × 줄간격 — 1000 고정이 아니다.
     #[test]
     fn empty_paragraph_uses_its_own_char_size() {
@@ -4179,6 +4928,41 @@ mod tests {
             line_spacing_ratio(&p, &doc),
             DEFAULT_LINESPACE,
             "표지 없는 0 은 값 없음"
+        );
+    }
+
+    /// #647 — 칸의 마지막 문단 아래 간격은 칸 높이에 들지 않는다(한컴 양식 · 공공 문서 13칸 실측). 마지막이 아닌
+    /// 문단의 아래 간격은 그대로 다음 문단과의 사이에 든다.
+    #[test]
+    fn a_cells_last_paragraph_space_after_is_not_part_of_the_cell_height() {
+        let mut doc = SemanticDoc::default();
+        doc.char_shapes.push(CharShape {
+            height: 1_000,
+            ..Default::default()
+        });
+        doc.para_shapes.push(ParaShape {
+            space_after: 500,
+            ..Default::default()
+        });
+        let blocks = vec![Block::Paragraph(para("가")), Block::Paragraph(para("나"))];
+        let one = |b: &[Block]| cell_blocks_height(b, &doc, 40_000.0, &ApproxFontMetrics);
+        let first = cell_block_advance(&blocks, 0, &doc, 40_000.0, &ApproxFontMetrics);
+        let last = cell_block_advance(&blocks, 1, &doc, 40_000.0, &ApproxFontMetrics);
+        let alone = one(&blocks[1..]);
+        assert_eq!(last, alone, "마지막 문단 = 혼자일 때와 같은 높이");
+        let bare = cell_paragraph_height(
+            match &blocks[1] {
+                Block::Paragraph(p) => p,
+                _ => unreachable!(),
+            },
+            &doc,
+            40_000.0,
+            &ApproxFontMetrics,
+        );
+        assert_eq!(last, bare - 500.0, "마지막 문단의 아래 간격 500 은 빠진다");
+        assert!(
+            first > last,
+            "앞 문단은 아래 간격 · 줄 간격을 다음 문단 사이에 둔다"
         );
     }
 

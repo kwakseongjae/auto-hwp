@@ -1002,6 +1002,7 @@ fn parse_para(el: &JsxElement) -> Result<Paragraph> {
         runs,
         source_line_metrics: Vec::new(),
         source_line_geometry: Vec::new(),
+        stored_lines: Vec::new(),
         source: el.attrs.get("data-src").and_then(|s| decode_para_source(s)),
         provenance: el
             .attrs
@@ -1206,6 +1207,11 @@ fn parse_table(el: &JsxElement) -> Result<Table> {
         geometry_edited: false,
         col_widths_edited: false,
         row_heights_edited: false,
+        lines_reflowed: false,
+        shares_host_line: false,
+        in_host_line: false,
+        host_line_stored: false,
+        host_line_lead: String::new(),
         outer_margin_top: el
             .attrs
             .get("data-omt")

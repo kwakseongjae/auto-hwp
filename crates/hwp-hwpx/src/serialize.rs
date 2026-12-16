@@ -1087,6 +1087,9 @@ fn patch_section_xml(
         let mut eb = project_block(b);
         if let EmitBlock::Table(t) = &mut eb {
             t.page_break = std::mem::take(&mut pending_pb);
+            t.holder_para = t
+                .holder_para
+                .or_else(|| dropped_anchor_shape(&sec.blocks, bi));
         }
         dirty.push((bi, eb));
     }
@@ -1804,7 +1807,7 @@ fn table_inplace_edits(
         if para_edits.iter().any(|(ps, pe, _)| *ps < e0 && s0 < *pe) {
             continue;
         }
-        match build_table_patch(
+        let patch = build_table_patch(
             original,
             (s0, e0),
             t,
@@ -1813,13 +1816,62 @@ fn table_inplace_edits(
             &sec_para_ref,
             &sec_plain_ref,
             &mut next_id,
-        ) {
-            TablePatch::Cells(cell_edits) => edits.extend(cell_edits),
-            TablePatch::Whole(a, b, xml) => edits.push((a, b, xml)),
+        );
+        // #645 — a reflowed table (its cell widths may have changed) loses every `<hp:linesegarray>`:
+        // Hangul's stored lines were laid out at the old widths. `drop_stale_stored_lines` cleared the
+        // same lines in the model, so the reopened file lays out as the edited one did.
+        if hwp_model::document::table_subtree_reflowed(t) {
+            let xml = match patch {
+                TablePatch::Whole(_, _, xml) => xml,
+                TablePatch::Cells(cell_edits) => splice_cells(original, (s0, e0), &cell_edits),
+            };
+            edits.push((s0, e0, strip_linesegarray(&xml)));
+        } else {
+            match patch {
+                TablePatch::Cells(cell_edits) => edits.extend(cell_edits),
+                TablePatch::Whole(a, b, xml) => edits.push((a, b, xml)),
+            }
         }
         handled.insert(bi);
     }
+    // #645 — an untouched table that was reflowed (a page-layout change flags every table) keeps its
+    // bytes but drops its `<hp:linesegarray>`, like the edited ones above.
+    for block in &sec.blocks {
+        let Block::Table(t) = block else { continue };
+        if block.any_dirty() || !hwp_model::document::table_subtree_reflowed(t) {
+            continue;
+        }
+        let Some((s0, e0)) = t.src_span else { continue };
+        if !valid_tbl_span(original, (s0, e0))
+            || para_edits.iter().any(|(ps, pe, _)| *ps < e0 && s0 < *pe)
+        {
+            continue;
+        }
+        let stripped = strip_linesegarray(&original[s0..e0]);
+        if stripped != original[s0..e0] {
+            edits.push((s0, e0, stripped));
+        }
+    }
     (edits, handled)
+}
+
+/// The table span `original[s0..e0]` with non-overlapping cell edits (absolute offsets) applied.
+fn splice_cells(
+    original: &str,
+    (s0, e0): (usize, usize),
+    cell_edits: &[(usize, usize, String)],
+) -> String {
+    let mut sorted: Vec<&(usize, usize, String)> = cell_edits.iter().collect();
+    sorted.sort_by_key(|e| e.0);
+    let mut out = String::with_capacity(e0 - s0);
+    let mut at = s0;
+    for (a, b, xml) in sorted {
+        out.push_str(&original[at..*a]);
+        out.push_str(xml);
+        at = *b;
+    }
+    out.push_str(&original[at..e0]);
+    out
 }
 
 /// The table whose own `<hp:tc>` spans the in-place lane patches for a dirty top-level table.
@@ -1841,27 +1893,20 @@ fn table_inplace_edits(
 /// 3. else the outer table — a dirty table with a valid span is always re-emitted AT its span,
 ///    never appended (appending a span-carrying table is what duplicates it).
 fn inplace_target<'a>(original: &str, outer: &'a Table) -> &'a Table {
-    let outer_own_dirty = outer.structure_edited
-        || outer.geometry_edited
-        || outer.cells.iter().any(|c| {
-            c.dirty.is_dirty()
-                || c.blocks
-                    .iter()
-                    .any(|b| matches!(b, Block::Paragraph(p) if p.dirty.is_dirty()))
-        });
-    if outer_own_dirty {
+    // #645 — a reflowed table is patched (and its `<hp:linesegarray>` dropped) as a whole.
+    if outer.widths_reflowed() {
         return outer;
     }
-    match sole_nested_table(outer) {
-        Some(inner)
-            if inner
-                .src_span
-                .is_some_and(|sp| valid_tbl_span(original, sp))
-                && (inner.dirty.is_dirty() || inner.cells.iter().any(|c| c.dirty.is_dirty())) =>
-        {
-            inner
-        }
-        _ => outer,
+    // The rule lives in the model (`Table::inplace_target`) — `drop_stale_stored_lines` reads it too.
+    let target = outer.inplace_target();
+    if std::ptr::eq(target, outer)
+        || target
+            .src_span
+            .is_some_and(|sp| valid_tbl_span(original, sp))
+    {
+        target
+    } else {
+        outer
     }
 }
 
@@ -1873,24 +1918,6 @@ fn valid_tbl_span(original: &str, (s0, e0): (usize, usize)) -> bool {
         && original.is_char_boundary(e0)
         && original[s0..].starts_with("<hp:tbl")
         && original[..e0].ends_with("</hp:tbl>")
-}
-
-/// The single nested table inside a 1×1 table's only cell — structurally, with no judgement on
-/// the paragraphs beside it (unlike [`Table::frame_inner`], which an edit can flip).
-fn sole_nested_table(t: &Table) -> Option<&Table> {
-    if t.rows != 1 || t.cols != 1 {
-        return None;
-    }
-    let cell = t
-        .cells
-        .iter()
-        .find(|c| c.active && c.row == 0 && c.col == 0)?;
-    let mut tables = cell.blocks.iter().filter_map(|b| match b {
-        Block::Table(nt) => Some(nt),
-        Block::Paragraph(_) => None,
-    });
-    let first = tables.next()?;
-    tables.next().is_none().then_some(first)
 }
 
 /// Decide + build the in-place patch for ONE dirty table whose original span checks out.
@@ -2302,22 +2329,6 @@ fn structural_table_xml(
     out.push_str(tail);
     out.push_str("</hp:tbl>");
     Some(out)
-}
-
-/// True when any block in a cell's body tree is dirty — i.e. the cell's CONTENT was actually
-/// replaced/edited (SetTableCellRuns builds fresh `Dirty(true)` paragraphs). A cell that is dirty
-/// only at the CELL level (SetTableCellShade) keeps its body byte-verbatim — rebuilding it from
-/// the lossy parse AST would silently drop un-modeled objects (pic/equation/ctrl) living inside.
-fn cell_content_dirty(blocks: &[Block]) -> bool {
-    blocks.iter().any(|b| match b {
-        Block::Paragraph(p) => p.dirty.is_dirty(),
-        Block::Table(t) => {
-            t.dirty.is_dirty()
-                || t.cells
-                    .iter()
-                    .any(|c| c.dirty.is_dirty() || cell_content_dirty(&c.blocks))
-        }
-    })
 }
 
 /// Surgically re-emit ONE dirty cell: the `<hp:tc …>` open tag, the `<hp:subList …>` open tag and
@@ -3004,10 +3015,15 @@ fn project_block(b: &Block) -> EmitBlock {
 /// table per round-trip (054 measured: benchmark1 +67 blocks → 18p ballooned past 20p). Skipping it
 /// keeps the reopened block stream 1:1 with the original lift's; a skipped anchor's forced page
 /// break rides on the next table's wrapper.
+///
+/// the skipped anchor's PARAGRAPH SHAPE rides on its tables' wrappers too (`holder_para`), or
+/// every converted table host fell back to the base `paraPrIDRef` (0) and lost its alignment and spacing.
+/// The `.hwp` order puts the anchor BEFORE its tables (`[앵커, 표, 표…]`); the HWPX parser puts it AFTER
+/// (`[표, 표…, 앵커]`, provenance Hwpx). A table that already names its holder (an inserted table) keeps it.
 fn emit_blocks(blocks: &[Block]) -> Vec<EmitBlock> {
     let mut out = Vec::new();
     let mut pending_pb = false;
-    for b in blocks {
+    for (i, b) in blocks.iter().enumerate() {
         if let Block::Paragraph(p) = b {
             if is_pure_table_anchor(p) {
                 pending_pb |= p.page_break_before;
@@ -3017,10 +3033,37 @@ fn emit_blocks(blocks: &[Block]) -> Vec<EmitBlock> {
         let mut eb = project_block(b);
         if let EmitBlock::Table(t) = &mut eb {
             t.page_break = std::mem::take(&mut pending_pb);
+            t.holder_para = t.holder_para.or_else(|| dropped_anchor_shape(blocks, i));
         }
         out.push(eb);
     }
     out
+}
+
+/// the para shape of the pure anchor paragraph that hosts table `blocks[i]` (dropped on emit): the
+/// `.hwp` order puts it before the run of tables (`[앵커, 표, 표…]`), the HWPX parser after (`[표, 표…, 앵커]`,
+/// provenance Hwpx). `None` = no such anchor (the wrapper keeps the base ref).
+fn dropped_anchor_shape(blocks: &[Block], i: usize) -> Option<usize> {
+    let pure = |b: &Block, hwpx: bool| match b {
+        Block::Paragraph(p)
+            if is_pure_table_anchor(p)
+                && (p.provenance.source == Some(SourceFormat::Hwpx)) == hwpx =>
+        {
+            Some(p.para_shape)
+        }
+        _ => None,
+    };
+    let before = blocks[..i]
+        .iter()
+        .rev()
+        .find(|b| !matches!(b, Block::Table(_)))
+        .and_then(|b| pure(b, false));
+    before.or_else(|| {
+        blocks[i..]
+            .iter()
+            .find(|b| !matches!(b, Block::Table(_)))
+            .and_then(|b| pure(b, true))
+    })
 }
 
 /// A paragraph that exists ONLY to anchor a table (the lift's `is_table_anchor` flag: hosts a table
@@ -4105,6 +4148,146 @@ mod tests {
             "container balanced"
         );
         assert!(crate::export::validate_open_safety(&out).ok);
+    }
+
+    /// 표 캡션(과 머리말 · 꼬리말 · 각주가 같은 `emit_blocks` 를 지난다) 안의 뺀 표 앵커도 모양을 감싸는 문단에 넘긴다.
+    #[test]
+    fn a_dropped_anchor_inside_a_caption_lends_its_paragraph_shape() {
+        let inner = |shape: usize| {
+            vec![
+                Block::Paragraph(Paragraph {
+                    para_shape: shape,
+                    is_table_anchor: true,
+                    provenance: Provenance {
+                        source: Some(SourceFormat::Hwp5),
+                        raw: None,
+                    },
+                    ..Default::default()
+                }),
+                Block::Table(Table {
+                    rows: 1,
+                    cols: 1,
+                    ..Default::default()
+                }),
+            ]
+        };
+        let outer = Block::Table(Table {
+            rows: 1,
+            cols: 1,
+            caption: Some(TableCaption {
+                position: TableCaptionPosition::Bottom,
+                blocks: inner(6),
+                spacing: 0,
+                width: 0,
+                max_width: 0,
+                include_margin: false,
+            }),
+            ..Default::default()
+        });
+        let EmitBlock::Table(t) = project_block(&outer) else {
+            panic!("table")
+        };
+        let holders: Vec<Option<usize>> = t
+            .caption
+            .expect("caption")
+            .content
+            .into_iter()
+            .filter_map(|b| match b {
+                EmitBlock::Table(t) => Some(t.holder_para),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(holders, vec![Some(6)]);
+    }
+
+    /// 뺀 표 앵커 문단의 모양이 그 표들을 감싸는 문단 모양이 된다 — .hwp 순서(앵커가 앞)와 HWPX 순서(앵커가 뒤) 모두.
+    /// 글 문단이 끼면 앞 앵커는 끊기고, 이미 감싸는 모양을 가진 표(넣은 표)는 제 것을 지킨다.
+    #[test]
+    fn a_dropped_table_anchor_lends_its_paragraph_shape_to_the_table_wrappers() {
+        let anchor = |shape: usize, source: SourceFormat| {
+            Block::Paragraph(Paragraph {
+                para_shape: shape,
+                is_table_anchor: true,
+                provenance: Provenance {
+                    source: Some(source),
+                    raw: None,
+                },
+                ..Default::default()
+            })
+        };
+        let text = || {
+            Block::Paragraph(Paragraph {
+                para_shape: 9,
+                runs: vec![Run {
+                    content: vec![Inline::Text("글".into())],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+        };
+        let table = |own: Option<usize>| {
+            Block::Table(Table {
+                rows: 1,
+                cols: 1,
+                holder_para_shape: own,
+                ..Default::default()
+            })
+        };
+        let holders = |blocks: &[Block]| -> Vec<Option<usize>> {
+            emit_blocks(blocks)
+                .into_iter()
+                .filter_map(|b| match b {
+                    EmitBlock::Table(t) => Some(t.holder_para),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            holders(&[
+                anchor(3, SourceFormat::Hwp5),
+                table(None),
+                table(None),
+                text(),
+                table(None),
+                anchor(5, SourceFormat::Hwp5),
+                table(Some(8)),
+            ]),
+            vec![Some(3), Some(3), None, Some(8)],
+            ".hwp 순서"
+        );
+        assert_eq!(
+            holders(&[
+                table(None),
+                table(None),
+                anchor(7, SourceFormat::Hwpx),
+                table(None),
+                text(),
+            ]),
+            vec![Some(7), Some(7), None],
+            "HWPX 순서"
+        );
+        // 칸 안 표도 같은 함수를 지난다.
+        let cell_table = Table {
+            rows: 1,
+            cols: 1,
+            cells: vec![Cell {
+                row: 0,
+                col: 0,
+                blocks: vec![anchor(4, SourceFormat::Hwp5), table(None)],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let cells = placed_cells(&cell_table);
+        let inner: Vec<Option<usize>> = cells[0]
+            .content
+            .iter()
+            .filter_map(|b| match b {
+                EmitBlock::Table(t) => Some(t.holder_para),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(inner, vec![Some(4)], "칸 안");
     }
 
     /// #537: a table read from a binary `.hwp` keeps its all-zero 바깥 여백 as 0 — the binary

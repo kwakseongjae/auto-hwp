@@ -91,7 +91,10 @@ fn error_code(message: &str) -> &'static str {
     } else if message.starts_with("invalid target:") {
         // #483 — the address resolves, but to the wrong kind of block (not a paragraph / not a table).
         "invalid_target"
-    } else if message.contains("needs a build with --features rhwp") {
+    } else if message.contains("needs a build with --features rhwp")
+        // lean 변형(HWP5 읽기 없음)에서 이진 .hwp 를 열면 이 문구로 거절된다 — 호스트가 코드로 가를 수 있게
+        || message.contains("rhwp bootstrap not compiled")
+    {
         "needs_rhwp"
     } else if message.contains("out of range") {
         "out_of_range"

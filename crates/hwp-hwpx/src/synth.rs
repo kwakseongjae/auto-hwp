@@ -360,7 +360,7 @@ pub fn parse_para_pr(elem: &str) -> ParaShape {
         };
     }
     if let Some(ls) = elem.find("<hh:lineSpacing") {
-        if let Some(v) = first_attr(&elem[ls..], "value").and_then(|v| v.parse().ok()) {
+        if let Some(v) = first_attr(&elem[ls..], "value").and_then(|v| v.parse::<i32>().ok()) {
             // `type` was hardcoded to Percent — a document authored with FIXED/AT_LEAST spacing
             // (e.g. `value="1600" unit="HWPUNIT"`) was read as *1600 percent* line spacing. The
             // repo corpus is all-PERCENT so it never fired, but any fixed-spacing form would.
@@ -370,7 +370,13 @@ pub fn parse_para_pr(elem: &str) -> ParaShape {
                 "AT_LEAST" => LineSpacingType::AtLeast,
                 _ => LineSpacingType::Percent,
             };
-            ps.line_spacing_value = v;
+            // #647 — 「HwpUnitChar」 갈래(hp:case) 밖의 HWPUNIT 값은 HWP5 이진과 같은 2배 단위다(아래 여백과 같은 규칙).
+            // 비율(PERCENT)은 두 갈래가 같다.
+            ps.line_spacing_value = if ps.line_spacing_type == LineSpacingType::Percent {
+                v
+            } else {
+                legacy_half_unit(elem, ls, v)
+            };
             // #557: 0% 는 「값 없음」이 아니다 — 한글은 다음 줄을 같은 자리에 둔다.
             ps.zero_line_spacing = v == 0 && ps.line_spacing_type == LineSpacingType::Percent;
         }
@@ -403,11 +409,12 @@ pub fn parse_para_pr(elem: &str) -> ParaShape {
     }
     if let Some(m) = elem.find("<hh:margin>") {
         let seg = &elem[m..];
-        ps.indent = hc_value(seg, "intent").unwrap_or(0);
-        ps.left_margin = hc_value(seg, "left").unwrap_or(0);
-        ps.right_margin = hc_value(seg, "right").unwrap_or(0);
-        ps.space_before = hc_value(seg, "prev").unwrap_or(0);
-        ps.space_after = hc_value(seg, "next").unwrap_or(0);
+        let v = |name| legacy_half_unit(elem, m, hc_value(seg, name).unwrap_or(0));
+        ps.indent = v("intent");
+        ps.left_margin = v("left");
+        ps.right_margin = v("right");
+        ps.space_before = v("prev");
+        ps.space_after = v("next");
     }
     if let Some(b) = elem.find("<hh:border ") {
         if let Some(bf) = first_attr(&elem[b..], "borderFillIDRef").and_then(|v| v.parse().ok()) {
@@ -415,6 +422,30 @@ pub fn parse_para_pr(elem: &str) -> ParaShape {
         }
     }
     ps
+}
+
+/// #647 — 문단 여백 · 고정 줄 간격(HWPUNIT)의 단위. 한컴은 `<hp:switch>` 의 `hp:case`(2016 HwpUnitChar)에 실값 V 를,
+/// 레거시 `hp:default` 에 HWP5 이진과 같은 2V 를 적는다([`build_switch`] 와 같은 규칙). `hp:switch` 없이 `<hh:margin>` 만 둔
+/// 파일(한컴이 아닌 도구가 만든 HWPX)도 레거시 쪽 2V 다 — 한컴은 그 값을 반으로 읽는다: 비공개 보도자료 한 건에서
+/// `next="600"` 문단 다음 문단이 저장 줄로 300 아래에 있다(상류 rhwp 도 `hp:case` 밖의 값을 2배 단위로 읽는다).
+/// `pos` 가 `hp:case` 안이면 `value` 그대로, 밖이면 반.
+fn legacy_half_unit(elem: &str, pos: usize, value: i32) -> i32 {
+    let before = &elem[..pos];
+    // 실값 V 는 `HwpUnitChar` 이름공간을 요구하는 `hp:case` 안에만 있다(다른 case 는 레거시 쪽으로 본다 — 상류 rhwp 와 같은 판정).
+    let open = match (before.rfind("<hp:case"), before.rfind("</hp:case>")) {
+        (Some(open), Some(close)) if open > close => Some(open),
+        (Some(open), None) => Some(open),
+        _ => None,
+    };
+    let in_case = open.is_some_and(|open| {
+        let tag_end = before[open..].find('>').map_or(before.len(), |e| open + e);
+        before[open..tag_end].contains("HwpUnitChar")
+    });
+    if in_case {
+        value
+    } else {
+        value / 2
+    }
 }
 
 /// Value of the first `<hc:{name} value="N"…` in `seg`.
@@ -1015,6 +1046,13 @@ fn base_line_spacing(base: &str) -> (String, i32) {
         let v = first_attr(seg, "value")
             .and_then(|v| v.parse().ok())
             .unwrap_or(130);
+        // #647 — 비율이 아닌 값은 HWPUNIT: `hp:case` 밖(레거시 · switch 없는 파일)이면 2V 라 반으로 읽는다(`parse_para_pr` 와 같은 규칙).
+        // 그대로 두면 `build_switch` 가 case 에 2V · default 에 4V 를 적어 줄 간격이 두 배가 된다.
+        let v = if t == "PERCENT" {
+            v
+        } else {
+            legacy_half_unit(base, p, v)
+        };
         return (t, v);
     }
     ("PERCENT".to_string(), 130)
@@ -1890,6 +1928,42 @@ mod tests {
         assert!(
             patch_page(xml, &on).contains(r#"hideFirstHeader="0""#),
             "the other flags stay"
+        );
+    }
+
+    /// #647 — `hp:case`(HwpUnitChar) 밖의 여백 · 고정 줄 간격은 2배 단위라 반으로 읽는다.
+    #[test]
+    fn parse_para_pr_halves_legacy_margins_outside_the_hwpunitchar_case() {
+        // #647 — hp:case(HwpUnitChar) 값은 실값, hp:switch 없는 여백 · 고정 줄 간격은 HWP5 이진과 같은 2배 단위다.
+        let plain = r#"<hh:paraPr id="1"><hh:margin><hc:intent value="-3036" unit="HWPUNIT"/><hc:left value="0" unit="HWPUNIT"/><hc:right value="458" unit="HWPUNIT"/><hc:prev value="0" unit="HWPUNIT"/><hc:next value="600" unit="HWPUNIT"/></hh:margin><hh:lineSpacing type="FIXED" value="3120" unit="HWPUNIT"/></hh:paraPr>"#;
+        let ps = parse_para_pr(plain);
+        assert_eq!(
+            (ps.indent, ps.right_margin, ps.space_after),
+            (-1518, 229, 300)
+        );
+        assert_eq!(ps.line_spacing_value, 1560);
+        let switch = r#"<hh:paraPr id="2"><hp:switch><hp:case hp:required-namespace="http://www.hancom.co.kr/hwpml/2016/HwpUnitChar"><hh:margin><hc:intent value="0" unit="HWPUNIT"/><hc:left value="0" unit="HWPUNIT"/><hc:right value="0" unit="HWPUNIT"/><hc:prev value="0" unit="HWPUNIT"/><hc:next value="600" unit="HWPUNIT"/></hh:margin><hh:lineSpacing type="FIXED" value="1560" unit="HWPUNIT"/></hp:case><hp:default><hh:margin><hc:intent value="0" unit="HWPUNIT"/><hc:left value="0" unit="HWPUNIT"/><hc:right value="0" unit="HWPUNIT"/><hc:prev value="0" unit="HWPUNIT"/><hc:next value="1200" unit="HWPUNIT"/></hh:margin><hh:lineSpacing type="FIXED" value="3120" unit="HWPUNIT"/></hp:default></hp:switch></hh:paraPr>"#;
+        let ps = parse_para_pr(switch);
+        assert_eq!((ps.space_after, ps.line_spacing_value), (600, 1560));
+        // 비율은 두 갈래가 같다 — 반으로 나누지 않는다.
+        let pct = r#"<hh:paraPr id="3"><hh:lineSpacing type="PERCENT" value="160" unit="HWPUNIT"/></hh:paraPr>"#;
+        assert_eq!(parse_para_pr(pct).line_spacing_value, 160);
+
+        // HwpUnitChar 가 아닌 case 는 레거시 쪽(2배) — 반으로 읽는다.
+        let other_case = r#"<hh:paraPr id="3"><hp:switch><hp:case hp:required-namespace="http://example.com/other"><hh:margin><hc:next value="600" unit="HWPUNIT"/></hh:margin></hp:case></hp:switch></hh:paraPr>"#;
+        assert_eq!(parse_para_pr(other_case).space_after, 300);
+        // 새 문단 모양의 바탕이 switch 없는 고정 줄 간격(2V)이면 실값 V 로 읽는다(그래야 case 에 V · default 에 2V).
+        assert_eq!(
+            base_line_spacing(
+                r#"<hh:paraPr id="0"><hh:lineSpacing type="FIXED" value="3120" unit="HWPUNIT"/></hh:paraPr>"#
+            ),
+            ("FIXED".to_string(), 1560)
+        );
+        assert_eq!(
+            base_line_spacing(
+                r#"<hh:paraPr id="0"><hh:lineSpacing type="PERCENT" value="160" unit="HWPUNIT"/></hh:paraPr>"#
+            ),
+            ("PERCENT".to_string(), 160)
         );
     }
 
