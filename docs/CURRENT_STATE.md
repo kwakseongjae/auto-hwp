@@ -1,5 +1,8 @@
 # CURRENT STATE — 단일 복원 지점
 
+- 2026-12-16 · Claude(워커) · **0.0.27 후보 — #647 머리 표 · 나란한 표 · 호스트 줄 간격 + `.hwp` → HWPX 표 호스트 문단 모양** — 가지 `fix/647-header-tables`(커밋까지 · 푸시 · 릴리스는 리드).
+  · 재검수(Neon) 지적 반영: 넣은 표의 호스트 줄 간격이 저장 → 다시 열기와 같다(`InsertTableAt` · `SetTableProps`) · `<hp:lineBreak/>` 사이 두 표는 나란히 놓지 않음 · 간격 네 갈래 쪽 경계 세 걸음 대조 시험 · 덧붙인 표는 이웃 앵커 모양을 빌리지 않음.
+  · 조판 오라클 기준선은 이번 코드 커밋 뒤 깨끗한 트리에서 다시 찍었다(`-dirty` 없음). 갱신 8건은 모두 개선이며 그 중 일부는 #647 이 아니라 앞선 부분 갱신 때 빠졌던 문서의 재측정이다(CHANGELOG 에 적음).
 - 2026-12-15 · Claude Opus 5.5(워커) · **#645 편집하지 않은 HWPX 칸의 저장 줄 · #643 본문 표 호스트 줄 간격(cherry-pick)** — 가지 `fix/645-stored-lines`(커밋까지 · 푸시는 리드).
   · 규칙: 칸 안 글만 든 문단의 한컴 저장 줄(`Paragraph::stored_lines`)을 우리 줄바꿈이 **더 많은 줄**을 낼 때만 쓴다(고치지 않음 · 폭 20 % 안 · 누를 몫 ≥ 0.75).
     `layout_paragraph` 한 곳이라 예약 · 그리기 · 캐럿 · 가려짐 판정 LOCKSTEP. 오라클은 `layout_paragraph_live`. 편집 뒤 무효화는 `hwp_model::document::drop_stale_stored_lines` 한 규칙이고 HWPX 쓰개가 같은 규칙으로 `<hp:linesegarray>` 를 남기거나 뺀다

@@ -93,6 +93,10 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ### 고침 (Fixed)
 
+- **편집으로 넣은 표(`InsertTableAt` · `SetTableProps` 글자처럼 취급 켜기)의 표 아래 간격이 저장 → 다시 열기 뒤와 같다 (#647).** 다시 열면 파서가 글자처럼 취급 표를 호스트 줄에 실린 표(저장 줄 없음)로 읽어 호스트 문단 모양으로 줄 간격을 셈하는데, 메모리의 새 표는 그 표지가 없어 0 이라 쪽 높이가 갈렸다. 메모리 표에도 같은 표지를 달고, 뒤따르는 호스트 앵커가 없어도 표 자신의 문단 모양으로 같은 값을 낸다. *(EN — Fixed: the gap below an inline table inserted by an edit op now matches the reopened file.)*
+
+- **`<hp:lineBreak/>` 로 나뉜 두 표는 한 줄에 나란히 놓지 않는다 (#647).** 표 사이 글에 강제 줄바꿈이 있으면 뒤 표는 다음 줄이다. *(EN — Fixed: tables separated by a forced line break are no longer laid side by side.)*
+
 - **`.hwp` → HWPX 변환에서 표를 감싸는 문단이 원래 문단 모양을 지킨다.** 표만 품은 문단을 변환하면 표마다 감싸는 문단의 모양(정렬 · 줄 간격 · 문단 간격 · 여백)이 바탕 모양(0번)으로 바뀌었다. 이제 원래 문단의 모양이 그대로 간다(본문 · 칸 안 · 머리말 · 캡션). 표 넣기 편집으로 만든 표는 제 모양을 지킨다. *(EN — Fixed: converting `.hwp` to HWPX no longer resets the paragraph shape (alignment, line/paragraph spacing, margins) of paragraphs that host tables to the default shape.)*
 
 - **`hp:switch` 없이 적은 문단 여백 · 고정 줄 간격을 2배 단위로 읽는다 (#647).** 한컴은 `hp:case`(2016 HwpUnitChar)에 실값 V 를,
@@ -135,6 +139,7 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
   않는다. 마지막(저장 줄 없는 호스트 줄)은 116건 중 5건을 바꾸고, 28쌍 쪽 수 일치 13 → 16 · 쪽 나눔까지 일치 8 → 9 · 짝지은 줄
   4,902 → 5,010 · 줄 세로 오차 중앙값 4.8 → 2.6pt · 2pt 안 30.2 → 39.1%. 비공개 보도자료 한 건 5 → 4쪽(한컴 4) · 앱 양식 원본 20건 중 셋이
   한컴 쪽 수로(7 → 6 · 11 → 12 · 8 → 9). 「쪽 맨 위 호스트 줄 표의 위 여백」 도 쟀으나 28쌍 쪽 수 일치 13 → 11 로 나빠져 넣지 않았다.
+- 조판 오라클 기준선(82건)을 다시 찍었다: 나빠진 문서 0건, 바뀐 8건(공공 문서)이 모두 개선(쪽 수 일치 59 → 61 · 쪽 격차 9 → 7). 단 이 갱신에는 #647 의 효과만 있는 것이 아니다 — 앞서 부분 갱신(`50c4baa`)에서 빠졌던 공공 문서가 이번 환경에서 한꺼번에 다시 재어진 몫(`.hwp` 문서의 본문 줄 정확 상승 등)이 섞여 있다. 그 몫은 #647 로 돌리지 않는다.
 
 ---
 
