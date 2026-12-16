@@ -42,11 +42,11 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ### 파괴 변경 (Breaking)
 
-- **`Paragraph.stored_lines: Vec<StoredLine>` 와 `LineSeg.from_stored: bool` 필드가 늘었다 (#645).** 둘 다 그리기 · 조판 전용이라
-  저장 파일 · JS 표면은 그대로다. 마이그레이션: `Paragraph` · `LineSeg` 를 구조체 리터럴로 만드는 Rust 코드는 `stored_lines: Vec::new()` ·
-  `from_stored: false` 를 적거나 `..Default::default()` 를 쓴다. Rust 크레이트 전용.
-  *(EN — Breaking: new render-only fields `Paragraph.stored_lines` and `LineSeg.from_stored`; struct-literal constructors add
-  `stored_lines: Vec::new()` / `from_stored: false` or use `..Default::default()`. Rust only.)*
+- **`Paragraph.stored_lines: Vec<StoredLine>` · `LineSeg.from_stored: bool` · `Table.lines_reflowed: bool` 필드가 늘었다 (#645).** 셋 다
+  그리기 · 조판 전용이라 저장 파일 · JS 표면은 그대로다. 마이그레이션: `Paragraph` · `LineSeg` · `Table` 을 구조체 리터럴로 만드는 Rust
+  코드는 `stored_lines: Vec::new()` · `from_stored: false` · `lines_reflowed: false` 를 적거나 `..Default::default()` 를 쓴다. Rust 크레이트 전용.
+  *(EN — Breaking: new render-only fields `Paragraph.stored_lines`, `LineSeg.from_stored` and `Table.lines_reflowed`; struct-literal
+  constructors add `stored_lines: Vec::new()` / `from_stored: false` / `lines_reflowed: false` or use `..Default::default()`. Rust only.)*
 
 - **`Table.shares_host_line` · `in_host_line` · `host_line_stored: bool` · `host_line_lead: String` 필드가 늘었다 (#647).** 그리기
   전용(직렬화 · JSX 동등성 밖). `Table` 을 구조체 리터럴로 만드는 Rust 코드는 앞 셋을 `false`, 마지막을 `String::new()` 로 적거나
@@ -65,7 +65,7 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
   편집 뒤 저장 줄을 버리는 규칙은 한 곳(`hwp_model::document::drop_stale_stored_lines`)이고, HWPX 쓰개가 어느 칸의
   `<hp:linesegarray>` 를 남길지도 같은 규칙으로 정한다 — 저장하고 다시 연 문서가 저장 전과 같게 놓인다. 표의 칸 폭이 바뀔 수
   있으면(열 너비 · 열 넣기 · 열 지우기 · 쪽 너비/여백) 그 표의 저장 줄을 모두 버리고 저장 때 그 표의 `<hp:linesegarray>` 를 뺀다
-  (`Table::lines_reflowed` · `widths_reflowed`). 칸 내용을 고치면 그 칸의 문단과 편집이 든 안쪽 표만, 쓰개가 표를 통째로 다시 쓰는
+  (`Table::lines_reflowed` · `widths_reflowed`). 칸 안 표의 칸 폭이 바뀌어도 쓰개처럼 그 본문 표 전체의 저장 줄을 버린다. 칸 내용을 고치면 그 칸의 문단과 편집이 든 안쪽 표만, 쓰개가 표를 통째로 다시 쓰는
   편집(행 높이 · 칸 밖 글자 모양 등)이면 그 표 전체를 버린다. 음영만 바꾼 칸 · 다른 칸 · 손대지 않은 안쪽 표는 그대로다.
   첫 줄 양수 들여쓰기가 있으면 누를 몫은 그 줄의 좁아진 칸으로 잰다. 우리 줄바꿈이 더 적은 쪽은 그대로다. 조판 오라클(`layout-check` 칸 줄 수)은 계속 이 엔진의 줄바꿈만
   잰다(`layout_paragraph_live` · `layout_cell_paragraph_live`). 실측(저장소 · 비공개 HWPX 87건 + 한컴 PDF 18쌍, 대조한 칸 문단 16,757개):
@@ -96,13 +96,17 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 - **`hp:switch` 없이 적은 문단 여백 · 고정 줄 간격을 2배 단위로 읽는다 (#647).** 한컴은 `hp:case`(2016 HwpUnitChar)에 실값 V 를,
   레거시 `hp:default` 에 HWP5 이진과 같은 2V 를 적는다. `hp:switch` 없이 `<hh:margin>` 만 둔 파일(한컴이 아닌 도구가 만든 HWPX)도
   2V 인데 실값으로 읽어 문단 간격 · 들여쓰기 · 좌우 여백 · 고정 줄 간격이 두 배였다(비공개 보도자료 한 건: `next="600"` 문단 다음
-  문단이 한컴 저장 줄로 300 아래). 상류 rhwp 와 같은 규칙. 비율(PERCENT)은 그대로.
+  문단이 한컴 저장 줄로 300 아래). 상류 rhwp 와 같은 규칙. 실값으로 읽는 것은 `HwpUnitChar` 이름공간을 요구하는 `hp:case` 안뿐이다.
+  비율(PERCENT)은 그대로. 새 문단 모양을 만들 때 바탕이 `hp:switch` 없는 고정 줄 간격이면 그것도 반으로 읽는다(아니면 2배로 적혔다).
   *(EN — Fixed: paragraph margins and non-percent line spacing written outside `hp:switch` (legacy 2× unit, as in `hp:default`)
   are halved, matching Hangul and upstream rhwp.)*
 - **본문 표 호스트 줄의 음수 저장 간격도 적용한다 (#647).** 비율 100 % 아래 호스트 줄(예: 60 %)의 간격은 음수(글자 크기 × (비율 − 1))
   라 한컴은 다음 블록을 표 아래 여백 안에서 시작한다. #643 은 양수만 실었다. .hwp 경로가 싣던 음수 간격도 이제 적용된다
-  (`table_after_advance` — 조판 세 걸음 한 함수).
-  *(EN — Fixed: a negative stored host-line spacing after a body table is applied too.)*
+  (`table_after_advance` — 조판 세 걸음 한 함수). 간격이 커도 커서는 쪽 맨 위(0) 아래로 돌아가지 않는다(다음 블록이 쪽 맨 위로 읽혀
+  위 여백 · 쪽 넘김 판정이 꺼지지 않게). 캡션이 있는 표 뒤의 음수 간격은 0 으로 둔다(캡션 위로 끌어올릴 한컴 근거가 없다). 1×1 틀로
+  감싼 표는 예전처럼 벗긴 안쪽 표의 아래 여백 · 저장 간격을 쓴다.
+  *(EN — Fixed: a negative stored host-line spacing after a body table is applied too; the cursor never rewinds to the page top, a
+  captioned table keeps it at 0, and a 1×1 frame uses its inner table's margin and spacing.)*
 - **칸의 마지막 문단 아래 간격은 칸 높이에 넣지 않는다 (#647).** 한컴 양식 · 공공 문서에서 마지막 문단에 아래 간격이 있고 높이가
   내용으로 정해지는 13칸이 모두 「마지막 줄 아래 + 칸 위아래 여백」 과 같았다. 더하면 그 행이 간격만큼 자랐다.
   *(EN — Fixed: a cell's last paragraph's space-after no longer adds to the row height.)*
@@ -112,13 +116,17 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
   떠 있는 표 · 폭 초과 · 다단 흐름은 예전처럼 쌓는다. 표 사이 글(대개 빈칸)은 한컴처럼 그 폭만큼 띄운다 — 파서가 뒤 표에
   `Table::host_line_lead` 로 싣고, 폭은 호스트 문단 글자 모양으로 줄 나누기와 같은 어림을 쓴다. 묶을지는 표 상자만으로 정하고(글 폭
   어림 차이로 줄이 풀리지 않게) 글이 남는 폭을 넘으면 줄 끝에 맞춘다 — 쪽 나눔은 바뀌지 않는다(코퍼스 116건 `layout-check` 같음).
+  둘째 표가 줄 위에 안 들어가 줄이 풀리면 그 표는 줄 왼쪽에 쌓이고(앞 표 다음 자리에 그려 오른쪽 여백을 넘던 것), 줄 첫 표가 통째로
+  다음 쪽으로 넘어가면 뒤 표도 그 쪽 맨 위에서 나란히 놓인다. 앞 표가 묶이지 못한(캡션 · 틀) 줄은 묶지 않고, 호스트는 글 · 개체 없이
+  표만 품은 문단만 본다.
   *(EN — Fixed: inline tables hosted by one paragraph are laid side by side on its line when they fit the body width, with the text
   between them (usually spaces) as a horizontal gap.)*
 - **저장 줄 없는 표 호스트 줄의 간격을 문단 모양으로 셈한다 (#647).** 한컴은 호스트 줄 다음 블록을 `vertpos + vertsize + spacing` 에
   두고 spacing 은 `글자 크기 × (비율 − 1)` 이다. 호스트 문단에 저장 줄이 없으면(한컴이 아닌 도구가 남기지 않은 구역 정의 문단 · 변환된
   양식의 일부 문단) 0 이었다. HWPX 파서가 `Table::in_host_line` · `Table::host_line_stored` 를 적고, 조판이 저장 간격이 없을 때 문단
-  모양으로 셈한다(`host_line_spacing`). 문서에 저장된 호스트 줄이 하나라도 있을 때만 — 통째로 저장 줄이 없는 변환 · 합성 파일은 한컴
-  PDF 근거가 없어 그대로다.
+  모양으로 셈한다(`host_line_spacing`). 글자 크기는 호스트 런 가운데 가장 큰 것이다. 문서에 저장된 호스트 줄이 하나라도 있을 때만 —
+  통째로 저장 줄이 없는 변환 · 합성 파일은 한컴 PDF 근거가 없어 그대로다. 글자처럼 취급을 끄는 편집(`SetTableProps`)은 이 표지와 바로 뒤
+  표의 줄 함께 쓰기도 지워 다시 연 파일과 같게 둔다.
   *(EN — Fixed: an inline table's host line without a stored line now takes Hangul's spacing `size × (ratio − 1)` from the host
   paragraph shape, in documents that store host lines elsewhere.)*
 - #647 다섯 고침의 실측(저장소 · 비공개 · 앱 양식 HWPX 중복 뺀 116건 · 한컴 PDF 28쌍 · 조판 오라클 82건): 앞의 넷은 28쌍 · 오라클에 닿지

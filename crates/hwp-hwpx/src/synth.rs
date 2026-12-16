@@ -431,11 +431,16 @@ pub fn parse_para_pr(elem: &str) -> ParaShape {
 /// `pos` 가 `hp:case` 안이면 `value` 그대로, 밖이면 반.
 fn legacy_half_unit(elem: &str, pos: usize, value: i32) -> i32 {
     let before = &elem[..pos];
-    let in_case = match (before.rfind("<hp:case"), before.rfind("</hp:case>")) {
-        (Some(open), Some(close)) => open > close,
-        (Some(_), None) => true,
-        _ => false,
+    // 실값 V 는 `HwpUnitChar` 이름공간을 요구하는 `hp:case` 안에만 있다(다른 case 는 레거시 쪽으로 본다 — 상류 rhwp 와 같은 판정).
+    let open = match (before.rfind("<hp:case"), before.rfind("</hp:case>")) {
+        (Some(open), Some(close)) if open > close => Some(open),
+        (Some(open), None) => Some(open),
+        _ => None,
     };
+    let in_case = open.is_some_and(|open| {
+        let tag_end = before[open..].find('>').map_or(before.len(), |e| open + e);
+        before[open..tag_end].contains("HwpUnitChar")
+    });
     if in_case {
         value
     } else {
@@ -1041,6 +1046,13 @@ fn base_line_spacing(base: &str) -> (String, i32) {
         let v = first_attr(seg, "value")
             .and_then(|v| v.parse().ok())
             .unwrap_or(130);
+        // #647 — 비율이 아닌 값은 HWPUNIT: `hp:case` 밖(레거시 · switch 없는 파일)이면 2V 라 반으로 읽는다(`parse_para_pr` 와 같은 규칙).
+        // 그대로 두면 `build_switch` 가 case 에 2V · default 에 4V 를 적어 줄 간격이 두 배가 된다.
+        let v = if t == "PERCENT" {
+            v
+        } else {
+            legacy_half_unit(base, p, v)
+        };
         return (t, v);
     }
     ("PERCENT".to_string(), 130)
@@ -1919,8 +1931,7 @@ mod tests {
         );
     }
 
-    /// #610: `<hh:breakSetting>` 의 라틴 3종 · 한글 2종(한컴 OWPML 역전: BREAK_WORD=어절, KEEP_WORD=글자)과
-    /// 속성 없음 · 모르는 값의 기본값(KeepWord)을 읽는다.
+    /// #647 — `hp:case`(HwpUnitChar) 밖의 여백 · 고정 줄 간격은 2배 단위라 반으로 읽는다.
     #[test]
     fn parse_para_pr_halves_legacy_margins_outside_the_hwpunitchar_case() {
         // #647 — hp:case(HwpUnitChar) 값은 실값, hp:switch 없는 여백 · 고정 줄 간격은 HWP5 이진과 같은 2배 단위다.
@@ -1937,8 +1948,27 @@ mod tests {
         // 비율은 두 갈래가 같다 — 반으로 나누지 않는다.
         let pct = r#"<hh:paraPr id="3"><hh:lineSpacing type="PERCENT" value="160" unit="HWPUNIT"/></hh:paraPr>"#;
         assert_eq!(parse_para_pr(pct).line_spacing_value, 160);
+
+        // HwpUnitChar 가 아닌 case 는 레거시 쪽(2배) — 반으로 읽는다.
+        let other_case = r#"<hh:paraPr id="3"><hp:switch><hp:case hp:required-namespace="http://example.com/other"><hh:margin><hc:next value="600" unit="HWPUNIT"/></hh:margin></hp:case></hp:switch></hh:paraPr>"#;
+        assert_eq!(parse_para_pr(other_case).space_after, 300);
+        // 새 문단 모양의 바탕이 switch 없는 고정 줄 간격(2V)이면 실값 V 로 읽는다(그래야 case 에 V · default 에 2V).
+        assert_eq!(
+            base_line_spacing(
+                r#"<hh:paraPr id="0"><hh:lineSpacing type="FIXED" value="3120" unit="HWPUNIT"/></hh:paraPr>"#
+            ),
+            ("FIXED".to_string(), 1560)
+        );
+        assert_eq!(
+            base_line_spacing(
+                r#"<hh:paraPr id="0"><hh:lineSpacing type="PERCENT" value="160" unit="HWPUNIT"/></hh:paraPr>"#
+            ),
+            ("PERCENT".to_string(), 160)
+        );
     }
 
+    /// #610: `<hh:breakSetting>` 의 라틴 3종 · 한글 2종(한컴 OWPML 역전: BREAK_WORD=어절, KEEP_WORD=글자)과
+    /// 속성 없음 · 모르는 값의 기본값(KeepWord)을 읽는다.
     #[test]
     fn parse_para_pr_reads_break_setting_values_and_defaults() {
         let cases = [

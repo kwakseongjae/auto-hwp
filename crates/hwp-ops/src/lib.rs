@@ -2578,6 +2578,18 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
                 // table it is gone (the parser keeps it only for `treatAsChar="1"`).
                 if props.treat_as_char == Some(false) {
                     t.source_anchor_spacing_after = 0;
+                    // #647 — 다시 열면 파서가 이 표를 호스트 줄 밖으로 읽는다: 줄 간격 셈 · 나란히 놓기도 같이 끈다.
+                    t.in_host_line = false;
+                    t.host_line_stored = false;
+                    t.shares_host_line = false;
+                    t.host_line_lead.clear();
+                }
+            }
+            // #647 — 줄에서 빠진 표 바로 뒤 표는 더 이상 그 줄을 함께 쓰지 않는다(파서와 같은 판정).
+            if props.treat_as_char == Some(false) && path.is_empty() {
+                if let Some(Block::Table(next)) = section_mut(doc, *section)?.blocks.get_mut(*index + 1) {
+                    next.shares_host_line = false;
+                    next.host_line_lead.clear();
                 }
             }
             // Export-only: the cells stay byte-verbatim; the writer patches the table's own attributes.

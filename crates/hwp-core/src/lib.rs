@@ -3359,6 +3359,18 @@ mod stored_cell_lines_645_tests {
                 2,
             ),
             (
+                // 칸 안 표의 열을 바꾸면 쓰개는 바깥 표 전체의 저장 줄을 버린다 — 메모리도 같이.
+                "칸 안 표 열 넣기",
+                vec![hwp_ops::Op::TableInsertCols {
+                    section: 0,
+                    index: 1,
+                    path: vec![step(grid_at, 1, 1)],
+                    at: 1,
+                    count: 1,
+                }],
+                2,
+            ),
+            (
                 "중첩 칸 채우기",
                 vec![hwp_ops::Op::SetTableCellPath {
                     section: 0,
@@ -3451,5 +3463,76 @@ mod stored_cell_lines_645_tests {
             panic!("table")
         };
         assert_eq!(t.source_anchor_spacing_after, 0);
+    }
+
+    /// #647 — 한 줄에 나란히 놓인 표 가운데 하나의 글자처럼 취급을 끄면, 메모리의 호스트 줄 표지(줄에 실림 · 저장 줄 · 줄 함께
+    /// 쓰기 · 사이 글 · 저장 간격)가 저장 → 다시 열기 뒤와 같다.
+    #[test]
+    fn turning_treat_as_char_off_in_a_shared_host_line_matches_the_reopened_file() {
+        let tbl = |id: u32| {
+            format!(
+                r#"<hp:tbl id="{id}" rowCnt="1" colCnt="1"><hp:sz width="3000" height="1000"/><hp:pos treatAsChar="1" vertRelTo="PARA" horzRelTo="PARA"/><hp:outMargin left="141" right="141" top="141" bottom="141"/><hp:tr><hp:tc><hp:subList><hp:p id="{}"><hp:run charPrIDRef="0"><hp:t>셀</hp:t></hp:run></hp:p></hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="3000" height="1000"/></hp:tc></hp:tr></hp:tbl>"#,
+                id + 100
+            )
+        };
+        let section = format!(
+            r#"<hs:sec xmlns:hs="s" xmlns:hp="p"><hp:p id="1" paraPrIDRef="0"><hp:run charPrIDRef="0">{}<hp:t>  </hp:t>{}<hp:t/></hp:run><hp:linesegarray><hp:lineseg textpos="0" vertpos="0" vertsize="1282" textheight="1282" baseline="1000" spacing="-600" horzpos="0" horzsize="40000" flags="393216"/></hp:linesegarray></hp:p><hp:p id="2" paraPrIDRef="0"><hp:run charPrIDRef="0"><hp:t>뒤 글</hp:t></hp:run></hp:p></hs:sec>"#,
+            tbl(11),
+            tbl(12)
+        );
+        let bytes = super::hwpx_blank_run_tests::package(&section);
+        let flags = |doc: &SemanticDoc| -> Vec<(bool, bool, bool, String, i32)> {
+            doc.sections[0]
+                .blocks
+                .iter()
+                .filter_map(|b| match b {
+                    Block::Table(t) => Some((
+                        t.in_host_line,
+                        t.host_line_stored,
+                        t.shares_host_line,
+                        t.host_line_lead.clone(),
+                        t.source_anchor_spacing_after,
+                    )),
+                    Block::Paragraph(_) => None,
+                })
+                .collect()
+        };
+        let base = Engine::open(&bytes).expect("open");
+        assert_eq!(
+            flags(&base),
+            vec![
+                (true, false, false, String::new(), 0),
+                (true, true, true, "  ".to_string(), -600),
+            ],
+            "전제"
+        );
+        let tables: Vec<usize> = base.sections[0]
+            .blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| matches!(b, Block::Table(_)).then_some(i))
+            .collect();
+        for &index in &tables {
+            let mut doc = Engine::open(&bytes).expect("open");
+            hwp_ops::apply(
+                &mut doc,
+                &hwp_ops::Op::SetTableProps {
+                    section: 0,
+                    index,
+                    path: None,
+                    props: hwp_model::document::TablePropsPatch {
+                        treat_as_char: Some(false),
+                        ..Default::default()
+                    },
+                },
+            )
+            .expect("props");
+            let reopened = Engine::open(&serialize_hwpx(&doc).expect("save")).expect("reopen");
+            assert_eq!(
+                flags(&doc),
+                flags(&reopened),
+                "표 {index} 의 글자처럼 취급 끄기"
+            );
+        }
     }
 }

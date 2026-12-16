@@ -762,7 +762,7 @@ pub fn place_doc(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDo
                     });
                     let entry = (entry_page, vert);
                     let body_w = line_tables.width(blk_idx, body_w);
-                    let ml = ml + line_tables.slot(blk_idx).map_or(0.0, |s| s.x);
+                    let ml = ml + line_tables.x(blk_idx);
                     // Outer top margin (바깥 여백): the gap HWP keeps above the table, but only when it
                     // isn't the first block on the page (mirrors paragraph space_before).
                     if vert > 0.0 {
@@ -880,7 +880,14 @@ pub fn place_doc(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDo
                     // vert>body_h and resolved by the NEXT block's page reserve — IDENTICAL to
                     // NaiveLayout, keeping the two page counts in lockstep (a `while vert>body_h` here
                     // would re-fragment an over-tall row that NaiveLayout leaves whole → page drift).
-                    vert = line_tables.end(t, blk_idx, entry, pages.len() - 1, vert);
+                    let after = crate::table_after_advance(
+                        t,
+                        &sec.blocks,
+                        blk_idx,
+                        doc,
+                        line_tables.stores(),
+                    );
+                    vert = line_tables.end(t, blk_idx, entry, pages.len() - 1, vert, after);
                     started = true;
                 }
             }
@@ -906,6 +913,8 @@ pub fn place_doc(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDo
 /// Explicit-column placement lane. The established single-column implementation above is retained
 /// unchanged and remains the path for every document without a column-zone/break signal.
 fn place_doc_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDoc {
+    // #647 — 문서에 저장된 호스트 줄이 있는가(표마다 다시 훑지 않게 한 번).
+    let stores = crate::stores_host_lines(doc);
     let mut pages = vec![PlacedPage::default()];
     let mut page_number_off = Vec::new();
     let mut started = false;
@@ -1178,10 +1187,15 @@ fn place_doc_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Plac
                             });
                         }
                     }
-                    flow.add(crate::table_after_advance(
-                        &section.blocks,
-                        block_index,
-                        doc,
+                    flow.add(crate::table_flow_advance(
+                        flow.vert(),
+                        crate::table_after_advance(
+                            table,
+                            &section.blocks,
+                            block_index,
+                            doc,
+                            stores,
+                        ),
                     ));
                     started = true;
                 }
@@ -1548,7 +1562,14 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
                             &mut vert,
                         );
                     }
-                    vert = line_tables.end(t, blk_idx, entry, page_idx, vert);
+                    let after = crate::table_after_advance(
+                        t,
+                        &sec.blocks,
+                        blk_idx,
+                        doc,
+                        line_tables.stores(),
+                    );
+                    vert = line_tables.end(t, blk_idx, entry, page_idx, vert, after);
                     sec_pages.push(vec![table_start, page_idx]);
                     // No trailing page-slice (matches place_doc/NaiveLayout): a leftover over-tall row /
                     // margin spill is resolved by the next block's reserve, so the recorded start pages
@@ -1659,6 +1680,8 @@ fn advance_caption_columns_pages(
 }
 
 fn block_pages_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<Vec<usize>> {
+    // #647 — 문서에 저장된 호스트 줄이 있는가(표마다 다시 훑지 않게 한 번).
+    let stores = crate::stores_host_lines(doc);
     let mut output = Vec::with_capacity(doc.sections.len());
     let mut page_index = 0usize;
     let mut started = false;
@@ -1859,10 +1882,15 @@ fn block_pages_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Ve
                             &mut page_index,
                         );
                     }
-                    flow.add(crate::table_after_advance(
-                        &section.blocks,
-                        block_index,
-                        doc,
+                    flow.add(crate::table_flow_advance(
+                        flow.vert(),
+                        crate::table_after_advance(
+                            table,
+                            &section.blocks,
+                            block_index,
+                            doc,
+                            stores,
+                        ),
                     ));
                     started = true;
                 }
@@ -9144,15 +9172,14 @@ mod tests {
             host(1),
         ]);
         assert_eq!(gap(&mixed), -600.0, "글자 1,500 × (60 % − 100 %)");
-        assert_eq!(
-            crate::table_after_advance(&mixed.sections[0].blocks, 0, &mixed),
-            -600.0
-        );
-        assert_eq!(
-            crate::table_after_advance(&mixed.sections[0].blocks, 2, &mixed),
-            300.0,
-            "저장 줄이 있으면 저장 간격"
-        );
+        let after = |i: usize| {
+            let Block::Table(t) = &mixed.sections[0].blocks[i] else {
+                unreachable!()
+            };
+            crate::table_after_advance(t, &mixed.sections[0].blocks, i, &mixed, true)
+        };
+        assert_eq!(after(0), -600.0);
+        assert_eq!(after(2), 300.0, "저장 줄이 있으면 저장 간격");
         // 저장 호스트 줄이 하나도 없는 문서는 셈하지 않는다
         let unstored = doc_of(vec![
             Block::Table(table(false, 0)),
@@ -9163,8 +9190,174 @@ mod tests {
         assert_eq!(gap(&unstored), 0.0);
     }
 
-    /// #647 — 호스트 줄 간격이 음수(비율 100 % 아래)면 다음 표는 앞 표의 아래 여백 안으로 당겨진다. 0 으로 자르던 때는
-    /// 머리 표마다 그만큼 아래로 밀렸다. 세 조판 걸음이 같은 값을 쓴다(LOCKSTEP).
+    /// #647 — 한 줄에 나란히 놓인 표들이 쪽 경계 어디에 걸려도 세 조판 걸음(place_doc · NaiveLayout · block_pages)의 쪽 수가
+    /// 같다. 쪽 높이를 훑어 줄 첫 표가 다음 쪽으로 통째로 넘어가는 경우 · 둘째 표가 줄 위에 안 들어가 풀리는 경우 · 첫 표가 더
+    /// 높은 경우를 모두 지난다. 풀린 표는 줄 왼쪽에, 통째로 넘어간 줄은 새 쪽 맨 위에서 다시 나란히 놓인다.
+    #[test]
+    fn side_by_side_tables_stay_in_lockstep_across_a_page_boundary() {
+        use crate::LayoutEngine;
+
+        let narrow = |w: i32, lines: usize, shares: bool| {
+            let mut t = one_cell_table(0);
+            t.col_widths = vec![w];
+            t.cells[0].blocks = (0..lines).map(|_| Block::Paragraph(para("가"))).collect();
+            t.outer_margin_left = 100;
+            t.outer_margin_right = 100;
+            t.outer_margin_top = 200;
+            t.outer_margin_bottom = 300;
+            t.in_host_line = true;
+            t.shares_host_line = shares;
+            t
+        };
+        let anchor = || {
+            Block::Paragraph(Paragraph {
+                is_table_anchor: true,
+                provenance: Provenance {
+                    source: Some(SourceFormat::Hwpx),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        };
+        let line = |first: usize, second: usize| {
+            let mut blocks: Vec<Block> = (0..3).map(|_| Block::Paragraph(para("앞 글"))).collect();
+            blocks.push(Block::Table(narrow(8_000, first, false)));
+            blocks.push(Block::Table(narrow(12_000, second, true)));
+            blocks.push(anchor());
+            blocks.extend((0..3).map(|_| Block::Paragraph(para("뒤 글"))));
+            blocks
+        };
+        let walks = |doc: &SemanticDoc| {
+            let placed = place_doc(doc, &ApproxFontMetrics).pages.len();
+            let naive = crate::NaiveLayout
+                .layout(doc, &ApproxFontMetrics)
+                .unwrap()
+                .pages
+                .len();
+            let pages = block_pages(doc, &ApproxFontMetrics);
+            let walked = pages[0].iter().max().map_or(1, |p| p + 1);
+            (placed, naive, walked)
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        for (first, second) in [(1, 3), (3, 1), (1, 6)] {
+            for height in (3_000..14_000).step_by(100) {
+                let doc = doc_with_page(line(first, second), height);
+                let (placed, naive, walked) = walks(&doc);
+                assert_eq!(
+                    (placed, naive),
+                    (walked, walked),
+                    "LOCKSTEP: 줄 ({first}, {second}) · 쪽 높이 {height}"
+                );
+                seen.insert(placed);
+                // 둘째 표는 앞 표 다음 자리(나란히)거나 줄 왼쪽(풀림) — 오른쪽 여백을 넘지 않는다.
+                let out = place_doc(&doc, &ApproxFontMetrics);
+                for page in &out.pages {
+                    for t in page.tables.iter().filter(|t| t.ancestors.is_empty()) {
+                        assert!(
+                            t.x + t.w <= page.width - page.margin_right + 1e-6,
+                            "쪽 높이 {height}: 표가 오른쪽 여백을 넘었다"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(seen.len() >= 2, "쪽 경계를 지나야 한다: {seen:?}");
+
+        // 첫 표가 더 높으면 다음 블록은 첫 표 아래(+ 아래 여백)에서 시작한다.
+        let doc = doc_with_page(line(3, 1), 60_000);
+        let out = place_doc(&doc, &ApproxFontMetrics);
+        let tables: Vec<_> = out.pages[0]
+            .tables
+            .iter()
+            .filter(|t| t.ancestors.is_empty())
+            .collect();
+        assert_eq!(tables[0].y, tables[1].y, "같은 줄");
+        assert!(tables[0].h > tables[1].h);
+
+        // 줄 첫 표가 통째로 다음 쪽으로 넘어가면 둘째 표도 그 쪽 맨 위에 나란히 놓인다.
+        let one_line = place_doc(&doc_with_page(line(1, 1), 60_000), &ApproxFontMetrics);
+        let lead_top = one_line.pages[0]
+            .tables
+            .iter()
+            .find(|t| t.ancestors.is_empty())
+            .unwrap()
+            .y;
+        let row = one_line.pages[0]
+            .tables
+            .iter()
+            .find(|t| t.ancestors.is_empty())
+            .unwrap()
+            .h;
+        let moved = doc_with_page(line(1, 1), (lead_top + row * 0.5) as i32);
+        let out = place_doc(&moved, &ApproxFontMetrics);
+        let on: Vec<(usize, f64, f64)> = out
+            .pages
+            .iter()
+            .enumerate()
+            .flat_map(|(i, p)| {
+                p.tables
+                    .iter()
+                    .filter(|t| t.ancestors.is_empty())
+                    .map(move |t| (i, t.x, t.y))
+            })
+            .collect();
+        assert_eq!(on.len(), 2, "{on:?}");
+        assert_eq!(
+            (on[0].0, on[0].2),
+            (on[1].0, on[1].2),
+            "새 쪽 맨 위에서 같은 줄: {on:?}"
+        );
+        assert!(on[1].1 > on[0].1 + 8_000.0, "나란히: {on:?}");
+
+        // 둘째 표가 줄 위에 안 들어가면 줄을 풀고 줄 왼쪽(왼 여백)에 쌓는다.
+        let tall = place_doc(&doc_with_page(line(1, 1), 60_000), &ApproxFontMetrics);
+        let t1 = tall.pages[0]
+            .tables
+            .iter()
+            .filter(|t| t.ancestors.is_empty())
+            .nth(1)
+            .unwrap();
+        let fits_top = t1.y;
+        let unfit = doc_with_page(line(1, 6), (fits_top + row * 2.0) as i32);
+        let out = place_doc(&unfit, &ApproxFontMetrics);
+        let second = out
+            .pages
+            .iter()
+            .flat_map(|p| {
+                p.tables
+                    .iter()
+                    .filter(|t| t.ancestors.is_empty())
+                    .map(move |t| (t.x, p.margin_left))
+            })
+            .nth(1)
+            .unwrap();
+        assert_eq!(second.0, second.1, "풀린 표는 줄 왼쪽");
+    }
+
+    /// #647 — 음수 간격이 커도 커서는 쪽 맨 위(0) 아래로 가지 않는다: 다음 표는 여전히 「쪽 맨 위가 아닌」 표라 위 여백을 받는다.
+    #[test]
+    fn a_large_negative_host_spacing_never_rewinds_the_cursor_to_the_page_top() {
+        let mut first = table_with_margins(0, 0);
+        first.source_anchor_spacing_after = -1_000_000;
+        let doc = doc_with(vec![
+            Block::Table(first),
+            Block::Table(table_with_margins(500, 0)),
+        ]);
+        let tops = top_level_table_tops(&doc);
+        assert!(tops[1].0 >= 500.0, "위 여백이 살아 있다: {tops:?}");
+        let lockstep = (
+            place_doc(&doc, &ApproxFontMetrics).pages.len(),
+            block_pages(&doc, &ApproxFontMetrics)[0]
+                .iter()
+                .max()
+                .map_or(1, |p| p + 1),
+        );
+        assert_eq!(lockstep.0, lockstep.1);
+    }
+
+    /// #647 — 호스트 줄 간격이 음수(비율 100 % 아래)면 다음 블록은 앞 표 아래 끝보다 위에서 시작한다 — 한컴 식
+    /// `vertpos + vertsize + spacing` 그대로(저장소 문서 17곳이 아래 여백 283 · 간격 −600: 표 아래 끝보다 317 위). 다음 표는 제 위
+    /// 여백만큼 내려와 앞 표 아래 끝과 34 겹친다 — 한컴 식이 주는 자리. 0 으로 자르던 때는 머리 표마다 그만큼 아래로 밀렸다.
     #[test]
     fn negative_anchor_spacing_pulls_the_next_block_into_the_bottom_margin() {
         use crate::LayoutEngine;

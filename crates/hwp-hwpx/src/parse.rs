@@ -3912,6 +3912,30 @@ pub(crate) mod tests {
             vec![false, false],
             "앞 표가 줄에 실리지 않음"
         );
+        // 칸 안 문단의 표들은 본문 호스트 줄이 아니다(바깥 표 · 안쪽 표 모두 false).
+        let in_cell = format!(
+            r#"<hp:tbl rowCnt="1" colCnt="1"><hp:pos treatAsChar="1"/><hp:tr><hp:tc><hp:subList><hp:p><hp:run>{}{}</hp:run></hp:p></hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="5000" height="500"/></hp:tc></hp:tr></hp:tbl>"#,
+            tbl(1),
+            tbl(1)
+        );
+        let xml = format!(
+            r#"<hs:sec xmlns:hs="s" xmlns:hp="p"><hp:p><hp:run>{in_cell}</hp:run></hp:p></hs:sec>"#
+        );
+        let mut blocks = Vec::new();
+        parse_section(&xml, &mut blocks, &mut Vec::new(), &Default::default()).unwrap();
+        let Some(Block::Table(outer)) = blocks.first() else {
+            panic!("바깥 표")
+        };
+        assert!(outer.in_host_line && !outer.shares_host_line);
+        let inner: Vec<(bool, bool)> = outer.cells[0]
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Table(t) => Some((t.in_host_line, t.shares_host_line)),
+                Block::Paragraph(_) => None,
+            })
+            .collect();
+        assert_eq!(inner, vec![(false, false), (false, false)], "칸 안");
 
         // 표 사이 글(빈칸)은 뒤 표에 실린다 — 런이 나뉘어도 앞 표가 닫힌 뒤부터 센다.
         let leads = |inner: String| {

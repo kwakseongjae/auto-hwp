@@ -1065,16 +1065,14 @@ pub fn cell_content_dirty(blocks: &[Block]) -> bool {
 pub fn drop_stale_stored_lines(blocks: &mut [Block]) {
     for block in blocks {
         let Block::Table(t) = block else { continue };
-        if t.widths_reflowed() {
+        // The writer drops the whole top-level table's `<hp:linesegarray>` when it or any table inside it was
+        // reflowed — edited or not (a column edit in a nested table of an ordinary grid included).
+        if table_subtree_reflowed(t) {
             clear_table_stored_lines(t);
             continue;
         }
         if !table_any_dirty(t) {
-            // Untouched: written byte-verbatim — unless a table inside it was reflowed, when the writer
-            // drops the whole table's `<hp:linesegarray>`.
-            if table_subtree_reflowed(t) {
-                clear_table_stored_lines(t);
-            }
+            // Untouched: written byte-verbatim.
             continue;
         }
         let into_inner = !std::ptr::eq(t.inplace_target(), &*t);
