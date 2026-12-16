@@ -11,7 +11,7 @@
 // 툴체인(cargo/wasm-bindgen)이 없는 JS 전용 환경에서는: 이미 유효한 pkg 가 있으면 그것을 쓰고(발행이
 // 아닌 로컬 pack 검증을 막지 않음), 없으면 레시피를 안내하며 하드 실패한다(조용한 빈 번들 금지).
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync, renameSync, statSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -145,3 +145,46 @@ if (!opted) console.warn("[build-wasm] wasm-opt 미적용(동작하는 binaryen 
 // 4) 빈 tarball 방지 검증 + 진행률 분모 상수 점검
 assertWasm();
 checkWasmBytes();
+
+// 5) lean 변형 — HWPX 전용(HWP5 읽기 · rhwp 뺌). `@auto-hwp/engine/lean` 로 내보낸다. 조판 · 편집 코드는 같고 `hwp-wasm` 의 기능 스위치만 다르다
+//    (`--no-default-features` → hwp5 꺼짐). 같은 문서 · 같은 편집이면 쪽 그림이 같아야 한다 — `verify-lean.mjs` 가 막는다.
+//    cargo 산출물 경로가 같아 기본 `pkg/` 를 먼저 끝낸 뒤 만든다
+const leanDir = path.join(engineRoot, "pkg-lean");
+const leanWasm = path.join(leanDir, "hwp_wasm_bg.wasm");
+run("cargo", ["build", "-q", "-p", "hwp-wasm", "--profile", "wasm-size", "--target", "wasm32-unknown-unknown", "--no-default-features"]);
+run("wasm-bindgen", ["--target", "web", "--out-dir", "packages/engine/pkg-lean", "target/wasm32-unknown-unknown/wasm-size/hwp_wasm.wasm"]);
+for (const wo of ["wasm-opt", "/opt/homebrew/bin/wasm-opt", "/usr/local/bin/wasm-opt"]) {
+  try {
+    execFileSync(wo, ["-Oz", leanWasm, "-o", `${leanWasm}.opt`], { stdio: "ignore" });
+    new WebAssembly.Module(readFileSync(`${leanWasm}.opt`));
+    renameSync(`${leanWasm}.opt`, leanWasm);
+    break;
+  } catch {
+    rmSync(`${leanWasm}.opt`, { force: true });
+  }
+}
+// lean 진입점 — 같은 JS 를 글루 · 기본 wasm 주소만 바꿔 생성한다(손으로 복사하면 어긋난다)
+const swap = (src, pairs) =>
+  pairs.reduce((out, [from, to]) => {
+    if (!out.includes(from)) {
+      console.error(`[build-wasm] lean 생성 실패 — ${from} 를 찾지 못했습니다.`);
+      process.exit(1);
+    }
+    return out.replace(from, to);
+  }, src);
+writeFileSync(
+  path.join(engineRoot, "lean.js"),
+  swap(readFileSync(path.join(engineRoot, "index.js"), "utf8"), [
+    ["from './pkg/hwp_wasm.js'", "from './pkg-lean/hwp_wasm.js'"],
+    [
+      "import { resolveWasmInput } from './cdn.js';",
+      "import { resolveWasmInput as resolveFull, defaultLeanWasmUrl } from './cdn.js';\nconst resolveWasmInput = (input, options) => resolveFull(input ?? defaultLeanWasmUrl(), options);",
+    ],
+  ]),
+);
+writeFileSync(
+  path.join(engineRoot, "lean-worker.js"),
+  swap(readFileSync(path.join(engineRoot, "worker.js"), "utf8"), [["from './index.js'", "from './lean.js'"]]),
+);
+console.log(`[build-wasm] lean 변형 OK (${Math.round(statSync(leanWasm).size / 1024)} KB — 기본의 ${Math.round((statSync(leanWasm).size / statSync(pkgWasm).size) * 100)}%)`);
+run("node", ["packages/engine/scripts/verify-lean.mjs"]);

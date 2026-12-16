@@ -26,11 +26,18 @@
       "import": "./cdn.js"
     },
     "./worker.js": "./worker.js",
+    "./lean": {
+      "types": "./lean.d.ts",
+      "import": "./lean.js"
+    },
+    "./lean-worker.js": "./lean-worker.js",
+    "./pkg-lean/hwp_wasm_bg.wasm": "./pkg-lean/hwp_wasm_bg.wasm",
     "./pkg/hwp_wasm_bg.wasm": "./pkg/hwp_wasm_bg.wasm",
     "./package.json": "./package.json"
   },
   "sideEffects": [
-    "./pkg/hwp_wasm.js"
+    "./pkg/hwp_wasm.js",
+    "./pkg-lean/hwp_wasm.js"
   ],
   "files": [
     "index.js",
@@ -44,6 +51,13 @@
     "pkg/hwp_wasm.d.ts",
     "pkg/hwp_wasm_bg.wasm",
     "pkg/hwp_wasm_bg.wasm.d.ts",
+    "lean.js",
+    "lean.d.ts",
+    "lean-worker.js",
+    "pkg-lean/hwp_wasm.js",
+    "pkg-lean/hwp_wasm.d.ts",
+    "pkg-lean/hwp_wasm_bg.wasm",
+    "pkg-lean/hwp_wasm_bg.wasm.d.ts",
     "README.md",
     "LICENSE"
   ],

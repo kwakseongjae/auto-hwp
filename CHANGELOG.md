@@ -54,6 +54,10 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
   *(EN — Breaking: new render-only fields `Table.shares_host_line`, `in_host_line`, `host_line_stored`, `host_line_lead`; struct-literal
   constructors add them as `false` / `String::new()` or use `..Default::default()`. Rust only.)*
 
+### 추가 (Added)
+
+- **`@auto-hwp/engine/lean` — HWPX 전용 가벼운 엔진.** HWP5(이진 .hwp) 읽기를 뺀 같은 엔진으로 wasm 이 8.9MB → 3.8MB(기본의 44%, brotli 약 1.1MB)다. HWPX 만 여는 곳(브라우저 편집 · 채우기)은 `import … from "@auto-hwp/engine/lean"` 한 줄로 바꾸면 되고 API · 쪽 그림 · 편집 결과는 같다(발행 전 `scripts/verify-lean.mjs` 가 같은 문서의 모든 쪽 SVG 를 바이트로 대조한다). 이진 .hwp 를 열면 실패한다 — 그런 곳은 기본 엔진을 쓴다. 기본 엔진은 그대로다. (Added `@auto-hwp/engine/lean`: HWPX-only build, 44% of the wasm size, identical output.)
+
 ### 바뀜 (Changed)
 
 - **편집하지 않은 HWPX 칸 문단은 한컴이 저장한 줄이 더 적으면 그 줄에서 끊는다 (#645).** 이 엔진의 글자 폭이 한컴보다 넓어

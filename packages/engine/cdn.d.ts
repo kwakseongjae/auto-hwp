@@ -43,6 +43,9 @@ export function cdnBase(version?: string): string;
 /** Default wasm URL — this package's own version on jsDelivr. */
 export function defaultWasmUrl(version?: string): string;
 
+/** Default wasm URL of the lean (HWPX-only) variant — `pkg-lean/` of this package's own version. */
+export function defaultLeanWasmUrl(version?: string): string;
+
 /** Default MODULE-worker URL — this package's own version on jsDelivr. */
 export function defaultWorkerUrl(version?: string): string;
 
@@ -67,6 +70,7 @@ declare const _default: {
   WASM_BYTES: typeof WASM_BYTES;
   cdnBase: typeof cdnBase;
   defaultWasmUrl: typeof defaultWasmUrl;
+  defaultLeanWasmUrl: typeof defaultLeanWasmUrl;
   defaultWorkerUrl: typeof defaultWorkerUrl;
   isSameOriginUrl: typeof isSameOriginUrl;
   fetchWasmResponse: typeof fetchWasmResponse;

@@ -42,6 +42,11 @@ export function defaultWasmUrl(version) {
   return `${cdnBase(version)}/pkg/hwp_wasm_bg.wasm`;
 }
 
+/** lean 변형(HWPX 전용, `@auto-hwp/engine/lean`)의 기본 wasm 주소 — 같은 버전의 `pkg-lean/`. 글루와 wasm 은 한 몸이라 lean 글루는 이 wasm 만 쓴다 */
+export function defaultLeanWasmUrl(version) {
+  return `${cdnBase(version)}/pkg-lean/hwp_wasm_bg.wasm`;
+}
+
 /** Default MODULE-worker URL (same pin). Cross-origin worker scripts cannot be passed to `new Worker`
  *  directly — worker-client.js wraps this in a same-origin blob shim that `import`s it. */
 export function defaultWorkerUrl(version) {
