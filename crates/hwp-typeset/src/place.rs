@@ -9117,6 +9117,63 @@ mod tests {
                 ..Default::default()
             }),
         ]));
+        // 호스트에 글 아닌 개체(책갈피 등)가 있으면 표만 품은 호스트가 아니다.
+        let mut busy = match anchor() {
+            Block::Paragraph(p) => p,
+            Block::Table(_) => unreachable!(),
+        };
+        busy.runs = vec![Run {
+            content: vec![Inline::Bookmark("표".into())],
+            ..Default::default()
+        }];
+        assert!(stacked(vec![
+            Block::Table(narrow(8_000, 1, false)),
+            Block::Table(narrow(12_000, 1, true)),
+            Block::Paragraph(busy),
+        ]));
+        // 앞 표가 묶이지 못하면(열 너비 모름) 줄을 함께 쓰는 뒤 표들도 묶지 않는다 — 줄 왼쪽부터 놓으면 앞 표 자리를 덮는다.
+        let mut unknown = narrow(8_000, 1, false);
+        unknown.col_widths.clear();
+        let doc = doc_with(vec![
+            Block::Table(unknown),
+            Block::Table(narrow(8_000, 1, true)),
+            Block::Table(narrow(8_000, 1, true)),
+            anchor(),
+        ]);
+        let tops = top_level_table_tops(&doc);
+        assert!(
+            tops[2].0 > tops[1].0 && tops[1].0 > tops[0].0,
+            "셋 다 쌓인다: {tops:?}"
+        );
+    }
+
+    /// #647 — 1×1 틀로 감싼 표 뒤 간격은 벗긴 안쪽 표의 아래 여백(바깥이 0 이면 안쪽 값)이다 — 세 걸음이 같은 값.
+    #[test]
+    fn a_frame_table_keeps_its_inner_tables_bottom_margin() {
+        let mut inner = one_cell_table(0);
+        inner.rows = 2;
+        inner.cells.push(Cell {
+            row: 1,
+            col: 0,
+            blocks: vec![Block::Paragraph(para("나"))],
+            ..Default::default()
+        });
+        inner.outer_margin_bottom = 700;
+        let mut frame = one_cell_table(0);
+        frame.cells[0].blocks = vec![Block::Table(inner)];
+        assert!(crate::unwrap_frame_table(&frame).is_some(), "전제: 틀");
+        let doc = doc_with(vec![
+            Block::Table(frame),
+            Block::Table(table_with_margins(0, 0)),
+        ]);
+        let tops = top_level_table_tops(&doc);
+        let last = tops.last().unwrap().0;
+        let first_bottom = tops
+            .iter()
+            .map(|t| t.0 + t.1)
+            .filter(|b| *b <= last)
+            .fold(0.0, f64::max);
+        assert_eq!(last - first_bottom, 700.0, "안쪽 표 아래 여백: {tops:?}");
     }
 
     /// #647 — 저장 줄 없는 호스트 줄(구역 정의 문단 등)의 간격은 문단 모양으로 셈한다: 비율 60 % · 글자 1,500 이면
