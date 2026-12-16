@@ -48,10 +48,10 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
   *(EN — Breaking: new render-only fields `Paragraph.stored_lines` and `LineSeg.from_stored`; struct-literal constructors add
   `stored_lines: Vec::new()` / `from_stored: false` or use `..Default::default()`. Rust only.)*
 
-- **`Table.shares_host_line: bool` 필드가 늘었다 (#647).** 그리기 전용(직렬화 · JSX 동등성 밖). `Table` 을 구조체 리터럴로 만드는 Rust
-  코드는 `shares_host_line: false` 를 적거나 `..Default::default()` 를 쓴다. Rust 크레이트 전용.
-  *(EN — Breaking: new render-only field `Table.shares_host_line`; struct-literal constructors add `shares_host_line: false` or use
-  `..Default::default()`. Rust only.)*
+- **`Table.shares_host_line` · `in_host_line` · `host_line_stored: bool` 필드가 늘었다 (#647).** 그리기 전용(직렬화 · JSX 동등성 밖).
+  `Table` 을 구조체 리터럴로 만드는 Rust 코드는 세 필드를 `false` 로 적거나 `..Default::default()` 를 쓴다. Rust 크레이트 전용.
+  *(EN — Breaking: new render-only fields `Table.shares_host_line`, `in_host_line`, `host_line_stored`; struct-literal constructors add
+  them as `false` or use `..Default::default()`. Rust only.)*
 
 ### 바뀜 (Changed)
 
@@ -110,9 +110,17 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
   `Table::shares_host_line` 을 적고, 조판 세 걸음이 한 상태(`LineTables`)로 같이 민다. 묶인 표는 제 폭으로 조판한다. 캡션 · 틀 ·
   떠 있는 표 · 폭 초과 · 다단 흐름은 예전처럼 쌓는다. 표 사이 공백 글자의 폭은 아직 두지 않는다.
   *(EN — Fixed: inline tables hosted by one paragraph are laid side by side on its line when they fit the body width.)*
-- #647 네 고침의 실측: 한컴 PDF 28쌍 · 조판 오라클 82건은 #643+#645 판과 같다(닿는 문서가 없다). 앱 양식 원본 20건 중 한 건(한 문단에
-  표 둘)이 7 → 6쪽(한컴 6). 비공개 보도자료 한 건의 1쪽 머리 구간 초과는 2,657 → 457 HWPUNIT 로 줄었지만 아직 5쪽이다(한컴 4) — 남은
-  것은 저장 줄 없는 첫 문단(구역 정의 문단)의 음수 간격과 쪽 맨 위 표의 위 여백이다.
+- **저장 줄 없는 표 호스트 줄의 간격을 문단 모양으로 셈한다 (#647).** 한컴은 호스트 줄 다음 블록을 `vertpos + vertsize + spacing` 에
+  두고 spacing 은 `글자 크기 × (비율 − 1)` 이다. 호스트 문단에 저장 줄이 없으면(한컴이 아닌 도구가 남기지 않은 구역 정의 문단 · 변환된
+  양식의 일부 문단) 0 이었다. HWPX 파서가 `Table::in_host_line` · `Table::host_line_stored` 를 적고, 조판이 저장 간격이 없을 때 문단
+  모양으로 셈한다(`host_line_spacing`). 문서에 저장된 호스트 줄이 하나라도 있을 때만 — 통째로 저장 줄이 없는 변환 · 합성 파일은 한컴
+  PDF 근거가 없어 그대로다.
+  *(EN — Fixed: an inline table's host line without a stored line now takes Hangul's spacing `size × (ratio − 1)` from the host
+  paragraph shape, in documents that store host lines elsewhere.)*
+- #647 다섯 고침의 실측(저장소 · 비공개 · 앱 양식 HWPX 중복 뺀 116건 · 한컴 PDF 28쌍 · 조판 오라클 82건): 앞의 넷은 28쌍 · 오라클에 닿지
+  않는다. 마지막(저장 줄 없는 호스트 줄)은 116건 중 5건을 바꾸고, 28쌍 쪽 수 일치 13 → 16 · 쪽 나눔까지 일치 8 → 9 · 짝지은 줄
+  4,902 → 5,010 · 줄 세로 오차 중앙값 4.8 → 2.6pt · 2pt 안 30.2 → 39.1%. 비공개 보도자료 한 건 5 → 4쪽(한컴 4) · 앱 양식 원본 20건 중 셋이
+  한컴 쪽 수로(7 → 6 · 11 → 12 · 8 → 9). 「쪽 맨 위 호스트 줄 표의 위 여백」 도 쟀으나 28쌍 쪽 수 일치 13 → 11 로 나빠져 넣지 않았다.
 
 ---
 
