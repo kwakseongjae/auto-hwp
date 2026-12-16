@@ -35,8 +35,15 @@ jobs:
         with:
           node-version: 20.19
 
+      # 발행(publish.yml)과 같은 binaryen 119 로 wasm-opt 를 적용한다 — e2e 가 발행되는 것과 같은 wasm 을 본다.
+      # lean 변형의 크기 게이트(verify-lean: 절대 5MB)는 다이어트 뒤 크기 기준이라, 다이어트 없이는 넘는다.
+      - name: install binaryen (wasm-opt -Oz 다이어트)
+        run: |
+          curl -sL https://github.com/WebAssembly/binaryen/releases/download/version_119/binaryen-version_119-x86_64-linux.tar.gz | tar xz -C /tmp
+          echo "/tmp/binaryen-version_119/bin" >> "$GITHUB_PATH"
+          /tmp/binaryen-version_119/bin/wasm-opt --version
+
       # 1) 엔진 wasm → packages/engine/pkg (hwp-lab predev 의 copy-wasm.mjs 가 복사한다).
-      #    wasm-opt 다이어트는 생략한다 — 최적화일 뿐 동작은 같다(verify-local.sh 주석).
       - name: build @auto-hwp/engine (wasm)
         working-directory: packages/engine
         run: |
