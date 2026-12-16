@@ -27,6 +27,30 @@ mainMod.initEngineSync({ module: fullBytes });
 leanMod.initEngineSync({ module: leanBytes });
 if (typeof leanMod.HwpDoc?.open !== "function") fail("lean 에 HwpDoc.open 이 없어요");
 
+// 5) cdn.js 의 default 객체는 이름 있는 내보내기와 같은 목록이어야 한다 — 빠지면 타입(cdn.d.ts)은 통과하고 런타임에서 TypeError
+{
+  const cdn = await import(pathToFileURL(path.join(engineRoot, "cdn.js")).href);
+  const named = Object.keys(cdn).filter((k) => k !== "default").sort();
+  const inDefault = Object.keys(cdn.default).sort();
+  const missing = named.filter((k) => !inDefault.includes(k));
+  if (missing.length) fail(`cdn.js default 내보내기에 빠진 것: ${missing.join(", ")}`);
+}
+
+// 4) 이진 .hwp(HWP5)는 lean 에서 열리지 않는다 — 인스턴스를 망가뜨리지 않고(trap 아님) 코드 needs_rhwp 로 거절하고, 이어서 HWPX 가 열려야 한다
+{
+  const hwp5 = new Uint8Array(512);
+  hwp5.set([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+  let refused = null;
+  try {
+    leanMod.HwpDoc.open(hwp5, "a.hwp");
+  } catch (e) {
+    refused = e;
+  }
+  if (!refused) fail("lean 이 이진 .hwp 를 열었어요 — HWP5 읽기가 남아 있어요");
+  if (refused.code !== "needs_rhwp") fail(`lean 의 .hwp 거절 코드가 needs_rhwp 가 아니에요: ${refused.code}`);
+  if (leanMod.isTrapError(refused)) fail("lean 의 .hwp 거절이 wasm trap 이에요 — 인스턴스가 오염돼요");
+}
+
 const fixtureDir = path.join(repoRoot, "corpus/hwpxlib_corpus/reader_writer");
 const fixtures = [
   path.join(repoRoot, "crates/hwp-mcp/tests/fixtures/lockstep-preexisting-393.hwpx"),

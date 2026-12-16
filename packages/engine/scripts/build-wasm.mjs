@@ -86,6 +86,33 @@ function assertWasm() {
   console.log(`[build-wasm] pkg/hwp_wasm_bg.wasm OK (${Math.round(bytes / 1024)} KB)`);
 }
 
+const leanWasmPath = path.join(engineRoot, "pkg-lean", "hwp_wasm_bg.wasm");
+function generateLeanEntries() {
+  // lean 진입점 — 같은 JS 를 글루 · 기본 wasm 주소만 바꿔 생성한다(손으로 복사하면 어긋난다)
+  const swap = (src, pairs) =>
+    pairs.reduce((out, [from, to]) => {
+      if (!out.includes(from)) {
+        console.error(`[build-wasm] lean 생성 실패 — ${from} 를 찾지 못했습니다.`);
+        process.exit(1);
+      }
+      return out.replace(from, to);
+    }, src);
+  writeFileSync(
+    path.join(engineRoot, "lean.js"),
+    swap(readFileSync(path.join(engineRoot, "index.js"), "utf8"), [
+      ["from './pkg/hwp_wasm.js'", "from './pkg-lean/hwp_wasm.js'"],
+      [
+        "import { resolveWasmInput } from './cdn.js';",
+        "import { resolveWasmInput as resolveFull, defaultLeanWasmUrl } from './cdn.js';\nconst resolveWasmInput = (input, options) => resolveFull(input ?? defaultLeanWasmUrl(), options);",
+      ],
+    ]),
+  );
+  writeFileSync(
+    path.join(engineRoot, "lean-worker.js"),
+    swap(readFileSync(path.join(engineRoot, "worker.js"), "utf8"), [["from './index.js'", "from './lean.js'"]]),
+  );
+}
+
 assertVersionPin(); // CDN 기본값 핀은 툴체인 유무와 무관하게 항상 검사한다
 
 const toolchain = have("cargo") && have("wasm-bindgen");
@@ -95,6 +122,14 @@ if (!toolchain) {
     console.warn("[build-wasm] cargo/wasm-bindgen 미설치 — 기존 pkg 로 진행합니다(재빌드 생략).");
     assertWasm();
     checkWasmBytes();
+    // lean 변형도 같다 — 산출물이 없으면 lean 이 빠진 tarball 이 조용히 만들어지므로 여기서 멈춘다. 진입점 JS 는 툴체인 없이도 생성한다
+    if (!existsSync(leanWasmPath) || statSync(leanWasmPath).size < MIN_WASM_BYTES) {
+      console.error(
+        `\n[build-wasm] pkg-lean/hwp_wasm_bg.wasm 이 없거나 비정상입니다(${leanWasmPath}) — lean 이 빠진 발행을 막습니다. 툴체인을 설치해 다시 빌드하세요.\n`,
+      );
+      process.exit(1);
+    }
+    generateLeanEntries();
     process.exit(0);
   }
   console.error(
@@ -163,28 +198,6 @@ for (const wo of ["wasm-opt", "/opt/homebrew/bin/wasm-opt", "/usr/local/bin/wasm
     rmSync(`${leanWasm}.opt`, { force: true });
   }
 }
-// lean 진입점 — 같은 JS 를 글루 · 기본 wasm 주소만 바꿔 생성한다(손으로 복사하면 어긋난다)
-const swap = (src, pairs) =>
-  pairs.reduce((out, [from, to]) => {
-    if (!out.includes(from)) {
-      console.error(`[build-wasm] lean 생성 실패 — ${from} 를 찾지 못했습니다.`);
-      process.exit(1);
-    }
-    return out.replace(from, to);
-  }, src);
-writeFileSync(
-  path.join(engineRoot, "lean.js"),
-  swap(readFileSync(path.join(engineRoot, "index.js"), "utf8"), [
-    ["from './pkg/hwp_wasm.js'", "from './pkg-lean/hwp_wasm.js'"],
-    [
-      "import { resolveWasmInput } from './cdn.js';",
-      "import { resolveWasmInput as resolveFull, defaultLeanWasmUrl } from './cdn.js';\nconst resolveWasmInput = (input, options) => resolveFull(input ?? defaultLeanWasmUrl(), options);",
-    ],
-  ]),
-);
-writeFileSync(
-  path.join(engineRoot, "lean-worker.js"),
-  swap(readFileSync(path.join(engineRoot, "worker.js"), "utf8"), [["from './index.js'", "from './lean.js'"]]),
-);
+generateLeanEntries();
 console.log(`[build-wasm] lean 변형 OK (${Math.round(statSync(leanWasm).size / 1024)} KB — 기본의 ${Math.round((statSync(leanWasm).size / statSync(pkgWasm).size) * 100)}%)`);
 run("node", ["packages/engine/scripts/verify-lean.mjs"]);

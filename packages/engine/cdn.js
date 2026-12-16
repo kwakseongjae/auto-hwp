@@ -205,6 +205,7 @@ export default {
   WASM_BYTES,
   cdnBase,
   defaultWasmUrl,
+  defaultLeanWasmUrl,
   defaultWorkerUrl,
   isSameOriginUrl,
   fetchWasmResponse,
