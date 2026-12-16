@@ -1777,14 +1777,6 @@ pub(crate) fn host_line_spacing(
         return 0.0;
     };
     let spacing = match blocks.get(i + 1) {
-        Some(Block::Paragraph(host))
-            if outer.in_host_line
-                && !outer.host_line_stored
-                && stores
-                && is_bare_hwpx_host(host) =>
-        {
-            derived_host_line_spacing(host, doc)
-        }
         // 편집 연산이 넣은 표(감싸는 문단 모양을 스스로 가진다)는 다시 열면 그 감싸는 문단이 호스트 앵커로 뒤따라와 위와 같이
         // 셈한다 — 메모리에는 그 앵커가 없으니 같은 값을 표 자신의 문단 모양과 문서 끝 글자 크기로 셈한다.
         _ if outer.in_host_line
@@ -1803,6 +1795,14 @@ pub(crate) fn host_line_spacing(
                 .map(|c| c.height.max(0))
                 .unwrap_or(0);
             derived_spacing(outer.holder_para_shape.unwrap_or(0), size, doc)
+        }
+        Some(Block::Paragraph(host))
+            if outer.in_host_line
+                && !outer.host_line_stored
+                && stores
+                && is_bare_hwpx_host(host) =>
+        {
+            derived_host_line_spacing(host, doc)
         }
         _ => t.source_anchor_spacing_after as f64,
     };

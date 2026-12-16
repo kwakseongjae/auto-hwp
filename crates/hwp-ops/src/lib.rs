@@ -2387,6 +2387,7 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
                 cols,
                 cells,
                 holder_para_shape: Some(holder),
+                in_host_line: true,
                 dirty: Dirty(true),
                 ..Default::default()
             }));
@@ -2397,6 +2398,7 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
             let text_w = section_text_width(doc, *section)?;
             let mut table = build_rich_table(doc, rows, None, text_w)?;
             table.holder_para_shape = Some(holder_para_shape(doc));
+            table.in_host_line = true;
             let sec = section_mut(doc, *section)?;
             sec.blocks.push(Block::Table(table));
             sec.dirty.mark();
@@ -2592,8 +2594,8 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
             // 글자처럼 취급을 켜면 다시 열 때 파서가 이 표를 호스트 줄에 실린 표(저장 줄 없음)로 읽는다 — 메모리도 같게.
             if props.treat_as_char == Some(true) && path.is_empty() {
                 if let Some(Block::Table(t)) = section_mut(doc, *section)?.blocks.get_mut(*index) {
+                    // 이미 호스트 줄에 실린 표(저장 줄 · 저장 간격이 있는)는 그대로 둔다.
                     t.in_host_line = true;
-                    t.host_line_stored = false;
                 }
             }
             // #647 — 줄에서 빠진 표 바로 뒤 표는 더 이상 그 줄을 함께 쓰지 않는다(파서와 같은 판정).
@@ -4309,6 +4311,53 @@ mod tests {
             panic!("table")
         };
         assert!(t.holder_para_shape.is_some());
+    }
+
+    /// 덧붙인 표 · 글자처럼 취급 켜기가 호스트 줄 표지를 다룬다 — 다시 열면 글자처럼 취급 표는 호스트 줄에 실린 표로 읽힌다.
+    #[test]
+    fn appended_tables_sit_in_their_host_line_and_turning_inline_on_keeps_stored_lines() {
+        let mut s = EditSession::new(doc_with(vec![simple_para(1, "가나다")]));
+        s.do_op(&Op::AppendTable {
+            section: 0,
+            header: vec!["가".into()],
+            rows: vec![vec!["나".into()]],
+        })
+        .unwrap();
+        s.do_op(&Op::AppendRichTable {
+            section: 0,
+            rows: vec![vec![CellSpec::default()]],
+        })
+        .unwrap();
+        let flags = |s: &EditSession| -> Vec<bool> {
+            s.doc().sections[0]
+                .blocks
+                .iter()
+                .filter_map(|b| match b {
+                    Block::Table(t) => Some(t.in_host_line),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(flags(&s), vec![true, true]);
+        // 이미 호스트 줄에 실린 저장 줄 표는 글자처럼 취급을 다시 켜도 저장 표지를 잃지 않는다.
+        if let Block::Table(t) = &mut s.doc_mut().sections[0].blocks[1] {
+            t.host_line_stored = true;
+            t.source_anchor_spacing_after = -600;
+        }
+        s.do_op(&Op::SetTableProps {
+            section: 0,
+            index: 1,
+            path: None,
+            props: TablePropsPatch {
+                treat_as_char: Some(true),
+                ..Default::default()
+            },
+        })
+        .unwrap();
+        let Block::Table(t) = &s.doc().sections[0].blocks[1] else {
+            panic!("table")
+        };
+        assert!(t.in_host_line && t.host_line_stored && t.source_anchor_spacing_after == -600);
     }
 
     #[test]

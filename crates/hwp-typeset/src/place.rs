@@ -9401,6 +9401,58 @@ mod tests {
         assert_eq!(second.0, second.1, "풀린 표는 줄 왼쪽");
     }
 
+    /// #647 — 편집으로 넣은 표(자기 문단 모양을 가진다)의 호스트 줄 간격은 뒤따르는 이웃 앵커의 문단 모양이 아니라 제 문단 모양으로
+    /// 셈한다 — 다시 열면 그 표를 감싸는 문단이 제 모양으로 호스트 앵커가 되기 때문이다.
+    #[test]
+    fn an_inserted_table_derives_its_host_spacing_from_its_own_paragraph_shape() {
+        let anchor = || {
+            Block::Paragraph(Paragraph {
+                is_table_anchor: true,
+                para_shape: 1,
+                runs: vec![Run {
+                    char_shape: 1,
+                    ..Default::default()
+                }],
+                provenance: Provenance {
+                    source: Some(SourceFormat::Hwpx),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        };
+        let mut stored = table_with_margins(0, 0);
+        stored.in_host_line = true;
+        stored.host_line_stored = true;
+        let mut inserted = table_with_margins(0, 0);
+        inserted.in_host_line = true;
+        inserted.holder_para_shape = Some(2);
+        let mut doc = doc_with(vec![
+            Block::Table(stored),
+            anchor(),
+            Block::Table(inserted),
+            anchor(),
+        ]);
+        doc.char_shapes.push(CharShape {
+            height: 1_500,
+            ..Default::default()
+        });
+        for value in [60, 200] {
+            doc.para_shapes.push(ParaShape {
+                line_spacing_type: LineSpacingType::Percent,
+                line_spacing_value: value,
+                ..Default::default()
+            });
+        }
+        let Block::Table(t) = &doc.sections[0].blocks[2] else {
+            unreachable!()
+        };
+        assert_eq!(
+            crate::table_after_advance(t, &doc.sections[0].blocks, 2, &doc, true),
+            1_500.0,
+            "제 문단 모양(200 %): 글자 1,500 × 1.0 — 이웃 앵커 모양(60 %)이 아니다"
+        );
+    }
+
     /// #647 — 표 뒤 간격의 네 갈래(저장 음수 · 저장 양수 · 저장 줄 없는 호스트의 문단 모양 셈 · 1×1 틀 안쪽 아래 여백)가 쪽 경계
     /// 어디에 걸려도 세 조판 걸음(place_doc · NaiveLayout · block_pages)의 쪽 수가 같고, 쪽이 넉넉할 때 뒤 글은 표 아래 끝에서
     /// 그 간격만큼 떨어진 자리에서 시작한다.
