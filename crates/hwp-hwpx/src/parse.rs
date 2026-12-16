@@ -1640,7 +1640,8 @@ pub(crate) fn parse_section(
                         // 위아래 배치 표의 호스트 줄은 표 옆에 걸려 다음 블록이 표 바로 밑에서 시작하므로 싣지 않고, 저장 줄이
                         // 없는 파일(변환 · 합성)은 그대로 0 이다.
                         if top_level && p.hosts_table && text_empty && p.host_inline == Some(true) {
-                            let spacing = p.first_line_spacing.filter(|s| *s > 0);
+                            // #647 — 음수 간격(비율 100 % 아래 호스트 줄)도 싣는다: 한컴은 그것도 적용한다.
+                            let spacing = p.first_line_spacing.filter(|s| *s != 0);
                             if let (Some(spacing), Some(Block::Table(t))) =
                                 (spacing, blocks.last_mut().and_then(|b| b.last_mut()))
                             {
@@ -3813,6 +3814,12 @@ pub(crate) mod tests {
         );
         assert_eq!(spacing_after(host(1, "", text)), vec![0], "저장 줄 없음");
         assert_eq!(spacing_after(host(1, &seg(0), text)), vec![0], "간격 0");
+        // #647 — 비율 100 % 아래 호스트 줄의 음수 간격도 싣는다(한컴은 다음 블록을 표 아래 여백 안에서 시작한다).
+        assert_eq!(
+            spacing_after(host(1, &seg(-600), text)),
+            vec![-600],
+            "음수 간격"
+        );
         // 칸 안 호스트의 간격은 칸 규칙(#613)이 글자 크기로 센다 — 안쪽 표는 0, 바깥 표만 제 호스트 간격을 싣는다.
         let nested = host(1, &seg(600), "");
         let nested = host(1, &seg(960), &nested);

@@ -828,9 +828,7 @@ impl LayoutEngine for NaiveLayout {
                                 page,
                             );
                         }
-                        vert += (t.outer_margin_bottom.max(0)
-                            + t.source_anchor_spacing_after.max(0))
-                            as f64;
+                        vert += crate::table_after_advance(t);
                     }
                 }
             }
@@ -1019,11 +1017,7 @@ fn layout_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> LayoutR
                             page,
                         );
                     }
-                    flow.add(
-                        (table.outer_margin_bottom.max(0)
-                            + table.source_anchor_spacing_after.max(0))
-                            as f64,
-                    );
+                    flow.add(crate::table_after_advance(table));
                 }
             }
         }
@@ -1318,6 +1312,15 @@ fn cell_paragraph_height_parts(
     (sb + (text - last_leading) + sa, last_leading)
 }
 
+/// 문단 뒤 간격(음수는 0) — [`cell_paragraph_height_parts`] 가 더한 그 값.
+fn last_paragraph_space_after(p: &Paragraph, doc: &SemanticDoc) -> f64 {
+    doc.para_shapes
+        .get(p.para_shape)
+        .map(|s| s.space_after)
+        .unwrap_or(0)
+        .max(0) as f64
+}
+
 /// Whether the paragraph at `blocks[i]` keeps its last line's leading in a cell stack: only when a
 /// PARAGRAPH follows it (#596). Before a nested table — or at the end of the cell — it trims as before;
 /// Hangul's stored lines were only checked paragraph → paragraph.
@@ -1414,6 +1417,11 @@ pub(crate) fn cell_block_advance(
             let (height, leading) = cell_paragraph_height_parts(p, doc, width, fonts);
             if keeps_trailing_leading(blocks, i) {
                 height + leading
+            } else if i + 1 == blocks.len() {
+                // #647 — 칸의 마지막 문단 아래 간격(문단 뒤)은 칸 높이에 들지 않는다. 한컴이 만든 양식 · 공공 문서에서
+                // 마지막 문단에 아래 간격이 있는 칸 중 높이가 내용으로 정해지는 13칸이 모두 「마지막 줄 아래 + 칸 위아래
+                // 여백」 과 같았다(간격을 더한 값과 같은 칸 0). 그 간격을 더하면 행이 간격만큼 자랐다.
+                height - last_paragraph_space_after(p, doc)
             } else {
                 height
             }
@@ -1423,6 +1431,16 @@ pub(crate) fn cell_block_advance(
             table_height(t, width, doc, fonts) + top + bottom
         }
     }
+}
+
+/// #643 · #647 — 본문 표 다음 블록까지 흐름이 더 가는 거리: 바깥 아래 여백 + 호스트 줄의 저장 간격
+/// (`Table::source_anchor_spacing_after`). 한컴은 표를 제 줄에 실은 호스트 줄 다음 블록을 `vertpos + vertsize + spacing` 에
+/// 둔다 — 비율 100 % 아래 호스트 줄(예: 60 %)의 간격은 **음수**(글자 크기 × (비율 − 1))라 다음 블록이 표 아래 여백 안에서
+/// 시작한다. 그 음수를 0 으로 자르면 머리 표마다 그만큼 아래로 밀렸다(비공개 보도자료 한 건: 두 표에서 1,200). 간격이
+/// 없는 표(저장 줄이 없는 파일 · 합성)는 0 이라 그대로다. LOCKSTEP: place_doc · NaiveLayout · block_pages 가 모두 이 값으로
+/// 표 뒤를 민다.
+pub(crate) fn table_after_advance(t: &Table) -> f64 {
+    (t.outer_margin_bottom.max(0) + t.source_anchor_spacing_after) as f64
 }
 
 /// Whether a caption participates in today's vertical table flow. Side captions are preserved in
@@ -4506,6 +4524,41 @@ mod tests {
             line_spacing_ratio(&p, &doc),
             DEFAULT_LINESPACE,
             "표지 없는 0 은 값 없음"
+        );
+    }
+
+    /// #647 — 칸의 마지막 문단 아래 간격은 칸 높이에 들지 않는다(한컴 양식 · 공공 문서 13칸 실측). 마지막이 아닌
+    /// 문단의 아래 간격은 그대로 다음 문단과의 사이에 든다.
+    #[test]
+    fn a_cells_last_paragraph_space_after_is_not_part_of_the_cell_height() {
+        let mut doc = SemanticDoc::default();
+        doc.char_shapes.push(CharShape {
+            height: 1_000,
+            ..Default::default()
+        });
+        doc.para_shapes.push(ParaShape {
+            space_after: 500,
+            ..Default::default()
+        });
+        let blocks = vec![Block::Paragraph(para("가")), Block::Paragraph(para("나"))];
+        let one = |b: &[Block]| cell_blocks_height(b, &doc, 40_000.0, &ApproxFontMetrics);
+        let first = cell_block_advance(&blocks, 0, &doc, 40_000.0, &ApproxFontMetrics);
+        let last = cell_block_advance(&blocks, 1, &doc, 40_000.0, &ApproxFontMetrics);
+        let alone = one(&blocks[1..]);
+        assert_eq!(last, alone, "마지막 문단 = 혼자일 때와 같은 높이");
+        let bare = cell_paragraph_height(
+            match &blocks[1] {
+                Block::Paragraph(p) => p,
+                _ => unreachable!(),
+            },
+            &doc,
+            40_000.0,
+            &ApproxFontMetrics,
+        );
+        assert_eq!(last, bare - 500.0, "마지막 문단의 아래 간격 500 은 빠진다");
+        assert!(
+            first > last,
+            "앞 문단은 아래 간격 · 줄 간격을 다음 문단 사이에 둔다"
         );
     }
 

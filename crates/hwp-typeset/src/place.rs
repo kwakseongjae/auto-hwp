@@ -867,8 +867,7 @@ pub fn place_doc(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDo
                     // vert>body_h and resolved by the NEXT block's page reserve — IDENTICAL to
                     // NaiveLayout, keeping the two page counts in lockstep (a `while vert>body_h` here
                     // would re-fragment an over-tall row that NaiveLayout leaves whole → page drift).
-                    vert += (t.outer_margin_bottom.max(0) + t.source_anchor_spacing_after.max(0))
-                        as f64;
+                    vert += crate::table_after_advance(t);
                     started = true;
                 }
             }
@@ -1166,11 +1165,7 @@ fn place_doc_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Plac
                             });
                         }
                     }
-                    flow.add(
-                        (table.outer_margin_bottom.max(0)
-                            + table.source_anchor_spacing_after.max(0))
-                            as f64,
-                    );
+                    flow.add(crate::table_after_advance(table));
                     started = true;
                 }
             }
@@ -1526,8 +1521,7 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
                             &mut vert,
                         );
                     }
-                    vert += (t.outer_margin_bottom.max(0) + t.source_anchor_spacing_after.max(0))
-                        as f64;
+                    vert += crate::table_after_advance(t);
                     sec_pages.push(vec![table_start, page_idx]);
                     // No trailing page-slice (matches place_doc/NaiveLayout): a leftover over-tall row /
                     // margin spill is resolved by the next block's reserve, so the recorded start pages
@@ -1838,11 +1832,7 @@ fn block_pages_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Ve
                             &mut page_index,
                         );
                     }
-                    flow.add(
-                        (table.outer_margin_bottom.max(0)
-                            + table.source_anchor_spacing_after.max(0))
-                            as f64,
-                    );
+                    flow.add(crate::table_after_advance(table));
                     started = true;
                 }
             }
@@ -8944,6 +8934,35 @@ mod tests {
             );
             assert_eq!(block_pages(&doc, &ApproxFontMetrics)[0], vec![0, 0]);
         }
+    }
+
+    /// #647 — 호스트 줄 간격이 음수(비율 100 % 아래)면 다음 표는 앞 표의 아래 여백 안으로 당겨진다. 0 으로 자르던 때는
+    /// 머리 표마다 그만큼 아래로 밀렸다. 세 조판 걸음이 같은 값을 쓴다(LOCKSTEP).
+    #[test]
+    fn negative_anchor_spacing_pulls_the_next_block_into_the_bottom_margin() {
+        use crate::LayoutEngine;
+
+        let mut first = table_with_margins(0, 283);
+        first.source_anchor_spacing_after = -600;
+        let doc = doc_with(vec![
+            Block::Table(first),
+            Block::Table(table_with_margins(283, 0)),
+        ]);
+        let tables = top_level_table_tops(&doc);
+        assert_eq!(
+            tables[1].0 - (tables[0].0 + tables[0].1),
+            283.0 - 600.0 + 283.0,
+            "bottom margin + negative stored spacing + next top margin"
+        );
+        assert_eq!(
+            place_doc(&doc, &ApproxFontMetrics).pages.len(),
+            crate::NaiveLayout
+                .layout(&doc, &ApproxFontMetrics)
+                .unwrap()
+                .pages
+                .len(),
+            "LOCKSTEP"
+        );
     }
 
     #[test]
