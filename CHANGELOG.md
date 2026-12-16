@@ -93,7 +93,7 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ### 고침 (Fixed)
 
-- **편집으로 넣은 표(`InsertTableAt` · `SetTableProps` 글자처럼 취급 켜기)의 표 아래 간격이 저장 → 다시 열기 뒤와 같다 (#647).** 다시 열면 파서가 글자처럼 취급 표를 호스트 줄에 실린 표(저장 줄 없음)로 읽어 호스트 문단 모양으로 줄 간격을 셈하는데, 메모리의 새 표는 그 표지가 없어 0 이라 쪽 높이가 갈렸다. 메모리 표에도 같은 표지를 달고, 뒤따르는 호스트 앵커가 없어도 표 자신의 문단 모양으로 같은 값을 낸다. *(EN — Fixed: the gap below an inline table inserted by an edit op now matches the reopened file.)*
+- **편집으로 넣은 표(`InsertTableAt` · `SetTableProps` 글자처럼 취급 켜기)의 표 아래 간격이 저장 → 다시 열기 뒤와 같다 (#647).** 다시 열면 파서가 글자처럼 취급 표를 호스트 줄에 실린 표(저장 줄 없음)로 읽어 호스트 문단 모양으로 줄 간격을 셈하는데, 메모리의 새 표는 그 표지가 없어 0 이라 쪽 높이가 갈렸다. 메모리 표에도 같은 표지를 달고, 뒤따르는 호스트 앵커가 없어도 표 자신의 문단 모양으로 같은 값을 낸다. 알려진 한계: 한컴이 저장한 떠 있는 표를 글자처럼 취급으로 켜는 편집은, 그 호스트 문단에 이미 있는 저장 줄을 쓰개가 지우지 않아 다시 열면 저장 간격이 되살아날 수 있다(후속). *(EN — Fixed: the gap below an inline table inserted by an edit op now matches the reopened file.)*
 
 - **`<hp:lineBreak/>` 로 나뉜 두 표는 한 줄에 나란히 놓지 않는다 (#647).** 표 사이 글에 강제 줄바꿈이 있으면 뒤 표는 다음 줄이다. *(EN — Fixed: tables separated by a forced line break are no longer laid side by side.)*
 
