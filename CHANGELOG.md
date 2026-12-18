@@ -42,6 +42,24 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ---
 
+## [0.0.28] — 2026-12-18
+
+4패키지(`@auto-hwp/engine` · `editor-core` · `ai-protocol` · `react`) lockstep. **파괴 변경 없음** — JS · Rust 표면과 그리기 IR 스키마(3)가
+그대로다. 고침 하나(#655): 장평이 100% 보다 좁은 글자가 자체 렌더(SVG · PDF)에서 서로 겹쳐 그려지지 않는다.
+
+### 고침 (Fixed)
+
+- **장평(`hh:ratio`)을 그리는 글리프 윤곽에도 적용한다 (#655).** 장평은 줄바꿈 폭과 글자 간격에는 이미 들어갔지만
+  `PlacedGlyph.scale_x` 에는 빠져 있어, 좁은 간격 위에 100% 폭 윤곽이 놓였다(좁은 표 머리글 + 음수 자간에서 두드러짐). 이제
+  `scale_x = 대체 글꼴 보정 × 장평 × 저장 줄 fit` 이고 음수 자간은 그대로 다음 글자 간격에만 들어간다. 전각 괄호 잉크 보정도 줄어든 잉크
+  경계로 계산한다. 장평 100% 문서의 그림은 바뀌지 않는다(SVG 바이트 동일). HWPX · HWP 저장 결과는 원래대로 장평 값을 보존한다.
+  그리기 명령의 글자 가로 배율을 직접 쓰는 호스트는 장평을 따로 곱하지 않아야 한다(이제 배율에 들어 있다).
+  *(EN — Fixed: character width ratio is now applied to the drawn glyph outline via `PlacedGlyph.scale_x`, not only to advances and
+  line breaking; documents at 100% ratio render byte-identically. Hosts reading the glyph scale from draw commands must not apply the
+  ratio again.)*
+
+---
+
 ## [0.0.27] — 2026-12-16
 
 4패키지(`@auto-hwp/engine` · `editor-core` · `ai-protocol` · `react`) lockstep. **JS 표면의 파괴 변경은 없다** — 아래 파괴 변경은 Rust 크레이트 전용(그리기 · 조판 전용 필드)이고 그리기 IR 스키마(3)는 그대로다. 새로 `@auto-hwp/engine/lean`(HWPX 전용 가벼운 엔진)이 생겼고, 표 머리 · 나란한 표 · 호스트 줄 간격 조판과 `.hwp` → HWPX 변환의 표 호스트 문단 모양이 한컴에 가까워졌다.
