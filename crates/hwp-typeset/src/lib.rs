@@ -727,7 +727,7 @@ impl LayoutEngine for NaiveLayout {
                         if vert > 0.0 {
                             vert += t.outer_margin_top.max(0) as f64;
                         }
-                        let rows = table_page_flow_row_heights(t, body_w, body_h, doc, fonts);
+                        let mut rows = table_page_flow_row_heights(t, body_w, body_h, doc, fonts);
                         let caption_metrics = table_caption_metrics(t, body_w, doc, fonts);
                         if let Some((_, caption_height)) = caption_metrics {
                             if keep_captioned_table_on_fresh_lane(
@@ -780,7 +780,12 @@ impl LayoutEngine for NaiveLayout {
                         }
                         let repeated_header =
                             repeated_header_height(t, rows.first().copied().unwrap_or(0.0), body_h);
-                        for (row, rh) in rows.into_iter().enumerate() {
+                        for row in 0..rows.len() {
+                            let fitted = page_end_last_row_height(
+                                t, row, &rows, vert, body_h, body_w, doc, fonts,
+                            );
+                            rows[row] = fitted;
+                            let rh = rows[row];
                             let header = if row > 0 { repeated_header } else { 0.0 };
                             let continued = (body_h - header).max(1.0);
                             let first_available = (body_h - vert).max(1.0);
@@ -2210,9 +2215,10 @@ fn grow_fixed_rows(row_h: &mut [f64], t: &Table, need: impl Fn(usize) -> f64) {
     t.grow_fixed_rows(row_h, CELL_PAD, need);
 }
 
-/// Whether a keep-together table should advance before row 0. The whole measured table must fit a
-/// fresh lane; over-tall tables deliberately return false and retain bounded row fragmentation.
-/// `vert > 0` also suppresses pointless blank-page/blank-column advances at a lane top.
+/// Whether a keep-together table or a short repeated-header table that would orphan one body row
+/// should advance before row 0. The whole measured table must fit a fresh lane; over-tall tables
+/// deliberately return false and retain bounded row fragmentation. `vert > 0` also suppresses
+/// pointless blank-page/blank-column advances at a lane top.
 pub(crate) fn keep_table_on_fresh_lane(
     table: &Table,
     row_heights: &[f64],
@@ -2220,11 +2226,144 @@ pub(crate) fn keep_table_on_fresh_lane(
     available: f64,
 ) -> bool {
     let total: f64 = row_heights.iter().sum();
-    table.keep_together
-        && vert > 0.0
-        && total > 0.0
-        && total <= available
-        && vert + total > available
+    if vert <= 0.0 || total <= 0.0 || total > available || vert + total <= available {
+        return false;
+    }
+    if table.keep_together {
+        return true;
+    }
+
+    // #659 — a short, clean HWPX CELL-flow table with a repeated header does not leave only one
+    // body row on the continuation page. Hangul moves the whole table to the fresh lane instead
+    // (the 4×5 cooperation table: three rows fit at the foot, one would be orphaned). Fixed-height
+    // tables are excluded: Hangul may instead trim only their last row's blank reserve at the page
+    // foot (`page_end_last_row_height`). Runtime/synthesized tables have no source layout evidence.
+    if !table.split_over_tall_cells
+        || !table.repeat_first_row
+        || table.fixed_row_heights
+        || table.src_span.is_none()
+        || table.geometry_edited
+        || table.dirty.is_dirty()
+        || row_heights.len() < 3
+    {
+        return false;
+    }
+    let mut cursor = vert;
+    let mut fitted = 0usize;
+    for height in row_heights {
+        if cursor + height > available {
+            break;
+        }
+        cursor += height;
+        fitted += 1;
+    }
+    fitted > 1 && row_heights.len() - fitted == 1
+}
+
+/// #659 — trim only the blank reserve of a clean HWPX table's LAST row at the page foot.
+///
+/// Hangul keeps the row on the current page when the overflow is small and the shortened cell boxes
+/// still contain every painting line/object. This is observable in the filled pre-TIPS file twice:
+/// the fixed 9×8 table overflows the page by 159 HWPUNIT but uses its authored 1,580-HWPUNIT line
+/// reserve instead of the stored 1,914-HWPUNIT row, and a later image form needs 2,002 HWPUNIT less
+/// than its stored last-row reserve. Moving either whole row creates a false tail page.
+/// A first row is deliberately ineligible, so the real one-row guidance tail still advances to a
+/// fresh page. Dirty/synthesized geometry has no trustworthy source box and retains ordinary flow.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn page_end_last_row_height(
+    table: &Table,
+    row: usize,
+    row_heights: &[f64],
+    vert: f64,
+    available: f64,
+    avail_w: f64,
+    doc: &SemanticDoc,
+    fonts: &dyn FontMetricsProvider,
+) -> f64 {
+    let original = row_heights.get(row).copied().unwrap_or(0.0);
+    if row + 1 != table.rows
+        || row == 0
+        || !table.split_over_tall_cells
+        || table.src_span.is_none()
+        || table.caption.is_some()
+        || table.geometry_edited
+        || table.dirty.is_dirty()
+        || table
+            .cells
+            .iter()
+            .any(|cell| cell.dirty.is_dirty() || cell.blocks.iter().any(Block::any_dirty))
+        || vert <= 0.0
+        || original <= 0.0
+        || original > available
+        || vert + original <= available
+    {
+        return original;
+    }
+    let remaining = available - vert;
+    let authored = table.fixed_row_heights.then(|| {
+        table
+            .cells
+            .iter()
+            .filter(|cell| {
+                let end = cell
+                    .row
+                    .saturating_add(cell.row_span.max(1))
+                    .min(table.rows);
+                cell.active && cell.row <= row && row < end
+            })
+            .filter_map(|cell| {
+                let mut first = None::<f64>;
+                let mut last_pos = None::<f64>;
+                let mut end = 0.0_f64;
+                for block in &cell.blocks {
+                    let Block::Paragraph(paragraph) = block else {
+                        return None;
+                    };
+                    for line in &paragraph.stored_lines {
+                        if line.vertical_size <= 0 {
+                            continue;
+                        }
+                        let pos = line.vertical_pos as f64;
+                        if last_pos.is_some_and(|last| pos < last) {
+                            return None;
+                        }
+                        first.get_or_insert(pos);
+                        last_pos = Some(pos);
+                        end = end.max(pos + line.vertical_size as f64 + line.spacing.max(0) as f64);
+                    }
+                }
+                let previous_rows: f64 = row_heights[cell.row..row].iter().sum();
+                Some((end - first? + CELL_PAD - previous_rows).max(0.0))
+            })
+            .reduce(f64::max)
+    });
+    let fitted = match authored.flatten() {
+        Some(height) if height > 0.0 && height <= remaining => height,
+        Some(_) => return original,
+        None => remaining,
+    };
+    let trim = original - fitted;
+    // Fail closed: this is a page-foot tolerance, not general row auto-sizing. The two measured
+    // Hancom trims are 0.5% and 2.9% of the body height.
+    if fitted <= 0.0 || trim <= 0.0 || trim > available * 0.03 {
+        return original;
+    }
+
+    for (cell_index, cell) in table.cells.iter().enumerate() {
+        let end = cell
+            .row
+            .saturating_add(cell.row_span.max(1))
+            .min(table.rows);
+        if !cell.active || cell.row > row || row >= end {
+            continue;
+        }
+        let span_height: f64 = row_heights[cell.row..end].iter().sum::<f64>() - trim;
+        let text_width = table_cell_text_width(table, avail_w, cell_index);
+        if crate::place::cell_hides_ink(&cell.blocks, doc, text_width, fonts, span_height) {
+            return original;
+        }
+    }
+    fitted
 }
 
 /// Return page-body slices for an HWPX `pageBreak="CELL"` row that is taller than every fresh
@@ -4371,6 +4510,7 @@ mod tests {
                 text_pos,
                 horz_pos: 0,
                 horz_size: width,
+                ..Default::default()
             })
             .collect()
     }

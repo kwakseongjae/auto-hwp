@@ -1472,7 +1472,8 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
                     // Row-level split accounting, matching place_doc/place_table: a row that doesn't fit
                     // the remaining body flows to the next page. Record the page where the FIRST row
                     // lands as the table's start page (outline/page-nav only needs the start).
-                    let row_h = crate::table_page_flow_row_heights(t, body_w, body_h, doc, fonts);
+                    let mut row_h =
+                        crate::table_page_flow_row_heights(t, body_w, body_h, doc, fonts);
                     let caption_metrics = crate::table_caption_metrics(t, body_w, doc, fonts);
                     if let Some((_, caption_height)) = caption_metrics {
                         if crate::keep_captioned_table_on_fresh_lane(
@@ -1521,12 +1522,17 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
                         row_h.first().copied().unwrap_or(0.0),
                         body_h,
                     );
-                    for (r, rh) in row_h.iter().enumerate() {
+                    for r in 0..row_h.len() {
+                        let fitted = crate::page_end_last_row_height(
+                            t, r, &row_h, vert, body_h, body_w, doc, fonts,
+                        );
+                        row_h[r] = fitted;
+                        let rh = row_h[r];
                         let header = if r > 0 { repeated_header } else { 0.0 };
                         if let Some(fragments) = crate::over_tall_cell_fragments(
                             t,
                             r,
-                            *rh,
+                            rh,
                             (body_h - vert).max(1.0),
                             (body_h - header).max(1.0),
                         ) {
@@ -1540,7 +1546,7 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
                             }
                             continue;
                         }
-                        if r > 0 && vert + rh > body_h && vert > 0.0 && *rh <= body_h {
+                        if r > 0 && vert + rh > body_h && vert > 0.0 && rh <= body_h {
                             page_idx += 1;
                             vert = 0.0;
                         }
@@ -2414,7 +2420,7 @@ fn place_table(
     let col_x = column_offsets(t, avail_w);
     // Per-row heights: the SAME sizing the reservation summed (table_height), so fragment heights add up
     // exactly and the page boundaries match NaiveLayout's row-level accounting.
-    let row_h = crate::table_page_flow_row_heights(t, avail_w, body_h, doc, fonts);
+    let mut row_h = crate::table_page_flow_row_heights(t, avail_w, body_h, doc, fonts);
 
     let mut vert = vert;
     if !crate::has_flow_caption(t) && crate::keep_table_on_fresh_lane(t, &row_h, vert, body_h) {
@@ -2437,6 +2443,9 @@ fn place_table(
     let repeated_header =
         crate::repeated_header_height(t, row_h.first().copied().unwrap_or(0.0), body_h);
     for r in 0..t.rows {
+        let fitted =
+            crate::page_end_last_row_height(t, r, &row_h, y - mt, body_h, avail_w, doc, fonts);
+        row_h[r] = fitted;
         let header = if r > 0 { repeated_header } else { 0.0 };
         if let Some(fragments) = crate::over_tall_cell_fragments(
             t,
@@ -7673,6 +7682,7 @@ mod tests {
             text_pos: 0,
             horz_pos: 0,
             horz_size: 7_300,
+            ..Default::default()
         }];
         t.cells[0].blocks = vec![Block::Paragraph(p)];
         let mut doc = doc_with_page(vec![Block::Table(t.clone())], 800_000);
@@ -8691,6 +8701,147 @@ mod tests {
         assert!(!placed.pages[1].tables.is_empty());
         assert_eq!(placed.pages[0].tables[0].first_row, 0);
         assert_eq!(placed.pages[0].tables[0].last_row, 1);
+    }
+
+    /// #659 — a clean HWPX table may use the remaining page-foot box for its LAST row when shortening
+    /// only removes blank reserve. The following forced break then advances once, not once for a false
+    /// one-row tail and once again for the authored break. A one-row table is never eligible, so the real
+    /// guidance tail still advances to a fresh page. All three pagination walks must agree.
+    #[test]
+    fn clean_hwpx_last_row_trims_only_blank_page_foot_reserve() {
+        use crate::LayoutEngine;
+
+        let mut lead = fixed_height_table(1, 10_000, false);
+        lead.geometry_edited = true; // exact synthetic spacer
+
+        let mut target = fixed_height_table(3, 2_000, false);
+        target.split_over_tall_cells = true;
+        target.repeat_first_row = true;
+        target.src_span = Some((0, 1));
+        if let Block::Paragraph(paragraph) = &mut target.cells[2].blocks[0] {
+            paragraph.stored_lines = vec![StoredLine {
+                text_pos: 0,
+                horz_pos: 0,
+                horz_size: 10_000,
+                vertical_pos: 0,
+                vertical_size: 1_000,
+                spacing: 300,
+            }];
+        }
+
+        let mut authored_break = para("다음 절");
+        authored_break.page_break_before = true;
+        let doc = doc_with_page(
+            vec![
+                Block::Table(lead.clone()),
+                Block::Table(target.clone()),
+                Block::Paragraph(authored_break),
+            ],
+            15_900,
+        );
+        let placed = place_doc(&doc, &ApproxFontMetrics);
+        let naive = crate::NaiveLayout
+            .layout(&doc, &ApproxFontMetrics)
+            .expect("layout");
+        assert_eq!(placed.pages.len(), 2, "no false last-row tail page");
+        assert_eq!(placed.pages.len(), naive.pages.len(), "LOCKSTEP");
+        assert_eq!(block_pages(&doc, &ApproxFontMetrics)[0], vec![0, 0, 1]);
+        let target_box = placed.pages[0]
+            .tables
+            .iter()
+            .find(|table| table.block == 1)
+            .expect("target table stays on the first page");
+        assert_eq!((target_box.first_row, target_box.last_row), (0, 3));
+        assert_eq!(
+            target_box.h, 5_580.0,
+            "the authored 1,580-HWPUNIT line reserve replaces the 2,000-HWPUNIT final row"
+        );
+        assert!(placed.pages[0].clipped_cells.is_empty(), "no ink is lost");
+
+        let mut inked = target;
+        inked.cells[2].blocks = vec![Block::Paragraph(para("가\n나"))];
+        let rows = vec![2_000.0; 3];
+        assert_eq!(
+            crate::page_end_last_row_height(
+                &inked,
+                2,
+                &rows,
+                14_000.0,
+                15_900.0,
+                60_000.0,
+                &doc,
+                &ApproxFontMetrics,
+            ),
+            2_000.0,
+            "painting text may not be trimmed"
+        );
+
+        let mut tail = fixed_height_table(1, 2_000, false);
+        tail.split_over_tall_cells = true;
+        tail.repeat_first_row = true;
+        tail.src_span = Some((0, 1));
+        let mut tail_lead = fixed_height_table(1, 2_000, false);
+        tail_lead.geometry_edited = true;
+        let tail_doc = doc_with_page(vec![Block::Table(tail_lead), Block::Table(tail)], 3_000);
+        let tail_placed = place_doc(&tail_doc, &ApproxFontMetrics);
+        assert_eq!(tail_placed.pages.len(), 2, "first/only row still advances");
+        assert!(tail_placed.pages[0]
+            .tables
+            .iter()
+            .all(|table| table.block != 1));
+        assert_eq!(
+            tail_placed.pages[1]
+                .tables
+                .iter()
+                .find(|table| table.block == 1)
+                .expect("tail table")
+                .y,
+            0.0
+        );
+        assert_eq!(
+            tail_placed.pages.len(),
+            crate::NaiveLayout
+                .layout(&tail_doc, &ApproxFontMetrics)
+                .unwrap()
+                .pages
+                .len(),
+            "tail LOCKSTEP"
+        );
+    }
+
+    /// #659 — a clean short HWPX CELL-flow table with a repeated header moves whole instead of
+    /// leaving one body row alone on the continuation page (the 4×5 cooperation-table shape).
+    #[test]
+    fn short_repeated_header_table_avoids_a_single_body_row_tail() {
+        use crate::LayoutEngine;
+
+        let mut lead = fixed_height_table(1, 3_500, false);
+        lead.geometry_edited = true;
+        let mut table = n_row_table(4);
+        table.stored_row_heights = vec![2_000; 4];
+        table.split_over_tall_cells = true;
+        table.repeat_first_row = true;
+        table.src_span = Some((0, 1));
+        let doc = doc_with_page(vec![Block::Table(lead), Block::Table(table)], 10_000);
+        let placed = place_doc(&doc, &ApproxFontMetrics);
+        assert_eq!(placed.pages.len(), 2);
+        assert!(placed.pages[0].tables.iter().all(|table| table.block != 1));
+        let fragment = placed.pages[1]
+            .tables
+            .iter()
+            .find(|table| table.block == 1)
+            .expect("whole table on fresh page");
+        assert_eq!((fragment.first_row, fragment.last_row), (0, 4));
+        assert_eq!(
+            placed.pages.len(),
+            crate::NaiveLayout
+                .layout(&doc, &ApproxFontMetrics)
+                .unwrap()
+                .pages
+                .len(),
+            "LOCKSTEP"
+        );
+        assert_eq!(block_pages(&doc, &ApproxFontMetrics)[0], vec![0, 1]);
     }
 
     #[test]
