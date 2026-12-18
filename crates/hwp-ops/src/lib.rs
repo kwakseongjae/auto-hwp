@@ -10,6 +10,7 @@ use hwp_model::prelude::*;
 /// FIND / REPLACE engine: pure `find_matches` over the doc model + replace-op builders that the
 /// caller hands to [`EditSession::do_ops`] (replace-all = one undo unit). See [`find`].
 pub mod find;
+mod spans;
 
 /// AI-generated data charts (issue 062-follow): a PURE-Rust SVG builder for bar/pie/line charts.
 /// It emits the SAME `<g>`-embeddable fragment shape (own-render px scale) that rhwp's OOXML chart
@@ -95,6 +96,20 @@ pub enum Op {
     TableInsertCol {
         table: NodeId,
         at: usize,
+    },
+    TableMergeCells {
+        section: usize,
+        index: usize,
+        r0: usize,
+        c0: usize,
+        r1: usize,
+        c1: usize,
+    },
+    TableSplitCell {
+        section: usize,
+        index: usize,
+        row: usize,
+        col: usize,
     },
     MergeCells {
         table: NodeId,
@@ -438,6 +453,7 @@ pub enum Op {
 /// block index; at each deeper level the index of the `Block::Table` INSIDE the previous cell. `(row,
 /// col)` is that table's `edit_target` cell address. The wire twins are `hwp_typeset::CellAddr` /
 /// `hwp_session::CellAddrDto`.
+#[cfg_attr(feature = "intent-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct CellStep {
     pub block: usize,
@@ -447,6 +463,7 @@ pub struct CellStep {
 
 /// #483 — a top-level block address `(section, block)` on the wire (`InsertParagraphAt.para_like`).
 /// `deny_unknown_fields` like every other nested wire spec.
+#[cfg_attr(feature = "intent-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct BlockRef {
@@ -490,6 +507,7 @@ pub struct PageMargins {
 /// grid. `#[serde(default)]` lets a cell omit any field (`{}` = an empty plain cell);
 /// `deny_unknown_fields` rejects a misspelled cell key (e.g. `colspan`) instead of silently
 /// dropping a span — mirroring `RunSpec`'s contract.
+#[cfg_attr(feature = "intent-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CellSpec {
@@ -536,6 +554,7 @@ pub struct TableInsertOpts {
 /// A uniform table border (A-3): `type` = `solid` | `dash` | `dot` | `double` | `none` (default
 /// `solid`), `width_mm` snapped to the nearest HWP line width 0.1–5.0 (default 0.12), `color`
 /// `#RRGGBB` (default black).
+#[cfg_attr(feature = "intent-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TableBorderSpec {
@@ -622,6 +641,7 @@ impl TableBorderSpec {
 /// keyword); `deny_unknown_fields` rejects a misspelled key (invariant 7 — additive + explicit unknown
 /// rejection). `title`/`width`/`height` are optional (`#[serde(default)]`); `categories`/`series` are
 /// required. `width`/`height` are OWN-RENDER PX (px = HWPUNIT/75); absent → a sensible default box.
+#[cfg_attr(feature = "intent-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChartSpec {
@@ -644,6 +664,7 @@ pub struct ChartSpec {
 }
 
 /// One named data series of an [`ChartSpec`] — `values` align 1:1 with `ChartSpec::categories`.
+#[cfg_attr(feature = "intent-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChartSeries {
@@ -662,6 +683,7 @@ pub struct ChartSeries {
 /// CLEARS the shade (the only way to drop an inherited one). Text color is the one field that is never
 /// inherited: omitted or `null` is black. `deny_unknown_fields` rejects a misspelled run key rather
 /// than silently dropping formatting.
+#[cfg_attr(feature = "intent-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RunSpec {
@@ -798,6 +820,7 @@ impl RunSpec {
 /// `Deserialize` (issue 051): the wire shape carried inside the `InsertParagraphAt` Intent's
 /// `para` field. Every field is `Option` (omit = inherit); `deny_unknown_fields` rejects a
 /// misspelled key instead of silently dropping the override — mirroring `RunSpec`'s contract.
+#[cfg_attr(feature = "intent-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ParaSpec {
@@ -1140,7 +1163,11 @@ fn first_text_run_shape(doc: &SemanticDoc, runs: &[Run]) -> Option<usize> {
 /// Walk a descending `CellPath` (issue 064 Tier-2) to the LEAF cell (immutable). Level 0 unwraps a 1×1
 /// frame wrapper via `edit_target`; each deeper level indexes the RAW `Block::Table` inside the previous
 /// cell (mirrors `place_nested_table` / `hwp_session::resolve_cell_path`). `None` if any step fails.
-fn resolve_cell<'a>(doc: &'a SemanticDoc, section: usize, path: &[CellStep]) -> Option<&'a Cell> {
+pub fn resolve_cell<'a>(
+    doc: &'a SemanticDoc,
+    section: usize,
+    path: &[CellStep],
+) -> Option<&'a Cell> {
     let sec = doc.sections.get(section)?;
     let (first, rest) = path.split_first()?;
     let Block::Table(t) = sec.blocks.get(first.block)? else {
@@ -1590,7 +1617,7 @@ fn table_insert_cols(t: &mut Table, at: usize, count: usize) -> Result<()> {
             t.cols
         )));
     }
-    if t.cols + count > MAX_TABLE_COLS {
+    if t.cols.saturating_add(count) > MAX_TABLE_COLS {
         return Err(Error::Other(format!(
             "TableInsertCols: at most {MAX_TABLE_COLS} columns"
         )));
@@ -2982,6 +3009,16 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
         Op::TableInsertCols { section, index, path, at, count } => {
             with_table_at(doc, *section, path, *index, "TableInsertCols", |t| {
                 table_insert_cols(t, *at, *count)
+            })
+        }
+        Op::TableMergeCells {section,index,r0,c0,r1,c1} => {
+            with_table_at(doc,*section,&[],*index,"TableMergeCells",|t| {
+                spans::merge(t,*r0,*c0,*r1,*c1)
+            })
+        }
+        Op::TableSplitCell {section,index,row,col} => {
+            with_table_at(doc,*section,&[],*index,"TableSplitCell",|t| {
+                spans::split(t,*row,*col)
             })
         }
         Op::TableDeleteCols { section, index, path, at, count } => {

@@ -7,8 +7,12 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+schemars = { version = "0.8", optional = true }
 hwp-model = { workspace = true }
 # `RunSpec` is the portable, wire-facing run representation carried in Intent JSON
 # (SetTableCellRuns / SetParagraphRuns). Deriving Deserialize here lets the hwp-mcp
 # Intent enum deserialize 1:1 from JSON (issue 008) with no shadow/mirror type to drift.
 serde = { workspace = true }
+
+[features]
+intent-schema = ["dep:schemars"]

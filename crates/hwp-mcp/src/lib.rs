@@ -19,9 +19,16 @@ pub mod server;
 #[cfg(feature = "http")]
 pub mod network;
 
+mod precondition;
+#[cfg(feature = "intent-schema")]
+pub mod schema;
+mod snapshot;
 use hwp_ops::EditSession;
+pub use precondition::{Expected, GuardedIntent, Precondition};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use snapshot::Snapshot;
+use std::hash::Hasher;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// MCP protocol revision we advertise (widely supported by current clients).
@@ -1313,21 +1320,8 @@ fn do_delete_block(session: &mut Session, section: usize, index: usize) -> Resul
         .map_err(|e| e.to_string())
 }
 
-/// A typed editor command/query — the GUI's mutation+query surface (no prose round-trips). The
-/// JSON `tools/*` lane (agents) is a separate transport; both drive the same op-bus core above.
-///
-/// **Intent JSON schema v0** (issue 008): this enum is the frozen wire contract shared by every
-/// shell. It deserializes 1:1 from JSON as an *internally tagged* object keyed on `"intent"`
-/// (e.g. `{"intent":"SetImageSize","section":0,"index":1,"width":1000,"height":800}`); parse it
-/// through [`deserialize_intent`] (which also handles the optional `intent_version` envelope
-/// field). `deny_unknown_fields` makes a misspelled Intent name (`unknown variant`) or field
-/// (`unknown field`) a hard error instead of a silent no-op — an agent must never mistake a typo
-/// for success. The full field/unit/error tables live in `docs/INTENT-SCHEMA.md`.
-///
-/// Compatibility policy (frozen at v0): NEW fields may be added only as `Option` (absent → `None`);
-/// renaming/removing a field or changing its meaning requires an `intent_version` bump. The Tauri
-/// shell constructs these variants directly in Rust, so this derive is purely additive to it.
 /// #483 — `SetParagraphShape.align` on the wire (strict: an unknown token is a hard error).
+#[cfg_attr(feature = "intent-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ParaAlign {
@@ -1354,6 +1348,7 @@ impl ParaAlign {
 }
 
 /// #483 — `SetTableProps.page_break` on the wire (`<hp:tbl pageBreak>` NONE/TABLE/CELL).
+#[cfg_attr(feature = "intent-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TablePageBreakArg {
@@ -1373,8 +1368,23 @@ impl TablePageBreakArg {
     }
 }
 
+/// A typed editor command/query — the GUI's mutation+query surface (no prose round-trips). The
+/// JSON `tools/*` lane (agents) is a separate transport; both drive the same op-bus core above.
+///
+/// **Intent JSON schema v0** (issue 008): this enum is the frozen wire contract shared by every
+/// shell. It deserializes 1:1 from JSON as an *internally tagged* object keyed on `"intent"`
+/// (e.g. `{"intent":"SetImageSize","section":0,"index":1,"width":1000,"height":800}`); parse it
+/// through [`deserialize_intent`] (which also handles the optional `intent_version` envelope
+/// field). `deny_unknown_fields` makes a misspelled Intent name (`unknown variant`) or field
+/// (`unknown field`) a hard error instead of a silent no-op — an agent must never mistake a typo
+/// for success. The full field/unit/error tables live in `docs/INTENT-SCHEMA.md`.
+///
+/// Compatibility policy (frozen at v0): NEW fields may be added only as `Option` (absent → `None`);
+/// renaming/removing a field or changing its meaning requires an `intent_version` bump. The Tauri
+/// shell constructs these variants directly in Rust, so this derive is purely additive to it.
+#[cfg_attr(feature = "intent-schema", derive(schemars::JsonSchema))]
 #[derive(Deserialize, Serialize)]
-#[serde(tag = "intent", deny_unknown_fields)]
+#[serde(remote = "Self", tag = "intent", deny_unknown_fields)]
 pub enum Intent {
     Open {
         path: String,
@@ -1512,7 +1522,7 @@ pub enum Intent {
     /// (`TableDeleteRows`). Merges crossing the range shrink; a merge starting inside it keeps its
     /// content and moves to `at`. `path` (optional) = the descending `CellPath` to the PARENT cell of a
     /// nested table; `index` is then the table's block index inside that cell (`DeleteNestedBlock`'s
-    /// address). Refuses deleting every row. Manual edit verb — not in the AI prompt whitelist.
+    /// address). Refuses deleting every row. Enable via the structural preset or an explicit host allowlist.
     TableDeleteRows {
         section: usize,
         index: usize,
@@ -1625,16 +1635,15 @@ pub enum Intent {
         runs: Vec<hwp_ops::RunSpec>,
     },
     /// 캐럿의 **Enter** — 본문 문단을 char 오프셋 `at` 에서 둘로 나눈다 (`Op::SplitParagraph`). 꼬리는
-    /// 머리의 정렬/들여쓰기/스타일을 물려받은 새 문단으로 `block + 1` 에 들어간다. 수동 편집(캐럿) 전용
-    /// 이라 AI 화이트리스트(`DEFAULT_ALLOWED_INTENTS`)에는 **넣지 않는다** — 문서를 구조적으로 저작하는
-    /// AI 에게는 이미 `InsertParagraphAt`/`DeleteBlock` 이 있고, 캐럿 상대 좌표는 AI 가 알 수 없다.
+    /// 머리의 정렬/들여쓰기/스타일을 물려받은 새 문단으로 `block + 1` 에 들어간다. 기본·구조 프리셋에서는
+    /// 제외한다. 호스트가 명시적으로 허용할 때는 캐럿 오프셋도 제공한다.
     SplitParagraph {
         section: usize,
         block: usize,
         at: usize,
     },
     /// 캐럿의 **문단 첫머리 Backspace** — `block` 문단을 앞 문단(`block - 1`)에 붙이고 지운다
-    /// (`Op::MergeParagraph`, `SplitParagraph` 의 역연산). 위와 같은 이유로 AI 화이트리스트 밖.
+    /// (`Op::MergeParagraph`, `SplitParagraph` 의 역연산). 두 프리셋 밖이며 호스트가 명시적으로 허용할 수 있다.
     MergeParagraph {
         section: usize,
         block: usize,
@@ -1683,9 +1692,8 @@ pub enum Intent {
         section: usize,
         index: usize,
     },
-    /// Delete a selected table/block INSIDE a parent cell addressed by descending CellPath. Manual UI
-    /// only (not in the AI whitelist): unlike `DeleteBlock`, this can never remove the outer section
-    /// table that merely contains the selected nested table (issue #19).
+    /// Delete a selected table/block INSIDE a parent cell addressed by descending CellPath.
+    /// Hosts must explicitly allow this edit. It preserves the outer table containing the selection (#19).
     DeleteNestedBlock {
         section: usize,
         path: Vec<hwp_ops::CellStep>,
@@ -1881,6 +1889,46 @@ pub enum Intent {
     /// Empty struct (not a unit variant) so `deny_unknown_fields` still rejects extra keys
     /// (`{"intent":"DocProfile","bogus":1}` → error). Wire JSON stays `{"intent":"DocProfile"}`.
     DocProfile {},
+    /// Read the current precondition for an edit without applying it.
+    InspectIntent {
+        command: Value,
+    },
+    /// Merge an inclusive rectangle of unit cells, keeping the top-left content.
+    TableMergeCells {
+        section: usize,
+        index: usize,
+        r0: usize,
+        c0: usize,
+        r1: usize,
+        c1: usize,
+    },
+    /// Split the merged origin into unit cells, keeping its content at the origin.
+    TableSplitCell {
+        section: usize,
+        index: usize,
+        row: usize,
+        col: usize,
+    },
+    // Internal only. The JSON envelope is peeled before strict body decoding.
+    #[serde(skip)]
+    Guarded(GuardedIntent),
+}
+
+// Use serde's generated internally tagged codec for every body. An untagged fallback
+// would swallow the original unknown-field / missing-field diagnostic on malformed input.
+impl<'de> Deserialize<'de> for Intent {
+    fn deserialize<D: serde::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
+        Self::deserialize(decoder)
+    }
+}
+
+impl Serialize for Intent {
+    fn serialize<S: serde::Serializer>(&self, encoder: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Guarded(g) => g.serialize(encoder),
+            other => Self::serialize(other, encoder),
+        }
+    }
 }
 
 /// Largest single embedded image we accept, in DECODED bytes (issue 050 — 014 hardening spirit: reject
@@ -1987,6 +2035,7 @@ pub enum Outcome {
     TableGrid(Option<hwp_session::TableGridDto>),
     /// Deterministic document profile (issue #64 D0).
     DocProfile(hwp_session::DocProfileDto),
+    IntentTarget(Precondition),
 }
 
 /// Shape a typed [`Outcome`] into the `{kind, …}` JSON both shells return (`WasmAdapter.applyIntent`
@@ -2055,6 +2104,7 @@ pub fn outcome_to_json(o: &Outcome) -> Value {
         Outcome::TableGrid(grid) => {
             json!({ "kind": "tableGrid", "grid": serde_json::to_value(grid).unwrap_or(Value::Null) })
         }
+        Outcome::IntentTarget(guard) => json!({"kind":"intentTarget", "precondition": guard}),
         Outcome::DocProfile(profile) => {
             json!({ "kind": "docProfile", "profile": serde_json::to_value(profile).unwrap_or(Value::Null) })
         }
@@ -2091,16 +2141,28 @@ pub fn deserialize_intent(value: &Value) -> Result<Intent, String> {
             ));
         }
     }
-    // Strip the envelope field so `deny_unknown_fields` on the tagged Intent doesn't reject it, then
-    // decode the tagged body. `serde_json::from_value` needs an owned Value; clone only the map.
-    let body = if obj.contains_key("intent_version") {
-        let mut m = obj.clone();
-        m.remove("intent_version");
-        Value::Object(m)
-    } else {
-        value.clone()
-    };
-    serde_json::from_value::<Intent>(body).map_err(|e| e.to_string())
+    let mut body = obj.clone();
+    body.remove("intent_version");
+    let guard = body.remove("precondition");
+    if guard.is_some()
+        && !proposal_intent_allowed(
+            body.get("intent")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        )
+    {
+        return Err("precondition requires an edit intent".into());
+    }
+    let command =
+        serde_json::from_value::<Intent>(Value::Object(body)).map_err(|e| e.to_string())?;
+    match guard.filter(|v| !v.is_null()) {
+        Some(v) => Ok(Intent::Guarded(GuardedIntent {
+            command: Box::new(command),
+            precondition: serde_json::from_value(v)
+                .map_err(|e| format!("invalid precondition: {e}"))?,
+        })),
+        None => Ok(command),
+    }
 }
 
 fn proposal_intent_allowed(kind: &str) -> bool {
@@ -2118,6 +2180,8 @@ fn proposal_intent_allowed(kind: &str) -> bool {
             | "SetTableCell"
             | "TableAppendRow"
             | "TableDeleteRows"
+            | "TableMergeCells"
+            | "TableSplitCell"
             | "TableInsertCols"
             | "TableDeleteCols"
             | "SetParagraphText"
@@ -2177,11 +2241,15 @@ fn normalized_intent(value: &Value) -> Result<Value, String> {
     if !proposal_intent_allowed(kind) {
         return Err(format!("intent {kind:?} is unsupported inside Proposal v1"));
     }
-    let mut typed = deserialize_intent(value)?;
+    let mut envelope = deserialize_intent(value)?;
+    let typed = match &mut envelope {
+        Intent::Guarded(g) => g.command.as_mut(),
+        other => other,
+    };
     // AiContent is an authoring DSL, not a second proposal wire format. Parse it now and serialize
     // the typed value back so whitespace, object-key order, and omitted serde defaults cannot alter
     // the Proposal identity. Its compiled ops are then validated immediately on the scratch session.
-    if let Intent::ApplyContent { json } = &mut typed {
+    if let Intent::ApplyContent { json } = typed {
         let raw: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
         let content = hwp_ai::content::parse_content(json).map_err(|e| e.to_string())?;
         let normalized = serde_json::to_value(&content)
@@ -2190,7 +2258,7 @@ fn normalized_intent(value: &Value) -> Result<Value, String> {
         *json = serde_json::to_string(&content)
             .map_err(|e| format!("normalize ApplyContent payload: {e}"))?;
     }
-    if let Intent::ApplyEditScript { json } = &mut typed {
+    if let Intent::ApplyEditScript { json } = typed {
         let raw: Value =
             serde_json::from_str(json).map_err(|e| format!("invalid EditScript: {e}"))?;
         let script: hwp_ai::edit::EditScript =
@@ -2201,7 +2269,7 @@ fn normalized_intent(value: &Value) -> Result<Value, String> {
         *json = serde_json::to_string(&script)
             .map_err(|e| format!("normalize EditScript payload: {e}"))?;
     }
-    serde_json::to_value(typed).map_err(|e| format!("normalize intent {kind}: {e}"))
+    serde_json::to_value(envelope).map_err(|e| format!("normalize intent {kind}: {e}"))
 }
 
 fn proposal_addresses(intents: &[Value]) -> Vec<AffectedAddress> {
@@ -2212,17 +2280,26 @@ fn proposal_addresses(intents: &[Value]) -> Vec<AffectedAddress> {
             .get("section")
             .and_then(Value::as_u64)
             .map(|v| v as usize);
-        let block = intent
+        // Verification compares top-level blocks. A nested table index belongs to the
+        // parent cell, so declare the outermost address actually followed by the op.
+        // SetTableCellRuns uses its flat address for a single step (v0 compatibility).
+        let address = intent
+            .get("path")
+            .and_then(Value::as_array)
+            .filter(|steps| kind != "SetTableCellRuns" || steps.len() >= 2)
+            .and_then(|steps| steps.first())
+            .unwrap_or(intent);
+        let block = address
             .get("block")
-            .or_else(|| intent.get("index"))
-            .or_else(|| intent.get("from"))
+            .or_else(|| address.get("index"))
+            .or_else(|| address.get("from"))
             .and_then(Value::as_u64)
             .map(|v| v as usize);
-        let row = intent
+        let row = address
             .get("row")
             .and_then(Value::as_u64)
             .map(|v| v as usize);
-        let col = intent
+        let col = address
             .get("col")
             .and_then(Value::as_u64)
             .map(|v| v as usize);
@@ -2308,12 +2385,15 @@ fn proposal_risks(intents: &[Value]) -> Vec<String> {
     for intent in intents {
         let kind = intent.get("intent").and_then(Value::as_str).unwrap_or("");
         let risk = match kind {
-            "DeleteBlock" | "DeleteNestedBlock" => Some("destructive-content-removal"),
+            "DeleteBlock" | "DeleteNestedBlock" | "TableDeleteRows" | "TableDeleteCols" => {
+                Some("destructive-content-removal")
+            }
             "Replace" => Some("content-rewrite"),
             "SetPageMargins" => Some("document-reflow"),
             "InsertImage" => Some("embedded-binary"),
             "InsertTableAt" | "InsertParagraphAt" | "InsertChartAt" | "SplitParagraph"
-            | "MergeParagraph" | "MoveBlock" | "MoveImage" => Some("structure-change"),
+            | "MergeParagraph" | "MoveBlock" | "MoveImage" | "TableInsertCols"
+            | "TableMergeCells" | "TableSplitCell" => Some("structure-change"),
             "ApplyContent" => Some("authoring-dsl"),
             "ApplyEditScript" => Some("authoring-dsl"),
             _ => None,
@@ -2349,21 +2429,11 @@ fn canonical_value(value: &Value) -> Value {
 fn proposal_digest(value: &Value) -> Result<String, String> {
     let bytes = serde_json::to_vec(&canonical_value(value))
         .map_err(|e| format!("serialize proposal digest material: {e}"))?;
-    let mut hash = 0xcbf29ce484222325u64;
-    for byte in bytes {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    Ok(format!("fnv1a64:{hash:016x}"))
+    Ok(evidence_hash(&bytes))
 }
 
 fn evidence_hash(bytes: &[u8]) -> String {
-    let mut hash = 0xcbf29ce484222325u64;
-    for byte in bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    format!("fnv1a64:{hash:016x}")
+    Snapshot::digest(|h| h.write(bytes))
 }
 
 fn address_is_declared(address: &AffectedAddress, declared: &[AffectedAddress]) -> bool {
@@ -2379,8 +2449,6 @@ fn semantic_diff_evidence(
     after: &hwp_model::prelude::SemanticDoc,
     declared: &[AffectedAddress],
 ) -> SemanticDiffEvidence {
-    let before_debug = format!("{before:?}");
-    let after_debug = format!("{after:?}");
     let mut changed_addresses = Vec::new();
     let mut unchanged_blocks_checked = 0;
     let sections = before.sections.len().max(after.sections.len());
@@ -2399,10 +2467,10 @@ fn semantic_diff_evidence(
         for block in 0..blocks {
             let before_hash = before_blocks
                 .get(block)
-                .map(|b| evidence_hash(format!("{b:?}").as_bytes()));
+                .map(|b| Snapshot::digest(|h| h.block(b)));
             let after_hash = after_blocks
                 .get(block)
-                .map(|b| evidence_hash(format!("{b:?}").as_bytes()));
+                .map(|b| Snapshot::digest(|h| h.block(b)));
             let address = AffectedAddress {
                 section: Some(section),
                 block: Some(block),
@@ -2422,8 +2490,8 @@ fn semantic_diff_evidence(
         .cloned()
         .collect();
     SemanticDiffEvidence {
-        before_hash: evidence_hash(before_debug.as_bytes()),
-        after_hash: evidence_hash(after_debug.as_bytes()),
+        before_hash: Snapshot::digest(|h| h.document(before)),
+        after_hash: Snapshot::digest(|h| h.document(after)),
         changed_addresses,
         unchanged_blocks_checked,
         unexpected_changes,
@@ -2668,15 +2736,16 @@ pub fn propose_intents_v1(session: &mut Session, values: &[Value]) -> Result<Pro
         .collect::<Result<_, _>>()?;
 
     let mut scratch = Session {
-        doc: Some(EditSession::with_budget(
-            live_doc.clone(),
-            LIVE_UNDO_LIMIT,
-            LIVE_UNDO_MEM_BUDGET,
-        )),
+        document_id: Some(document_id.clone()),
+        // Scratch has no history consumers. Only the final verification needs layout.
+        doc: Some(EditSession::with_limit(live_doc.clone(), 1)),
+        defer_pages: true,
         ..Session::default()
     };
     for (index, intent) in normalized.iter().enumerate() {
-        apply_intent_json(&mut scratch, intent)
+        // A proposal has one live base revision. Resolve content on the successive scratch states.
+        deserialize_intent(intent)
+            .and_then(|i| apply_at_revision(&mut scratch, i, base_revision))
             .map_err(|e| format!("proposal scratch intent[{index}] failed: {e}"))?;
     }
     let scratch_session = scratch.doc.take().expect("scratch document installed");
@@ -2972,7 +3041,29 @@ pub fn undo_stats(session: &Session) -> Result<(usize, usize), String> {
 
 /// Apply a typed [`Intent`] against the session, returning a typed [`Outcome`] (no string parsing).
 pub fn apply_intent(session: &mut Session, intent: Intent) -> Result<Outcome, String> {
+    let revision = session.doc.as_ref().map_or(0, EditSession::revision);
+    apply_at_revision(session, intent, revision)
+}
+
+fn apply_at_revision(
+    session: &mut Session,
+    intent: Intent,
+    revision: u64,
+) -> Result<Outcome, String> {
     match intent {
+        Intent::Guarded(guard) => {
+            session.doc.as_ref().ok_or("no document open")?;
+            let command = guard.check(session, revision)?;
+            apply_intent(session, command)
+        }
+        Intent::InspectIntent { command } => {
+            // Refresh an existing guard without executing the command.
+            let cmd = match deserialize_intent(&command)? {
+                Intent::Guarded(g) => *g.command,
+                plain => plain,
+            };
+            Ok(Outcome::IntentTarget(precondition::inspect(session, &cmd)?))
+        }
         Intent::Open { path } => {
             let i = do_open(session, &path)?;
             Ok(Outcome::Opened {
@@ -3245,6 +3336,52 @@ pub fn apply_intent(session: &mut Session, intent: Intent) -> Result<Outcome, St
             do_set_table_cell(session, section, index, row, col, &text)?;
             let pages = page_count_u32(session).unwrap_or(0);
             Ok(Outcome::Edited { pages })
+        }
+        Intent::TableMergeCells {
+            section,
+            index,
+            r0,
+            c0,
+            r1,
+            c1,
+        } => {
+            session
+                .doc
+                .as_mut()
+                .ok_or("no document open")?
+                .do_op(&hwp_ops::Op::TableMergeCells {
+                    section,
+                    index,
+                    r0,
+                    c0,
+                    r1,
+                    c1,
+                })
+                .map_err(|e| e.to_string())?;
+            Ok(Outcome::Edited {
+                pages: page_count_u32(session).unwrap_or(0),
+            })
+        }
+        Intent::TableSplitCell {
+            section,
+            index,
+            row,
+            col,
+        } => {
+            session
+                .doc
+                .as_mut()
+                .ok_or("no document open")?
+                .do_op(&hwp_ops::Op::TableSplitCell {
+                    section,
+                    index,
+                    row,
+                    col,
+                })
+                .map_err(|e| e.to_string())?;
+            Ok(Outcome::Edited {
+                pages: page_count_u32(session).unwrap_or(0),
+            })
         }
         Intent::TableDeleteRows {
             section,

@@ -523,12 +523,16 @@ fn nested_table_props_through_path() {
         (bi, ii)
     };
     let path = json!([{"block": bi, "row": 0, "col": 0}]);
-    apply(
-        &mut s,
-        json!({"intent": "SetTableProps", "section": 0, "path": path, "index": inner_index,
-               "page_break": "none", "treat_as_char": true}),
-    )
-    .expect("nested apply");
+    let mut command = json!({"intent": "SetTableProps", "section": 0, "path": path,
+        "index": inner_index, "page_break": "none", "treat_as_char": true});
+    let read =
+        apply_intent_json(&mut s, &json!({"intent":"InspectIntent","command":command})).unwrap();
+    command["precondition"] = hwp_mcp::outcome_to_json(&read)["precondition"].clone();
+    let proposal = hwp_mcp::propose_intents_v1(&mut s, &[command.clone()]).unwrap();
+    assert_eq!(proposal.affected_addresses[0].block, Some(bi));
+    assert_eq!(proposal.affected_addresses[0].row, Some(0));
+    assert!(proposal.verification.semantic.unexpected_changes.is_empty());
+    apply(&mut s, command).expect("nested apply");
     let sec1 = part(&export(&s), SEC);
     assert_eq!(
         attr(&tbl_open(&sec1, "777"), "pageBreak").as_deref(),

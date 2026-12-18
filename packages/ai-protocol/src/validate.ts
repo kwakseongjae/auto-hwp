@@ -1,4 +1,5 @@
-import { DEFAULT_ALLOWED_INTENTS } from "./prompt.js";
+import { orderedIntents } from "./prompt.js";
+import { validators } from "./intent.generated.js";
 import { DEFAULT_LIMITS, type Anchor, type Attachment, type Citation, type EditRequest, type Intent, type RequestLimits } from "./types.js";
 
 /// Request + response validation (SDK-LAYERS: "validateResponse(json) — 화이트리스트+스키마 검증"). PROMOTED
@@ -257,7 +258,7 @@ export interface ValidateResponseOptions {
  *  text (which it runs through `extractJsonArray` first). Keeps only well-formed, internally-tagged
  *  objects whose `intent` is in the allowed set; drops (and reports via `onDrop`) everything else. */
 export function validateResponse(input: unknown, opts: ValidateResponseOptions = {}): Intent[] {
-  const allowed = new Set(opts.allowedIntents ?? DEFAULT_ALLOWED_INTENTS);
+  const allowed = new Set(orderedIntents(opts));
   const candidates = typeof input === "string" ? extractJsonArray(input) : input;
   if (!Array.isArray(candidates)) return [];
   const out: Intent[] = [];
@@ -265,7 +266,9 @@ export function validateResponse(input: unknown, opts: ValidateResponseOptions =
     if (c && typeof c === "object" && typeof (c as { intent?: unknown }).intent === "string") {
       const intent = (c as { intent: string }).intent;
       if (allowed.has(intent)) {
-        out.push(c as Intent);
+        const error = validators[intent](c, intent);
+        if (error) opts.onDrop?.("dropped invalid intent at " + error);
+        else out.push(c as Intent);
       } else {
         opts.onDrop?.(`dropped non-whitelisted intent: ${intent}`);
       }

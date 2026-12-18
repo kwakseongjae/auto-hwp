@@ -1,5 +1,15 @@
 # CURRENT STATE — 단일 복원 지점
 
+- 2026-12-19 · **#662 PR #666 검수 8건 보완** (`feat/662-intent-schema`, `8ba8d35` 위 미커밋).
+  · 기본 19종과 구조 28종 유지, 명시 선택 37종으로 확장. 부분집합 안내와 선택 키 undefined 회귀 시험 추가. AI 73건 통과, undefined 사고 주입 실패 후 cmp 복구.
+  · 사전 조건과 제안 검증에 구조 해시 적용. 위치·범위별 요약, 내부 플래그 무시, 바이너리 변경 감지, 미오픈 오류 회귀 등 intent_662 7건 통과.
+  · 256회 삽입 위치 조회의 해시 입력량 일정. workspace 1,265/0/5, MCP PDF 194/0/2, clippy·fmt·스키마·WASM·JS 886 통과. 조판 8/18/24, 오라클 82건 변화 0.
+  · 별도 typecheck는 미변경 editor-core와 react의 테스트 코드에서 기존 오류가 남는다. 다음은 리드 검토·커밋 및 PR #666 갱신.
+- 2026-12-19 · **#662 Intent v0 단일 원천** (`feat/662-intent-schema`, `df4243e` 위 미커밋).
+  · Rust 타입 → JSON Schema 60종 → AI 설명·검증기. 기본 19종, `STRUCTURAL_ALLOWED_INTENTS`로 9종 추가. 편집 37종은 선택 사전 조건과 `InspectIntent` 지원.
+  · `TableMergeCells`는 왼쪽 위 외 빈 단위 칸만 병합한다. `TableSplitCell`은 원점 내용을 유지한다. HWPX 재열기·조판·undo 검증, 중첩 표 제안 주소 보정.
+  · workspace 1,261 통과/5 무시, JS 1,162 통과, clippy·fmt·WASM·조판 8/18/24·오라클 82건 변화 0. 생성물 검사 사고 주입 exit 1, 복구 cmp·재검사 통과.
+  · 다음은 리드 검토·커밋. `node scripts/generate-intent-schema.mjs --check`로 계약을 재검사한다.
 - 2026-12-19 · **#661 PR #665 Neon 지적 5건 보완 완료** · `feat/661-form-ir` · `6dada79` 위 미커밋·미푸시.
   · 기본 모양과 원본 ID 구분, 구역별 XML 속성 캐시, 격자 할당 전 범위·면적 검사, wasm view 선검사를 반영했다. 단일·누적 예산과 깊이 8/9, 파생 문단의 원본 글머리표 유지 등 FormIR 9/9 통과.
   · ID 충돌 사고 주입은 문단 16과 `live:0`의 차이로 실패(exit 101), 복사본 복구·cmp 일치 후 통과. 깨진 격자에서도 잘못된 view 오류가 먼저 나온다.

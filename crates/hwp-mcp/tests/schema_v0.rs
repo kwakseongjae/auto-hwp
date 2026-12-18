@@ -374,6 +374,21 @@ fn examples() -> Vec<Example> {
             r#"{"intent":"TableGrid","section":0,"block":1}"#,
             DeserializeOnly,
         ),
+        e(
+            "TableMergeCells",
+            r#"{"intent":"TableMergeCells","section":0,"index":1,"r0":0,"c0":0,"r1":1,"c1":1}"#,
+            DeserializeOnly,
+        ),
+        e(
+            "TableSplitCell",
+            r#"{"intent":"TableSplitCell","section":0,"index":1,"row":0,"col":0}"#,
+            DeserializeOnly,
+        ),
+        e(
+            "InspectIntent",
+            r#"{"intent":"InspectIntent","command":{"intent":"TableAppendRow","section":0,"index":1}}"#,
+            DeserializeOnly,
+        ),
         e("DocProfile", r#"{"intent":"DocProfile"}"#, DeserializeOnly),
     ]
 }
@@ -397,7 +412,7 @@ fn de_err(v: Value) -> String {
 fn every_intent_variant_has_a_documented_example() {
     assert_eq!(
         examples().len(),
-        57,
+        60,
         "one JSON example per Intent variant (see INTENT-SCHEMA.md)"
     );
 }

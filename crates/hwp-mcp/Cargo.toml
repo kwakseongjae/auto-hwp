@@ -19,6 +19,7 @@ name = "hwp_mcp"
 path = "src/lib.rs"
 
 [features]
+intent-schema = ["dep:schemars", "hwp-ops/intent-schema"]
 # `http` is on by default so every existing native consumer (viewer / mcp binary) is unchanged; the
 # wasm edit lane (issue 017) is the only caller that opts out via `default-features = false`.
 default = ["http"]
@@ -36,6 +37,7 @@ rhwp = ["hwp-core/rhwp", "dep:hwp-hwp5-patch"]
 pdf = ["hwp-session/pdf", "hwp-session/shaper"]
 
 [dependencies]
+schemars = { version = "0.8", optional = true }
 hwp-model = { workspace = true }
 hwp-ops = { workspace = true }
 hwp-ai = { workspace = true }
@@ -74,3 +76,7 @@ hwp-hwpx = { workspace = true }
 base64 = "0.21"
 # pool_shape_identity: rebuilds a corpus package with variant header entries (dev-only).
 zip = { workspace = true }
+
+[[example]]
+name = "intent_schema"
+required-features = ["intent-schema"]

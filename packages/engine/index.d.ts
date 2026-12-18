@@ -434,8 +434,21 @@ export interface UndoStats {
   bytes: number;
 }
 
+/** Copy a snapshot from InspectIntent to the edit's optional precondition field. */
+export interface IntentPrecondition {
+  revision?: number | null;
+  target_id?: string | null;
+  expect?: {
+    text?: string | null;
+    rows?: number | null;
+    cols?: number | null;
+    digest?: string | null;
+  } | null;
+}
+
 /** Tagged result of applyIntent (Intent schema v0). `kind` discriminates the payload. */
 export type Outcome =
+  | { kind: 'intentTarget'; precondition: IntentPrecondition }
   | { kind: 'opened'; format: string; editable: boolean; sections: number }
   | { kind: 'pageCount'; pages: number }
   | { kind: 'rendered'; svg: string }

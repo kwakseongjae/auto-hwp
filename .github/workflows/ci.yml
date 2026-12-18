@@ -100,6 +100,12 @@ jobs:
             scripts/tests/desktop-release-manifest.test.mjs
       - name: release e2e gate contract (#549)
         run: node --test scripts/tests/e2e-gate.test.mjs
+      - name: Intent v0 schema and AI protocol (#662)
+        run: |
+          node scripts/generate-intent-schema.mjs --check
+          npm --prefix packages/ai-protocol ci
+          npm --prefix packages/ai-protocol run typecheck
+          npm --prefix packages/ai-protocol test
       - name: AI-native recorded task suite (issue 106)
         run: |
           node scripts/generate-ai-task-fixtures.mjs --check
