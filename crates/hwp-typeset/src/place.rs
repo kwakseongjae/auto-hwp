@@ -8915,6 +8915,7 @@ mod tests {
         let mut clean = n_row_table(2);
         clean.split_over_tall_cells = true;
         mark_clean_hwpx(&mut clean);
+        clean.cells[1].blocks = vec![Block::Paragraph(para(""))];
 
         assert_eq!(
             height(&clean, 14_100.0, 15_900.0),
@@ -8922,8 +8923,17 @@ mod tests {
             "an auto-height last row may consume a safe page-foot remainder"
         );
         assert_eq!(
-            height(&clean, 99_800.0, 100_000.0),
-            2_000.0,
+            crate::page_end_last_row_height(
+                &clean,
+                1,
+                &[2_000.0, 400.0],
+                99_800.0,
+                100_000.0,
+                60_000.0,
+                &doc,
+                &ApproxFontMetrics,
+            ),
+            400.0,
             "an auto-height row may not collapse below CELL_PAD"
         );
         assert_eq!(
@@ -8960,6 +8970,39 @@ mod tests {
         for (reason, table) in edited {
             assert_eq!(height(&table, 14_100.0, 15_900.0), 2_000.0, "{reason}");
         }
+    }
+
+    #[test]
+    fn page_end_auto_height_trim_retains_half_the_original_height() {
+        let doc = doc_with_page(Vec::new(), 100_000);
+        let rows = vec![2_000.0; 2];
+        let mut clean = n_row_table(2);
+        clean.split_over_tall_cells = true;
+        mark_clean_hwpx(&mut clean);
+        clean.cells[1].blocks = vec![Block::Paragraph(para(""))];
+
+        let height = |remaining: f64| {
+            crate::page_end_last_row_height(
+                &clean,
+                1,
+                &rows,
+                100_000.0 - remaining,
+                100_000.0,
+                60_000.0,
+                &doc,
+                &ApproxFontMetrics,
+            )
+        };
+        assert_eq!(
+            height(800.0),
+            2_000.0,
+            "an empty form row may not collapse to 40% of its original height"
+        );
+        assert_eq!(
+            height(1_000.0),
+            1_000.0,
+            "exactly half the original height remains eligible"
+        );
     }
 
     #[test]
@@ -9053,8 +9096,20 @@ mod tests {
         source_split.cells[1].source_page_segments = 2;
         assert_eq!(height(&source_split), 2_000.0, "source page split");
 
-        let mut nested = fixed;
-        nested.cells[1].blocks.push(Block::Table(n_row_table(1)));
+        let mut nested = n_row_table(2);
+        nested.split_over_tall_cells = true;
+        mark_clean_hwpx(&mut nested);
+        nested.cells[1].blocks = vec![Block::Table(n_row_table(1))];
+        assert!(
+            !cell_hides_page_end_ink(
+                &nested.cells[1].blocks,
+                &doc,
+                60_000.0,
+                &ApproxFontMetrics,
+                1_800.0,
+            ),
+            "the nested-table scope guard, not the ink predicate, must reject this trim"
+        );
         assert_eq!(height(&nested), 2_000.0, "mixed nested-table cell");
     }
 

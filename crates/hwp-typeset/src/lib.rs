@@ -2420,9 +2420,9 @@ pub(crate) fn page_end_last_row_height(
         }
     } else {
         // An auto-height row may use the page-foot remainder, but never collapse below the shared
-        // minimum vertical cell padding. This prevents a small (<=3% body) overflow from flattening
-        // a 1,500–2,000-HU empty form row into a nearly zero-height rule.
-        if remaining < CELL_PAD {
+        // minimum vertical cell padding or half its original height. This prevents a small (<=3%
+        // body) overflow from flattening a 1,500–2,000-HU empty form row into a 2.8pt rule.
+        if remaining < CELL_PAD.max(original * 0.5) {
             return original;
         }
         remaining
