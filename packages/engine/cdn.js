@@ -26,7 +26,7 @@ export const ENGINE_VERSION = '0.0.30';
  *  reports the COMPRESSED byte count in `Content-Length` while `response.body` yields DECOMPRESSED
  *  bytes, so the header cannot be the denominator (progress is then flagged `estimated`).
  *  `scripts/build-wasm.mjs` warns when the local artifact drifts from this number. */
-export const WASM_BYTES = 8887726;
+export const WASM_BYTES = 8971072;
 
 const CDN_ORIGIN = 'https://cdn.jsdelivr.net';
 
