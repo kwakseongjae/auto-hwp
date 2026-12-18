@@ -223,22 +223,29 @@ fn borders(edges: [Option<CellEdge>; 4]) -> Borders {
     })
 }
 
-fn style_id(pool: &BTreeMap<usize, u64>, index: usize, original: Option<&str>) -> String {
+fn style_id<T>(
+    pool: &BTreeMap<usize, u64>,
+    header: &BTreeMap<u64, T>,
+    index: usize,
+    original: Option<&str>,
+) -> String {
+    if pool.is_empty() {
+        return index.to_string();
+    }
     if let Some(id) = pool.get(&index) {
         return id.to_string();
     }
-    // Unresolved source refs are retained on index 0. An edited shape at
-    // another index must never alias the run's former XML ref.
+    // Index 0 can mean an unresolved source ref or a reset to the default
+    // shape. A stale ref after a reset must not shadow a real XML style.
     if index == 0 {
         if let Some(id) = original.and_then(|id| id.trim().parse::<u64>().ok()) {
-            return id.to_string();
+            // The parser interns only referenced entries from the full header.
+            if !header.contains_key(&id) && !pool.values().any(|&v| v == id) {
+                return id.to_string();
+            }
         }
     }
-    if pool.is_empty() {
-        index.to_string()
-    } else {
-        format!("live:{index}")
-    }
+    format!("live:{index}")
 }
 
 struct Projection<'a> {
@@ -246,13 +253,19 @@ struct Projection<'a> {
     headings: BTreeMap<u64, form::Heading>,
     styles: Styles,
     formats: HashMap<Vec<u8>, usize>,
+    cell_attrs: HashMap<Option<(usize, usize)>, form::CellAttrs>,
     remaining_slots: usize,
 }
 
 impl Projection<'_> {
     fn paragraph(&mut self, p: &Paragraph) -> FormParagraph {
         let doc = self.doc;
-        let style_ref = style_id(&doc.hwpx_pool_para_ids, p.para_shape, p.para_ref.as_deref());
+        let style_ref = style_id(
+            &doc.hwpx_pool_para_ids,
+            &doc.header_pools.para,
+            p.para_shape,
+            p.para_ref.as_deref(),
+        );
         self.styles
             .paragraphs
             .entry(style_ref.clone())
@@ -305,6 +318,7 @@ impl Projection<'_> {
         let doc = self.doc;
         let style_ref = style_id(
             &doc.hwpx_pool_char_ids,
+            &doc.header_pools.char,
             run.char_shape,
             run.char_ref.as_deref(),
         );
@@ -378,10 +392,35 @@ impl Projection<'_> {
         }
         // Reject hostile dimensions before allocating a dense view (including
         // the cumulative cost of nested tables).
-        self.remaining_slots = rows
-            .checked_mul(cols)
-            .and_then(|n| self.remaining_slots.checked_sub(n))
-            .ok_or_else(|| Error::Other(format!("form slot budget exceeded at {id}")))?;
+        let budget = || Error::Other(format!("form slot budget exceeded at {id}"));
+        let slots = rows.checked_mul(cols).ok_or_else(budget)?;
+        self.remaining_slots = self.remaining_slots.checked_sub(slots).ok_or_else(budget)?;
+
+        // Reject sparse or out-of-bounds grids before allocating even the row
+        // metadata. Equal area alone cannot rule out an overlap masking a hole.
+        let active = t
+            .cells
+            .iter()
+            .filter(|c| c.active)
+            .map(|c| (c, c.row_span.max(1), c.col_span.max(1)));
+        let mut area = 0usize;
+        for (c, height, width) in active.clone() {
+            if c.row.checked_add(height).is_none_or(|end| end > rows)
+                || c.col.checked_add(width).is_none_or(|end| end > cols)
+            {
+                return Err(invalid());
+            }
+            area = height
+                .checked_mul(width)
+                .and_then(|n| area.checked_add(n))
+                .ok_or_else(invalid)?;
+            if area > slots {
+                return Err(Error::Other(format!("overlap in grid at {id}")));
+            }
+        }
+        if area < slots {
+            return Err(Error::Other(format!("hole in grid at {id}")));
+        }
         let mut grid = vec![vec![None; cols]; rows];
         let mut cells = Vec::new();
         let row_heights: Vec<_> = (0..rows)
@@ -397,17 +436,9 @@ impl Projection<'_> {
                 }
             })
             .collect();
-        for c in t.cells.iter().filter(|c| c.active) {
+        for (c, row_span, col_span) in active {
             let (row, col) = (c.row, c.col);
-            let (row_span, col_span) = (c.row_span.max(1), c.col_span.max(1));
-            let bottom = row
-                .checked_add(row_span)
-                .filter(|&v| v <= rows)
-                .ok_or_else(invalid)?;
-            let right = col
-                .checked_add(col_span)
-                .filter(|&v| v <= cols)
-                .ok_or_else(invalid)?;
+            let (bottom, right) = (row + row_span, col + col_span);
             for line in &mut grid[row..bottom] {
                 for slot in &mut line[col..right] {
                     if slot.replace(Slot::Covered([row, col])).is_some() {
@@ -416,7 +447,11 @@ impl Projection<'_> {
                 }
             }
             grid[row][col] = Some(Slot::Active(cells.len()));
-            let attrs = form::cell_attrs(section, c);
+            let attrs = self
+                .cell_attrs
+                .entry(c.src_span.or(c.template_span))
+                .or_insert_with(|| form::cell_attrs(section, c));
+            let (header, source_height) = (attrs.header, attrs.height);
             let format = CellFormat {
                 border_fill_ref: attrs.border_fill,
                 borders: borders(c.borders),
@@ -424,7 +459,7 @@ impl Projection<'_> {
                 background: c.shade_color.map(|color| color.to_hex()),
                 background_image: c.fill_image.is_some(),
                 padding: c.padding.or(t.padding),
-                vertical_align: attrs.vertical_align,
+                vertical_align: attrs.vertical_align.clone(),
             };
             let key = serde_json::to_vec(&format).map_err(|e| Error::Serialize(e.to_string()))?;
             let format_ref = *self.formats.entry(key).or_insert_with(|| {
@@ -452,7 +487,7 @@ impl Projection<'_> {
             let height = if t.row_heights_edited || t.structure_edited {
                 None
             } else {
-                attrs.height
+                source_height
             }
             .or_else(|| {
                 row_heights[row..bottom]
@@ -466,7 +501,7 @@ impl Projection<'_> {
                 col_span,
                 width,
                 height,
-                header: attrs.header,
+                header,
                 format_ref,
                 blocks,
             });
@@ -526,10 +561,13 @@ pub fn read(doc: &SemanticDoc) -> Result<HwpFormIR> {
         headings: form::headings(doc),
         styles: Styles::default(),
         formats: HashMap::new(),
+        cell_attrs: HashMap::new(),
         remaining_slots: 1_000_000,
     };
     let mut sections = Vec::new();
     for (section, sec) in doc.sections.iter().enumerate() {
+        // Span offsets address this section's XML, including shared templates.
+        projection.cell_attrs.clear();
         let p = &sec.page;
         let page = Page {
             width: p.width,

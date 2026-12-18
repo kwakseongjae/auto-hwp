@@ -769,12 +769,14 @@ impl HwpDoc {
     /// Read-only HwpFormIR v1. The JS facade parses JSON and passes HTML through.
     #[wasm_bindgen(js_name = formIR)]
     pub fn form_ir(&self, view: Option<String>) -> Result<String, JsValue> {
-        let ir = hwp_session::form_ir::read(self.doc()?)
-            .map_err(|e| js_err("form_ir", &e.to_string()))?;
+        // Only project the document once the requested view is known to be valid.
+        let read = || {
+            hwp_session::form_ir::read(self.doc()?).map_err(|e| js_err("form_ir", &e.to_string()))
+        };
         match view.as_deref().unwrap_or("full") {
-            "full" => serde_json::to_string(&ir),
-            "ai" => ir.ai_json(),
-            "html" => return Ok(ir.html()),
+            "full" => serde_json::to_string(&read()?),
+            "ai" => read()?.ai_json(),
+            "html" => return Ok(read()?.html()),
             _ => return Err(js_err("form_ir", "expected full, ai or html")),
         }
         .map_err(|e| js_err("serialize", &e.to_string()))

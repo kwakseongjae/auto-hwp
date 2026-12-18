@@ -207,26 +207,211 @@ fn twenty_documents_roundtrip_text_refs_and_exact_coverage() {
     }
 }
 
+fn one_cell(rows: usize, cols: usize) -> Table {
+    Table {
+        rows,
+        cols,
+        cells: vec![Cell {
+            row_span: rows,
+            col_span: cols,
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
+fn tables(tables: Vec<Table>) -> SemanticDoc {
+    SemanticDoc {
+        sections: vec![Section {
+            blocks: tables.into_iter().map(Block::Table).collect(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
+fn assert_grid_error(doc: SemanticDoc, expected: &str) {
+    let Error::Other(message) = read(&doc).unwrap_err() else {
+        panic!("expected grid error: {expected}");
+    };
+    assert_eq!(message, expected);
+}
+
 #[test]
-fn rejects_holes_overlaps_out_of_bounds_and_excessive_grids() {
-    let doc = open(DOCUMENTS[0]);
-    for mode in 0..4 {
-        let mut bad = doc.clone();
-        let t = bad.sections[0]
-            .blocks
-            .iter_mut()
-            .find_map(|b| match b {
-                Block::Table(t) => Some(t),
-                _ => None,
-            })
-            .unwrap();
-        match mode {
-            0 => t.cells[0].active = false,
-            1 => t.cells.push(t.cells[0].clone()),
-            2 => t.cells[0].row_span = usize::MAX,
-            _ => t.cols = usize::MAX,
+fn rejects_holes_overlaps_and_invalid_bounds() {
+    let mut sparse = one_cell(1_000_000, 1);
+    sparse.cells[0].row_span = 1;
+    assert_grid_error(tables(vec![sparse]), "hole in grid at s0/b0");
+
+    let mut t = one_cell(1, 1);
+    t.cells[0].active = false;
+    assert_grid_error(tables(vec![t.clone()]), "hole in grid at s0/b0");
+    t.cells[0].active = true;
+    t.cells.push(Cell::default());
+    assert_grid_error(tables(vec![t.clone()]), "overlap in grid at s0/b0");
+    // Equal total area, but the two origins coincide and column 1 is empty.
+    t.cols = 2;
+    assert_grid_error(tables(vec![t]), "overlap at s0/b0/r0c0");
+
+    for (rows, cols) in [(0, 1), (1, 0)] {
+        // No cells: the bounds check must not mask a missing dimension guard.
+        let empty = Table {
+            rows,
+            cols,
+            ..Default::default()
+        };
+        assert_grid_error(tables(vec![empty]), "invalid form grid at s0/b0");
+    }
+    for (row, col) in [(1, 0), (0, 1), (usize::MAX, 0), (0, usize::MAX)] {
+        let mut t = one_cell(1, 1);
+        t.cells[0].row = row;
+        t.cells[0].col = col;
+        assert_grid_error(tables(vec![t]), "invalid form grid at s0/b0");
+    }
+}
+
+#[test]
+fn slot_budget_checks_overflow_single_and_cumulative_expansion() {
+    for (rows, cols) in [(2, usize::MAX), (1000, 1001)] {
+        assert_grid_error(
+            tables(vec![one_cell(rows, cols)]),
+            "form slot budget exceeded at s0/b0",
+        );
+    }
+    // Each table fits on its own. The second exceeds the remaining budget by one.
+    assert_grid_error(
+        tables(vec![one_cell(1, 1), one_cell(1000, 1000)]),
+        "form slot budget exceeded at s0/b1",
+    );
+}
+
+#[test]
+fn nesting_accepts_eight_tables_and_rejects_the_ninth() {
+    fn nested(depth: usize) -> Table {
+        let mut table = one_cell(1, 1);
+        if depth > 1 {
+            table.cells[0].blocks.push(Block::Table(nested(depth - 1)));
         }
-        assert!(read(&bad).is_err());
+        table
+    }
+    read(&tables(vec![nested(8)])).unwrap();
+    assert_grid_error(
+        tables(vec![nested(9)]),
+        &format!("invalid form grid at s0/b0{}", "/r0c0/b0".repeat(8)),
+    );
+}
+
+#[test]
+fn reset_shapes_do_not_shadow_original_ids() {
+    let mut doc = open(DOCUMENTS[0]);
+    let before = read(&doc).unwrap();
+    let Block::Table(t) = &mut doc.sections[0].blocks[6] else {
+        unreachable!()
+    };
+    let blocks = &mut t.cells[0].blocks;
+    let Block::Paragraph(mut reset) = blocks[0].clone() else {
+        unreachable!()
+    };
+    assert_eq!(reset.para_ref.as_deref(), Some("16"));
+    assert_eq!(reset.runs[0].char_ref.as_deref(), Some("0"));
+    reset.para_shape = 0;
+    reset.runs[0].char_shape = 0;
+    // Visit the reset before the normal paragraph so a collision poisons the pool.
+    blocks.insert(0, Block::Paragraph(reset.clone()));
+    // Header-only styles are known even if no source paragraph used them.
+    assert!(doc.header_pools.para.contains_key(&4));
+    assert!(!doc.hwpx_pool_para_ids.values().any(|&id| id == 4));
+    reset.para_ref = Some("4".into());
+    blocks.push(Block::Paragraph(reset.clone()));
+    reset.para_ref = Some("999999".into());
+    reset.runs[0].char_ref = Some("999999".into());
+    blocks.push(Block::Paragraph(reset));
+
+    let ir = read(&doc).unwrap();
+    let refs = |ir: &HwpFormIR, index: usize, para: &str, run: &str| {
+        let CellBlock::Paragraph(p) = &ir.sections[0].tables[0].cells[0].blocks[index] else {
+            unreachable!()
+        };
+        assert_eq!(p.style_ref, para);
+        assert_eq!(p.runs[0].style_ref, run);
+    };
+    refs(&ir, 0, "live:0", "live:0");
+    refs(&ir, 1, "16", "0");
+    refs(&ir, 2, "live:0", "live:0");
+    refs(&ir, 3, "999999", "999999");
+    assert_eq!(ir.styles.characters["0"], before.styles.characters["0"]);
+    assert_eq!(ir.styles.paragraphs["16"], before.styles.paragraphs["16"]);
+
+    // Without XML pools stale references cannot replace numeric model indices.
+    doc.hwpx_pool_para_ids.clear();
+    doc.hwpx_pool_char_ids.clear();
+    refs(&read(&doc).unwrap(), 3, "0", "0");
+}
+
+#[test]
+fn derived_paragraph_retains_base_bullet_under_a_live_id() {
+    let mut doc = open(DOCUMENTS[1]);
+    let base = doc
+        .hwpx_pool_para_ids
+        .iter()
+        .find_map(|(&index, &id)| (id == 10).then_some(index))
+        .unwrap();
+    let patch = ParaShapePatch {
+        keep_with_next: Some(!doc.para_shapes[base].keep_with_next),
+        ..Default::default()
+    };
+    let index = doc.para_shapes.len();
+    doc.para_shapes.push(patch.apply(&doc.para_shapes[base]));
+    doc.para_shape_derived
+        .insert(index, ParaShapeDerivation { base, patch });
+    let mut t = one_cell(1, 1);
+    for para_shape in [index, base] {
+        t.cells[0].blocks.push(Block::Paragraph(Paragraph {
+            para_shape,
+            para_ref: Some("10".into()),
+            ..Default::default()
+        }));
+    }
+    doc.sections[0].blocks = vec![Block::Table(t)];
+    let ir = read(&doc).unwrap();
+    let original = &ir.styles.paragraphs["10"];
+    let derived = &ir.styles.paragraphs[&format!("live:{index}")];
+    assert_ne!(derived.keep_with_next, original.keep_with_next);
+    assert_eq!(
+        original.heading,
+        Some(Heading {
+            kind: "BULLET".into(),
+            id: 3,
+            level: Some(3)
+        })
+    );
+    assert_eq!(derived.heading, original.heading);
+}
+
+#[test]
+fn shared_cell_templates_are_scoped_to_section_xml() {
+    let mut doc = SemanticDoc::default();
+    for height in [123, 456] {
+        let raw = format!(r#"<hp:tc><hp:cellSz height="{height}"/></hp:tc>"#).into_bytes();
+        let span = Some((0, raw.len()));
+        let mut t = one_cell(1, 1);
+        t.cols = 2;
+        t.cells[0].src_span = span;
+        t.cells.push(Cell {
+            col: 1,
+            template_span: span,
+            ..Default::default()
+        });
+        let mut section = Section::default();
+        section.provenance.raw = Some(raw);
+        section.blocks.push(Block::Table(t));
+        doc.sections.push(section);
+    }
+    let ir = read(&doc).unwrap();
+    for (section, height) in ir.sections.iter().zip([123, 456]) {
+        let cells = &section.tables[0].cells;
+        assert_eq!(cells[0].height, Some(height));
+        assert_eq!(cells[1].height, Some(height));
     }
 }
 
