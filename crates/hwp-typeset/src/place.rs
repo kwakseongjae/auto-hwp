@@ -64,7 +64,8 @@ pub struct PlacedGlyph {
     pub origin: PlacedGlyphOrigin,
     /// Drawing-only horizontal scale factor anchored at the glyph's left edge `x` (#618, #655).
     /// It combines the run's 장평, stored-line fit, and (for a wider substituted face) its slot/real
-    /// correction clamped at 0.70. Layout, carets, hit-testing, selection, and underlines keep using
+    /// correction clamped at 0.70. Tight Hangul can also be limited by its ink edge (#667).
+    /// Layout, carets, hit-testing, selection, and underlines keep using
     /// the separately computed logical `x` and advance.
     pub scale_x: f64,
     /// Drawing-only horizontal offset (HWPUNIT) of the glyph's drawn ORIGIN from `x` (#638). `0.0` for
@@ -4353,12 +4354,7 @@ struct GlyphInfo {
     /// Exact metric selection key. This is resolved once with the same family substitution as the
     /// display face, keeping the line breaker and positioned glyph advances in lockstep.
     metric_font: FontKey,
-    /// 장평 (width scale, default 1.0) + 자간 (letter gap as a fraction of the EM, default 0.0), resolved
-    /// from the run's char shape per the glyph's script. The DRAWN advance must apply these so glyphs
-    /// sit where the line-breaker (which now scales advances) computed — else a compressed run renders
-    /// ~10% too wide and overflows its column.
-    ratio: f64,
-    spacing_em: f64,
+    spacing: crate::GlyphSpacing,
     /// Old-hangul jamo cluster to draw instead of `ch` (issue 062-2), else `None`. See [`PlacedGlyph::cluster`].
     cluster: Option<String>,
 }
@@ -4395,13 +4391,10 @@ impl ParagraphAtom<'_> {
 
     fn advance(&self, fonts: &dyn FontMetricsProvider) -> f64 {
         match self {
-            Self::Glyph(glyph) => {
-                // Never negative: a negative 자간 on a narrow blank (U+3000 · U+2007 at 0.239 em) would
-                // otherwise walk the pen backwards (#638).
-                (fonts.advance_width(&glyph.metric_font, glyph.ch, glyph.size as i32) * glyph.ratio
-                    + glyph.spacing_em * glyph.size)
-                    .max(0.0)
-            }
+            Self::Glyph(glyph) => glyph.spacing.advance(
+                fonts.advance_width(&glyph.metric_font, glyph.ch, glyph.size as i32),
+                glyph.size,
+            ),
             Self::Object {
                 width,
                 treat_as_char,
@@ -4428,7 +4421,7 @@ fn glyph_paints(ch: char) -> bool {
 /// A 명조 substitute draws `【` with its ink in the right half of a ~1 EM advance (ink x ≈ 0.57–0.90 EM), so
 /// in the 0.508 EM slot the ink would land on the next glyph.
 ///
-/// The ink must end within `(table × 장평 + min(자간, 0) × EM) × fit` of the slot start. The measured ink
+/// The ink must end within `min(advance, table × 장평) × fit` of the slot start. The measured ink
 /// bounds are scaled by the same `장평 × fit` that [`PlacedGlyph::scale_x`] applies to the outline; otherwise
 /// a narrowed glyph would be pulled as though its ink were still 100% wide. A negative 자간 cuts the boundary
 /// back because the next glyph starts there. A positive 자간 is the empty gap after the glyph, so the ink
@@ -4448,8 +4441,12 @@ fn ink_pull_dx(glyph: &GlyphInfo, fonts: &dyn FontMetricsProvider, fit: f64) -> 
     if !(table.is_finite() && table > 0.0 && table < glyph.size * 0.999) {
         return 0.0;
     }
-    let outline_scale = glyph.ratio * fit;
-    let bound = (table * glyph.ratio + glyph.spacing_em.min(0.0) * glyph.size) * fit;
+    let outline_scale = glyph.spacing.ratio * fit;
+    let bound = glyph
+        .spacing
+        .advance(table, glyph.size)
+        .min(table * glyph.spacing.ratio)
+        * fit;
     if !(outline_scale.is_finite() && outline_scale > 0.0 && bound.is_finite() && bound > 0.0) {
         return 0.0;
     }
@@ -4467,6 +4464,36 @@ fn ink_pull_dx(glyph: &GlyphInfo, fonts: &dyn FontMetricsProvider, fit: f64) -> 
         return 0.0;
     }
     (bound - right).max(-left).min(0.0)
+}
+
+/// #667: the PDF origins can be closer together than the bundled Hangul ink is wide.
+/// Preserve normal side bearings until the ink itself exceeds the slot, then
+/// cap the right edge at the next origin. A cluster's proxy cannot measure its ink.
+fn hangul_ink_scale(
+    glyph: &GlyphInfo,
+    fonts: &dyn FontMetricsProvider,
+    advance: f64,
+    scale: f64,
+) -> f64 {
+    if !glyph.spacing.compressed()
+        || !glyph.metric_font.substituted
+        || glyph.cluster.is_some()
+        || !matches!(glyph.ch, '가'..='힣')
+        || advance <= 0.0
+    {
+        return scale;
+    }
+    match fonts.drawn_ink_x(
+        &glyph.metric_font,
+        glyph.font.as_deref(),
+        glyph.ch,
+        glyph.size as i32,
+    ) {
+        Some((left, right)) if right.is_finite() && (right - left.max(0.0)) * scale > advance => {
+            advance / right
+        }
+        _ => scale,
+    }
 }
 
 /// Minimum horizontal compression factor for a wider substituted glyph (#618).
@@ -4542,7 +4569,12 @@ fn place_atom(
                     font: glyph.font.clone(),
                     cluster: glyph.cluster.clone(),
                     origin: PlacedGlyphOrigin::SourceText,
-                    scale_x: scale_x * glyph.ratio * fit,
+                    scale_x: hangul_ink_scale(
+                        glyph,
+                        fonts,
+                        advance,
+                        scale_x * glyph.spacing.ratio * fit,
+                    ),
                     ink_dx: ink_pull_dx(glyph, fonts, fit),
                 });
             }
@@ -5151,17 +5183,6 @@ fn paragraph_atoms<'a>(
                                 )
                             })
                             .clone();
-                        let (ratio, spacing_em) = cs
-                            .map(|c| {
-                                let r = match *c.ratio.get(slot) {
-                                    0 => 100,
-                                    r => r.clamp(50, 200),
-                                } as f64
-                                    / 100.0;
-                                let s = (*c.spacing.get(slot)).clamp(-50, 50) as f64 / 100.0;
-                                (r, s)
-                            })
-                            .unwrap_or((1.0, 0.0));
                         out.push(ParagraphAtom::Glyph(GlyphInfo {
                             ch: sch,
                             size,
@@ -5172,8 +5193,7 @@ fn paragraph_atoms<'a>(
                             italic,
                             font,
                             metric_font,
-                            ratio,
-                            spacing_em,
+                            spacing: crate::GlyphSpacing::resolve(cs, slot),
                             cluster,
                         }));
                     }
@@ -13740,7 +13760,7 @@ mod tests {
     /// #618 · #655 — 대체 글꼴에서 칸보다 넓은 글리프는
     /// `scale_x = (slot / real).max(0.70) × 장평`으로 압축한다. 한글(전각) · 등록 글꼴
     /// (`substituted: false`) · 칸보다 좁은 글리프에는 대체 글꼴 보정 없이 장평만 적용한다.
-    /// 자간은 다음 글자의 `PlacedGlyph.x`에만 반영되고 `scale_x`에는 들어가지 않는다.
+    /// 잉크를 측정할 수 없는 이 모형에서 음수 자간은 다음 글자의 위치에만 반영한다.
     #[test]
     fn glyph_scale_x_compresses_wide_substituted_glyphs_and_clamps_floor() {
         struct MockScaleFonts {
@@ -13802,8 +13822,8 @@ mod tests {
         let scale_of = |ch: char| glyphs.iter().find(|g| g.ch == ch).unwrap().scale_x;
         assert_eq!(scale_of('가'), 0.8, "전각 한글 윤곽은 장평 80%");
         assert!(
-            (glyphs[1].x - glyphs[0].x - glyphs[0].size * 0.7).abs() < 1e-9,
-            "다음 글자 시작은 장평 80% + 자간 -10% = 0.7em: got {}",
+            (glyphs[1].x - glyphs[0].x - glyphs[0].size * 0.72).abs() < 1e-9,
+            "다음 글자 시작은 장평 80% × 자간 계수 90% = 0.72em: got {}",
             glyphs[1].x - glyphs[0].x
         );
         assert!(
@@ -13882,8 +13902,7 @@ mod tests {
             italic: false,
             font: None,
             metric_font: FontKey::default(),
-            ratio: 1.0,
-            spacing_em: 0.0,
+            spacing: crate::GlyphSpacing::resolve(None, ScriptClass::Other),
             cluster: None,
         };
         assert_eq!(
@@ -13892,7 +13911,7 @@ mod tests {
             "장평 100% · fit 1은 기존 잉크 당김 그대로"
         );
 
-        glyph.ratio = 0.8;
+        glyph.spacing.ratio = 0.8;
         let compressed_pull = ink_pull_dx(&glyph, &MockBracketInk, 0.8);
         assert!(
             (compressed_pull + 192.0).abs() < 1e-9,
@@ -14085,6 +14104,97 @@ mod tests {
         (origin + g.scale_x * l, origin + g.scale_x * r)
     }
 
+    #[test]
+    fn right_aligned_cell_anchors_the_last_box_and_keeps_trailing_caret_slots() {
+        let mut table = one_cell_table(0);
+        let mut p = para("㎡ (");
+        let mut tail = para("가나 )").runs.remove(0);
+        tail.char_shape = 1;
+        p.runs.push(tail);
+        p.runs.extend(para("  ").runs);
+        table.cells[0].blocks = vec![Block::Paragraph(p.clone())];
+        let mut doc = doc_with_page(vec![Block::Table(table)], 80000);
+        doc.para_shapes[0].align = HorizontalAlign::Right;
+        doc.char_shapes = [-10, -31]
+            .map(|gap| CharShape {
+                height: 1500,
+                ratio: PerScript::uniform(80),
+                spacing: PerScript::uniform(gap),
+                ..Default::default()
+            })
+            .to_vec();
+        let fonts = ApproxFontMetrics;
+        let placed = place_doc(&doc, &fonts);
+        let page = &placed.pages[0];
+        let cell = &page.tables[0].cells[0];
+        let right = cell.x + cell.w - CELL_PAD_X;
+        let caret = |i| {
+            cell_caret_rect(&doc, &placed, &fonts, 0, 0, 0, 0, 0, i)
+                .unwrap()
+                .x
+        };
+        // ㎡ takes a full EM. The final ')' occupies its full 0.301 EM × 80%
+        // box at the edge, but the editing cursor follows the spaced advance.
+        let close = right - 361.2;
+        let first = close - 414.0 - 2.0 * 828.0;
+        for (g, (slot, x)) in page.glyphs.iter().zip([
+            (0, first - 328.32 - 540.0 - 1080.0),
+            (2, first - 328.32),
+            (3, first),
+            (4, first + 828.0),
+            (6, close),
+        ]) {
+            assert!((g.x - x).abs() < 1e-6, "{}: {} vs {x}", g.ch, g.x);
+            assert!((caret(slot) - x).abs() < 1e-6);
+        }
+        assert_eq!(page.glyphs.len(), 5);
+        assert!((caret(9) - close - 249.228 - 1080.0).abs() < 1e-6);
+        let lines = layout_paragraph(&p, &doc, cell.w, &fonts);
+        assert!((lines[0].horz_size - (right - caret(0))).abs() < 1e-6);
+        assert_eq!(
+            layout_paragraph(&para("  "), &doc, cell.w, &fonts)[0].horz_size,
+            1080.0
+        );
+    }
+
+    #[cfg(feature = "shaper")]
+    #[test]
+    fn compressed_hangul_matches_hancom_origins_and_keeps_substitute_ink_apart() {
+        // 15 pt, 80% width, -31% spacing. Hancom PDF origins relative to the first,
+        // sampled on a 0.24 pt grid. The synthetic paragraph needs no source document.
+        let fonts = crate::RealFontMetrics::new();
+        for face in ["휴먼명조", "맑은 고딕"] {
+            let p = para("전용면적");
+            let mut doc = doc_with(vec![Block::Paragraph(p.clone())]);
+            let cs = &mut doc.char_shapes[0];
+            cs.height = 1500;
+            cs.font_family = Some(face.to_string());
+            cs.ratio = PerScript::uniform(80);
+            cs.spacing = PerScript::uniform(-31);
+            assert!((fonts.advance_scaled('전', 1500, cs) - 828.0).abs() < 1e-6);
+            assert!((fonts.advance_scaled(' ', 1500, cs) - 414.0).abs() < 1e-6);
+            let lines = layout_paragraph(&p, &doc, 3313.0, &fonts);
+            assert_eq!(lines.len(), 1);
+            assert!((lines[0].horz_size - 3312.0).abs() < 1e-6);
+            assert_eq!(layout_paragraph(&p, &doc, 3200.0, &fonts).len(), 2);
+
+            let placed = place_doc(&doc, &fonts);
+            let glyphs = &placed.pages[0].glyphs;
+            assert_eq!(glyphs.len(), 4);
+            for (g, pt) in glyphs.iter().zip([0.0, 8.16, 16.56, 24.72]) {
+                let x = (g.x - glyphs[0].x) / 100.0;
+                assert!((x - pt).abs() <= 0.12001, "{face} {}: {x} vs {pt}", g.ch);
+                assert!(g.scale_x > 0.0 && g.scale_x <= 0.8);
+            }
+            for pair in glyphs.windows(2) {
+                assert!((pair[1].x - pair[0].x - 828.0).abs() < 1e-6);
+                let (_, right) = drawn_ink(&fonts, &pair[0]);
+                let (left, _) = drawn_ink(&fonts, &pair[1]);
+                assert!(right <= left, "{face}: {right} > {left}");
+            }
+        }
+    }
+
     /// #638 — the same fonts with ink measurement switched off: the placement BEFORE the ink pull.
     #[cfg(feature = "shaper")]
     struct WithoutInk<'a>(&'a dyn FontMetricsProvider);
@@ -14112,12 +14222,11 @@ mod tests {
     }
 
     /// #638 — a narrowed 전각 괄호 (table width < 1 em: `【` `】` 0.508 · `「` 0.550) drawn with a 명조 or 고딕
-    /// substitute keeps its ink inside `table × 장평 + min(자간, 0) × em` and off the next glyph, at the
+    /// substitute keeps its ink inside `min(advance, table × 장평)` and off the next glyph, at the
     /// 장평 · 자간 real forms use with 명조 brackets (95% · −6%, 100% · −5%) and at the default. A pulled
     /// bracket's ink ends exactly on that boundary and does not land on the glyph before it. `.【` puts a
     /// narrow glyph before the bracket; `【사` puts the smallest 명조 left bearing (사, 0.019 em) after it.
-    /// Pairs of ordinary glyphs are not checked: the drawn outline ignores 장평, so a compressed run of
-    /// 1 em glyphs already touches under a negative 자간 — not something this pull does or fixes.
+    /// Ordinary Hangul ink is covered separately by the #667 spacing test.
     #[cfg(feature = "shaper")]
     #[test]
     fn narrowed_brackets_keep_their_ink_in_the_scaled_slot_and_off_the_next_glyph() {

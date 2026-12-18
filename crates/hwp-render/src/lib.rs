@@ -742,8 +742,8 @@ mod tests {
         assert_eq!(glyphs[0].2, 0.8, "한글 윤곽은 장평 80%");
         assert_eq!(glyphs[1].2, 0.8, "둘째 한글 윤곽도 장평 80%");
         assert!(
-            (glyphs[1].0 - glyphs[0].0 - glyphs[0].1 * 0.7).abs() < 1e-9,
-            "다음 x는 장평 80% + 자간 -10% = 0.7em"
+            (glyphs[1].0 - glyphs[0].0 - glyphs[0].1 * 0.72).abs() < 1e-9,
+            "다음 x는 장평 80% × 자간 계수 90% = 0.72em"
         );
 
         let svg = &render_doc_svg(&doc, &ApproxFontMetrics)[0];
