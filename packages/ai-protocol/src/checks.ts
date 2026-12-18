@@ -28,6 +28,7 @@ export const object = (fields: Record<string, Check>, required: string[], patch?
   for (const [key, value] of Object.entries(v)) {
     const path = p + "." + key;
     if (!own(fields, key)) return path + " (unknown)";
+    if (value === undefined && !required.includes(key)) continue;
     const error = fields[key](value, path);
     if (error) return error;
   }

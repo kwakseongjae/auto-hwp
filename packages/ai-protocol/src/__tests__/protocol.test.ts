@@ -380,7 +380,7 @@ describe("buildSystemPrompt (INTENT-SCHEMA excerpt, allowed-intent subset)", () 
     const p = buildSystemPrompt();
     // (1) The InsertTableAt block now carries a CONTENT-FILLED worked example (per-cell text + bold header),
     // matching the exact CellSpec wire the engine accepts (crates/hwp-ops CellSpec: text/bold/…).
-    expect(p).toContain("rows: CellSpec[][]");
+    expect(p).toContain('"rows": CellSpec[][]');
     expect(p).toContain(
       '[[{"text":"직책","bold":true},{"text":"이름","bold":true}],[{"text":"대표"},{"text":"홍길동"}],[{"text":"CTO"},{"text":"김철수"}],[{"text":"Dev Lead"},{"text":"이영희"}]]',
     );
@@ -397,8 +397,8 @@ describe("buildSystemPrompt (INTENT-SCHEMA excerpt, allowed-intent subset)", () 
     const p = buildSystemPrompt();
     // (1) The InsertChartAt vocabulary block with its bar/pie/line spec + worked example.
     expect(p).toContain("# InsertChartAt — insert an AI-generated DATA CHART (bar/pie/line)");
-    expect(p).toContain('type: "bar"|"pie"|"line"');
-    expect(p).toContain('ChartSeries = { name: string, values: number[] }');
+    expect(p).toContain('"type": "bar"|"pie"|"line"');
+    expect(p).toContain('ChartSeries = { "name": string, "values": number[] }');
     expect(p).toContain("pie uses the FIRST series only");
     // (2) A FOOTER stanza tells the model to turn numeric data into ONE InsertChartAt (not a table).
     expect(p).toContain("차트 만들기 (MAKING A DATA CHART)");
@@ -410,10 +410,10 @@ describe("buildSystemPrompt (INTENT-SCHEMA excerpt, allowed-intent subset)", () 
 
   it("opens the 4 document-wide intents with usage stanzas, and validateResponse accepts them (067-follow, 진단 U4)", () => {
     const p = buildSystemPrompt();
-    expect(p).toContain("case_sensitive: boolean");
-    expect(p).toContain("cell?: [uint, uint]|null");
-    expect(p).toContain("widths: positive int[]");
-    expect(p).toContain("left_mm: number");
+    expect(p).toContain('"case_sensitive": boolean');
+    expect(p).toContain('"cell"?: [uint, uint]|null');
+    expect(p).toContain('"widths": positive int[]');
+    expect(p).toContain('"left_mm": number');
     // (2) FOOTER usage stanzas: replace-all mapping, whole-paragraph/cell-only char patches, ratio/mm units.
     expect(p).toContain('FIND & REPLACE: "모든 X를 Y로 바꿔줘" → ONE Replace with "all": true');
     expect(p).toContain("Never guess character offsets — whole-paragraph/cell patches only.");

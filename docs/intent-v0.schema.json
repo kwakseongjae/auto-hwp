@@ -37,14 +37,14 @@
           "default": 1,
           "format": "uint",
           "maximum": 4294967295,
-          "minimum": 0.0,
+          "minimum": 1,
           "type": "integer"
         },
         "row_span": {
           "default": 1,
           "format": "uint",
           "maximum": 4294967295,
-          "minimum": 0.0,
+          "minimum": 1,
           "type": "integer"
         },
         "shade": {
@@ -229,6 +229,14 @@
         "align": {
           "default": null,
           "description": "\"left\" | \"center\" | \"right\" | \"justify\" | \"distribute\" | \"distribute_space\".",
+          "examples": [
+            "left",
+            "center",
+            "right",
+            "justify",
+            "distribute",
+            "distribute_space"
+          ],
           "type": [
             "string",
             "null"
@@ -248,7 +256,7 @@
           "description": "Line spacing percent (e.g. 160 for 160%).",
           "format": "uint32",
           "maximum": 4294967295,
-          "minimum": 0.0,
+          "minimum": 1,
           "type": [
             "integer",
             "null"
@@ -405,6 +413,13 @@
         },
         "type": {
           "default": null,
+          "examples": [
+            "solid",
+            "dash",
+            "dot",
+            "double",
+            "none"
+          ],
           "type": [
             "string",
             "null"
@@ -1393,7 +1408,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "(`TableDeleteRows`). Merges crossing the range shrink; a merge starting inside it keeps its content and moves to `at`. `path` (optional) = the descending `CellPath` to the PARENT cell of a nested table; `index` is then the table's block index inside that cell (`DeleteNestedBlock`'s address). Refuses deleting every row. AI exposure requires the structural policy.",
+      "description": "(`TableDeleteRows`). Merges crossing the range shrink; a merge starting inside it keeps its content and moves to `at`. `path` (optional) = the descending `CellPath` to the PARENT cell of a nested table; `index` is then the table's block index inside that cell (`DeleteNestedBlock`'s address). Refuses deleting every row. Enable via the structural preset or an explicit host allowlist.",
       "properties": {
         "at": {
           "format": "uint",
@@ -2133,7 +2148,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "캐럿의 **Enter** — 본문 문단을 char 오프셋 `at` 에서 둘로 나눈다 (`Op::SplitParagraph`). 꼬리는 머리의 정렬/들여쓰기/스타일을 물려받은 새 문단으로 `block + 1` 에 들어간다. 수동 편집(캐럿) 전용 이라 AI 화이트리스트(`DEFAULT_ALLOWED_INTENTS`)에는 **넣지 않는다** — 문서를 구조적으로 저작하는 AI 에게는 이미 `InsertParagraphAt`/`DeleteBlock` 이 있고, 캐럿 상대 좌표는 AI 가 알 수 없다.",
+      "description": "캐럿의 **Enter** — 본문 문단을 char 오프셋 `at` 에서 둘로 나눈다 (`Op::SplitParagraph`). 꼬리는 머리의 정렬/들여쓰기/스타일을 물려받은 새 문단으로 `block + 1` 에 들어간다. 기본·구조 프리셋에서는 제외한다. 호스트가 명시적으로 허용할 때는 캐럿 오프셋도 제공한다.",
       "properties": {
         "at": {
           "format": "uint",
@@ -2185,7 +2200,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "캐럿의 **문단 첫머리 Backspace** — `block` 문단을 앞 문단(`block - 1`)에 붙이고 지운다 (`Op::MergeParagraph`, `SplitParagraph` 의 역연산). 위와 같은 이유로 AI 화이트리스트 밖.",
+      "description": "캐럿의 **문단 첫머리 Backspace** — `block` 문단을 앞 문단(`block - 1`)에 붙이고 지운다 (`Op::MergeParagraph`, `SplitParagraph` 의 역연산). 두 프리셋 밖이며 호스트가 명시적으로 허용할 수 있다.",
       "properties": {
         "block": {
           "format": "uint",
@@ -2381,6 +2396,14 @@
       "description": "Multi-cell batch character/alignment format over the rectangle `[r0..=r1] × [c0..=c1]` of the `index`-th table as ONE undo unit (`SetCellRangeFmt`). Each `Some` field applies.",
       "properties": {
         "align": {
+          "examples": [
+            "left",
+            "center",
+            "right",
+            "justify",
+            "distribute",
+            "distribute_space"
+          ],
           "type": [
             "string",
             "null"
@@ -2533,7 +2556,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "Delete a selected table/block INSIDE a parent cell addressed by descending CellPath. Manual UI only (not in the AI whitelist): unlike `DeleteBlock`, this can never remove the outer section table that merely contains the selected nested table (issue #19).",
+      "description": "Delete a selected table/block INSIDE a parent cell addressed by descending CellPath. Hosts must explicitly allow this edit. It preserves the outer table containing the selection (#19).",
       "properties": {
         "index": {
           "format": "uint",
@@ -3624,11 +3647,11 @@
       ],
       [
         "InsertTableAt",
-        "insert a table at a block index (omitted = end). List only uncovered cells. Column widths are ratios"
+        "insert a table at a block index (omitted = end). List only uncovered cells. Use {} for an empty cell. Column widths are ratios"
       ],
       [
         "InsertParagraphAt",
-        "insert a styled paragraph at a block index (omitted = end). Use para_like OR nonempty para"
+        "insert a styled paragraph at a block index (omitted = end). Choose para_like or para, or omit both to inherit"
       ],
       [
         "InsertImage",
@@ -3644,7 +3667,7 @@
       ],
       [
         "TableAppendRow",
-        "append one empty row matching the last row"
+        "append one empty row matching the last row, extending vertical merges that cover it"
       ],
       [
         "DeleteBlock",
@@ -3660,7 +3683,7 @@
       ],
       [
         "Replace",
-        "find and replace in simple paragraphs, first match unless all is true"
+        "find and replace in simple paragraphs, all five fields required. Set all to true for every match, false for the first. Preserve untouched runs"
       ],
       [
         "SetCharFmt",
@@ -3673,6 +3696,44 @@
       [
         "SetPageMargins",
         "replace all four section margins in mm"
+      ]
+    ],
+    "host_only": [
+      [
+        "ApplyEditScript",
+        "apply a host-supplied edit script encoded as a JSON string in a proposal"
+      ],
+      [
+        "InsertText",
+        "insert at a host-provided character offset and top-level paragraph node"
+      ],
+      [
+        "DeleteBack",
+        "delete the character before the supplied offset in a top-level paragraph node"
+      ],
+      [
+        "SetImageSize",
+        "resize an image in HWPUNIT"
+      ],
+      [
+        "SetRunCharFmt",
+        "patch bold or italic on a supplied character range [start,end). Never guess offsets"
+      ],
+      [
+        "SplitParagraph",
+        "split a body paragraph at the supplied character offset"
+      ],
+      [
+        "MergeParagraph",
+        "join a body paragraph to the previous paragraph"
+      ],
+      [
+        "SetTableCellShade",
+        "shade a cell, row, column or entire table. Use sel cell, row, col or all"
+      ],
+      [
+        "DeleteNestedBlock",
+        "DESTRUCTIVE. Explicit request only. Delete a block inside the cell at path"
       ]
     ],
     "structural": [

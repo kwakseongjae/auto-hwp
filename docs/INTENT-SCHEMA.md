@@ -97,8 +97,18 @@ if (snapshot.kind === "intentTarget") {
 | `expect.rows`, `expect.cols` | 표의 현재 행·열 수 |
 | `expect.digest` | 엔진이 계산한 대상 상태의 요약값. 같은 세션에서만 비교하는 변경 감지용 값이다 |
 
-대상은 셀 편집이면 실제 경로의 칸, 범위·행·열 편집이면 표, 이동이면 출발 블록, 삽입이면 구역과 삽입 위치,
-여백이면 구역의 쪽 설정, 전역 치환·작성 DSL이면 문서 전체다. `TableSplitCell`은 원점 칸을 검사한다.
+문서를 열지 않은 상태에서 사전 조건을 붙이면 리비전 비교 전에 `no document open`으로 거절한다.
+`InsertText`와 `DeleteBack`의 `NodeId`는 편집 엔진과 같이 구역 최상위 본문 문단만 찾는다.
+칸 안의 문단은 `SetTableCellRuns`의 칸 좌표나 중첩 `path`로 편집한다.
+
+요약값은 대상의 구조와 내용을 해시한다. 원본 XML, dirty 표시, 조판 캐시는 제외한다.
+문서 전체를 검사할 때만 바이너리 저장소를 읽고 길이와 해시를 반영한다. 개별 그림은 세션 내 참조와 크기로 구분한다.
+
+- 칸 편집은 경로가 가리키는 칸, `TableSplitCell`은 원점 칸, 이동·삭제는 출발 블록을 검사한다.
+- 범위와 행·열 삭제는 표 속성과 선택에 걸친 칸을 검사한다. 행·열 삽입은 경계의 이웃 칸, 크기 변경은 해당 축의 크기 배열을 검사한다. `expect.rows`와 `expect.cols`는 표 전체의 행·열 수다.
+- 블록 삽입은 삽입 위치와 양옆 블록(표는 배치 속성과 행·열 수), 쪽 설정을 검사한다. `ApplyContent`는 첫 구역 끝에 추가한다. 여백은 구역의 쪽 설정, `Replace`와 `ApplyEditScript`는 문서 전체를 검사한다.
+- 명령의 대상 밖 변경까지 감지하려면 `revision`도 함께 지정한다.
+
 기대값은 앞선 명령이 반영된 상태와 비교한다. 대상이 없거나 해당 값이 없는 대상에 조건을 붙여도 실패한다.
 조건이 어긋나면 해당 명령을 적용하지 않고 `precondition revision mismatch: expected 7, current 8`,
 `precondition target_id mismatch`, `precondition expect.text mismatch`처럼 항목을 밝힌다.
@@ -1058,7 +1068,9 @@ visual affinity**를 쓴다. 반면 아래 `CaretRectBody`는 주소의 canonica
 - 표·문단은 `SetTableRowHeights`, `SetTableProps`, `SetParagraphShape`, `SetParagraphRuns`를 추가한다.
 - 칸 구조는 `TableMergeCells`, `TableSplitCell`을 추가한다.
 
-[호스트 예제](../packages/ai-protocol/README.md)처럼 허용 목록을 더 좁힐 수 있다. 후보별 거절 사유는 `onDrop`으로 받는다.
+[호스트 예제](../packages/ai-protocol/README.md)처럼 허용 목록을 더 좁힐 수 있다. 두 프리셋 밖의 편집 명령 9종도 호스트가 이름을 명시하면 허용한다.
+총 37종이며 조회·파일·이력 명령은 열 수 없다. 후보별 거절 사유는 `onDrop`으로 받는다.
+모델에 보내는 시그니처에서는 `precondition`과 `intent_version`을 생략한다. 호스트는 검증과 적용 시 두 필드를 계속 사용할 수 있다.
 JS는 허용 목록과 필수·선택·중첩 필드, 정수 범위, 튜플, 열거형을 검사한다. 문서 좌표의 존재 여부, 표 길이와 배열 길이의 일치,
 바이너리·DSL 본문, 사전 조건의 실제 일치 여부는 엔진이 검사한다. 호스트는 사용자 승인과 편집 범위를 별도로 확인한다.
 

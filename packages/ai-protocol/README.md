@@ -55,7 +55,13 @@ const edits = validateResponse(modelOutput, { ...policy, onDrop: console.warn })
 
 The preset adds `TableDeleteRows`, `TableInsertCols`, `TableDeleteCols`, `SetTableRowHeights`,
 `SetTableProps`, `SetParagraphShape`, `SetParagraphRuns`, `TableMergeCells` and `TableSplitCell`.
-Use an explicit subset to permit fewer commands. Names outside these 28 are ignored.
+Use an explicit subset to permit fewer commands. Both prompts keep examples for the selected edits.
+Hosts may also name any of the 37 Proposal v1 edits in `allowedIntents`. The nine outside both
+presets are `ApplyEditScript`, `InsertText`, `DeleteBack`, `SetImageSize`, `SetRunCharFmt`,
+`SplitParagraph`, `MergeParagraph`, `SetTableCellShade` and `DeleteNestedBlock`.
+Unknown names and non-edit commands remain excluded. Supply node IDs and offsets from the editor.
+Keep `intent_version` and `precondition` under host control. The validator accepts them even though
+model signatures omit them. Optional properties with value `undefined` behave like omitted keys.
 Require an explicit request for deletion. The host controls approval and target scope.
 Validation drops invalid candidates individually. If a plan must stay together, reject the whole
 response on any drop. The engine checks document-dependent constraints and optional

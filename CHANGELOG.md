@@ -45,7 +45,8 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
   `@auto-hwp/ai-protocol`은 Rust에서 생성한 명령 설명과 응답 검증기를 쓰고 잘못된 필드를 `onDrop`으로 알린다.
   기본 19종은 유지한다. 행·열, 표·문단 서식, 병합·나누기 9종을 더 쓰려면
   [구조 편집 정책](docs/INTENT-SCHEMA.md#7-ai-정책과-생성물-검사) `STRUCTURAL_ALLOWED_INTENTS`를 선택한다.
-  *(EN — Optional edit preconditions, typed cell merge/split and Rust-generated AI signatures and validation. Hosts can opt into nine more commands.)*
+  호스트가 `allowedIntents`에 직접 이름을 지정하면 두 프리셋 밖의 9종을 포함한 편집 37종에서 선택할 수 있다.
+  *(EN — Optional edit preconditions, typed cell merge/split and Rust-generated AI signatures and validation. The presets allow 19 or 28 edits. Hosts can select from all 37 edits.)*
 
 ---
 

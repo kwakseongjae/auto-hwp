@@ -22,10 +22,13 @@ pub mod network;
 mod precondition;
 #[cfg(feature = "intent-schema")]
 pub mod schema;
+mod snapshot;
 use hwp_ops::EditSession;
 pub use precondition::{Expected, GuardedIntent, Precondition};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use snapshot::Snapshot;
+use std::hash::Hasher;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// MCP protocol revision we advertise (widely supported by current clients).
@@ -1519,7 +1522,7 @@ pub enum Intent {
     /// (`TableDeleteRows`). Merges crossing the range shrink; a merge starting inside it keeps its
     /// content and moves to `at`. `path` (optional) = the descending `CellPath` to the PARENT cell of a
     /// nested table; `index` is then the table's block index inside that cell (`DeleteNestedBlock`'s
-    /// address). Refuses deleting every row. AI exposure requires the structural policy.
+    /// address). Refuses deleting every row. Enable via the structural preset or an explicit host allowlist.
     TableDeleteRows {
         section: usize,
         index: usize,
@@ -1632,16 +1635,15 @@ pub enum Intent {
         runs: Vec<hwp_ops::RunSpec>,
     },
     /// 캐럿의 **Enter** — 본문 문단을 char 오프셋 `at` 에서 둘로 나눈다 (`Op::SplitParagraph`). 꼬리는
-    /// 머리의 정렬/들여쓰기/스타일을 물려받은 새 문단으로 `block + 1` 에 들어간다. 수동 편집(캐럿) 전용
-    /// 이라 AI 화이트리스트(`DEFAULT_ALLOWED_INTENTS`)에는 **넣지 않는다** — 문서를 구조적으로 저작하는
-    /// AI 에게는 이미 `InsertParagraphAt`/`DeleteBlock` 이 있고, 캐럿 상대 좌표는 AI 가 알 수 없다.
+    /// 머리의 정렬/들여쓰기/스타일을 물려받은 새 문단으로 `block + 1` 에 들어간다. 기본·구조 프리셋에서는
+    /// 제외한다. 호스트가 명시적으로 허용할 때는 캐럿 오프셋도 제공한다.
     SplitParagraph {
         section: usize,
         block: usize,
         at: usize,
     },
     /// 캐럿의 **문단 첫머리 Backspace** — `block` 문단을 앞 문단(`block - 1`)에 붙이고 지운다
-    /// (`Op::MergeParagraph`, `SplitParagraph` 의 역연산). 위와 같은 이유로 AI 화이트리스트 밖.
+    /// (`Op::MergeParagraph`, `SplitParagraph` 의 역연산). 두 프리셋 밖이며 호스트가 명시적으로 허용할 수 있다.
     MergeParagraph {
         section: usize,
         block: usize,
@@ -1690,9 +1692,8 @@ pub enum Intent {
         section: usize,
         index: usize,
     },
-    /// Delete a selected table/block INSIDE a parent cell addressed by descending CellPath. Manual UI
-    /// only (not in the AI whitelist): unlike `DeleteBlock`, this can never remove the outer section
-    /// table that merely contains the selected nested table (issue #19).
+    /// Delete a selected table/block INSIDE a parent cell addressed by descending CellPath.
+    /// Hosts must explicitly allow this edit. It preserves the outer table containing the selection (#19).
     DeleteNestedBlock {
         section: usize,
         path: Vec<hwp_ops::CellStep>,
@@ -2428,21 +2429,11 @@ fn canonical_value(value: &Value) -> Value {
 fn proposal_digest(value: &Value) -> Result<String, String> {
     let bytes = serde_json::to_vec(&canonical_value(value))
         .map_err(|e| format!("serialize proposal digest material: {e}"))?;
-    let mut hash = 0xcbf29ce484222325u64;
-    for byte in bytes {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    Ok(format!("fnv1a64:{hash:016x}"))
+    Ok(evidence_hash(&bytes))
 }
 
 fn evidence_hash(bytes: &[u8]) -> String {
-    let mut hash = 0xcbf29ce484222325u64;
-    for byte in bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    format!("fnv1a64:{hash:016x}")
+    Snapshot::digest(|h| h.write(bytes))
 }
 
 fn address_is_declared(address: &AffectedAddress, declared: &[AffectedAddress]) -> bool {
@@ -2458,8 +2449,6 @@ fn semantic_diff_evidence(
     after: &hwp_model::prelude::SemanticDoc,
     declared: &[AffectedAddress],
 ) -> SemanticDiffEvidence {
-    let before_debug = format!("{before:?}");
-    let after_debug = format!("{after:?}");
     let mut changed_addresses = Vec::new();
     let mut unchanged_blocks_checked = 0;
     let sections = before.sections.len().max(after.sections.len());
@@ -2478,10 +2467,10 @@ fn semantic_diff_evidence(
         for block in 0..blocks {
             let before_hash = before_blocks
                 .get(block)
-                .map(|b| evidence_hash(format!("{b:?}").as_bytes()));
+                .map(|b| Snapshot::digest(|h| h.block(b)));
             let after_hash = after_blocks
                 .get(block)
-                .map(|b| evidence_hash(format!("{b:?}").as_bytes()));
+                .map(|b| Snapshot::digest(|h| h.block(b)));
             let address = AffectedAddress {
                 section: Some(section),
                 block: Some(block),
@@ -2501,8 +2490,8 @@ fn semantic_diff_evidence(
         .cloned()
         .collect();
     SemanticDiffEvidence {
-        before_hash: evidence_hash(before_debug.as_bytes()),
-        after_hash: evidence_hash(after_debug.as_bytes()),
+        before_hash: Snapshot::digest(|h| h.document(before)),
+        after_hash: Snapshot::digest(|h| h.document(after)),
         changed_addresses,
         unchanged_blocks_checked,
         unexpected_changes,
@@ -2748,11 +2737,9 @@ pub fn propose_intents_v1(session: &mut Session, values: &[Value]) -> Result<Pro
 
     let mut scratch = Session {
         document_id: Some(document_id.clone()),
-        doc: Some(EditSession::with_budget(
-            live_doc.clone(),
-            LIVE_UNDO_LIMIT,
-            LIVE_UNDO_MEM_BUDGET,
-        )),
+        // Scratch has no history consumers. Only the final verification needs layout.
+        doc: Some(EditSession::with_limit(live_doc.clone(), 1)),
+        defer_pages: true,
         ..Session::default()
     };
     for (index, intent) in normalized.iter().enumerate() {
@@ -3065,6 +3052,7 @@ fn apply_at_revision(
 ) -> Result<Outcome, String> {
     match intent {
         Intent::Guarded(guard) => {
+            session.doc.as_ref().ok_or("no document open")?;
             let command = guard.check(session, revision)?;
             apply_intent(session, command)
         }
