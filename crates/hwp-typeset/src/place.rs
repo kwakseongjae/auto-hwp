@@ -62,10 +62,10 @@ pub struct PlacedGlyph {
     /// Source-neutral production class for visual diagnostics. This never contains text, addresses,
     /// field payloads, or font identity and does not affect layout or paint replay.
     pub origin: PlacedGlyphOrigin,
-    /// Drawing-only horizontal scale factor anchored at the glyph's left edge `x` (issue #618).
-    /// `1.0` = unscaled; `< 1.0` compresses a substituted face's wider glyph into its layout slot
-    /// (clamped at 0.70). Layout, carets, hit-testing, selection, and underlines keep using `x` and
-    /// advance untouched.
+    /// Drawing-only horizontal scale factor anchored at the glyph's left edge `x` (#618, #655).
+    /// It combines the run's 장평, stored-line fit, and (for a wider substituted face) its slot/real
+    /// correction clamped at 0.70. Layout, carets, hit-testing, selection, and underlines keep using
+    /// the separately computed logical `x` and advance.
     pub scale_x: f64,
     /// Drawing-only horizontal offset (HWPUNIT) of the glyph's drawn ORIGIN from `x` (#638). `0.0` for
     /// nearly every glyph; negative when a substituted face draws a full-width glyph's ink to the right
@@ -4379,17 +4379,18 @@ fn glyph_paints(ch: char) -> bool {
 /// A 명조 substitute draws `【` with its ink in the right half of a ~1 EM advance (ink x ≈ 0.57–0.90 EM), so
 /// in the 0.508 EM slot the ink would land on the next glyph.
 ///
-/// The ink must end within `table × 장평 + min(자간, 0) × EM` of the slot start: the glyph's own 장평-scaled
-/// box (the drawn outline is not compressed, so its ink is measured as is), cut back by a NEGATIVE 자간
-/// because the next glyph starts there. A positive 자간 is the empty gap after the glyph, so the ink does
-/// not move into it. This boundary is a no-overlap rule, not a Hancom measurement: Hancom's own PDFs in the
-/// baseline set carry these brackets only at 장평 100% · 자간 0%. The origin moves left just far enough
-/// that the ink's right edge meets the boundary, and never past the point where the ink's left edge
-/// crosses the slot start. The gate is the TABLE width without 장평, so a compressed run of ordinary 1 EM
-/// glyphs is never pulled. A glyph whose ink already fits (`】` ink on the left, 고딕 faces) gets 0, as
-/// does anything the provider cannot measure. Layout, carets, hit-testing, selection, underlines and
-/// shading never read this — `PlacedGlyph.x` stays the advance box's left edge.
-fn ink_pull_dx(glyph: &GlyphInfo, fonts: &dyn FontMetricsProvider) -> f64 {
+/// The ink must end within `(table × 장평 + min(자간, 0) × EM) × fit` of the slot start. The measured ink
+/// bounds are scaled by the same `장평 × fit` that [`PlacedGlyph::scale_x`] applies to the outline; otherwise
+/// a narrowed glyph would be pulled as though its ink were still 100% wide. A negative 자간 cuts the boundary
+/// back because the next glyph starts there. A positive 자간 is the empty gap after the glyph, so the ink
+/// does not move into it. This boundary is a no-overlap rule, not a Hancom measurement: Hancom's own PDFs in
+/// the baseline set carry these brackets only at 장평 100% · 자간 0%. The origin moves left just far enough
+/// that the scaled ink's right edge meets the boundary, and never past the point where its left edge crosses
+/// the slot start. The gate is the TABLE width without 장평, so a compressed run of ordinary 1 EM glyphs is
+/// never pulled. A glyph whose ink already fits (`】` ink on the left, 고딕 faces) gets 0, as does anything
+/// the provider cannot measure. Layout, carets, hit-testing, selection, underlines and shading never read
+/// this — `PlacedGlyph.x` stays the advance box's left edge.
+fn ink_pull_dx(glyph: &GlyphInfo, fonts: &dyn FontMetricsProvider, fit: f64) -> f64 {
     if !glyph.metric_font.substituted || !crate::is_full_width(glyph.ch) {
         return 0.0;
     }
@@ -4398,8 +4399,9 @@ fn ink_pull_dx(glyph: &GlyphInfo, fonts: &dyn FontMetricsProvider) -> f64 {
     if !(table.is_finite() && table > 0.0 && table < glyph.size * 0.999) {
         return 0.0;
     }
-    let bound = table * glyph.ratio + glyph.spacing_em.min(0.0) * glyph.size;
-    if !(bound.is_finite() && bound > 0.0) {
+    let outline_scale = glyph.ratio * fit;
+    let bound = (table * glyph.ratio + glyph.spacing_em.min(0.0) * glyph.size) * fit;
+    if !(outline_scale.is_finite() && outline_scale > 0.0 && bound.is_finite() && bound > 0.0) {
         return 0.0;
     }
     let Some((left, right)) = fonts.drawn_ink_x(
@@ -4410,6 +4412,8 @@ fn ink_pull_dx(glyph: &GlyphInfo, fonts: &dyn FontMetricsProvider) -> f64 {
     ) else {
         return 0.0;
     };
+    let left = left * outline_scale;
+    let right = right * outline_scale;
     if !(left.is_finite() && right.is_finite()) || right <= bound {
         return 0.0;
     }
@@ -4489,8 +4493,8 @@ fn place_atom(
                     font: glyph.font.clone(),
                     cluster: glyph.cluster.clone(),
                     origin: PlacedGlyphOrigin::SourceText,
-                    scale_x: scale_x * fit,
-                    ink_dx: ink_pull_dx(glyph, fonts),
+                    scale_x: scale_x * glyph.ratio * fit,
+                    ink_dx: ink_pull_dx(glyph, fonts, fit),
                 });
             }
             advance
@@ -13185,9 +13189,10 @@ mod tests {
         );
     }
 
-    /// #618 — 대체 글꼴에서 칸보다 넓은 글리프만 `scale_x = (slot / real).max(0.70)` 으로 압축한다.
-    /// 한글(전각) · 등록 글꼴(`substituted: false`) · 칸보다 좁은 글리프는 1.0 유지, 장평/자간 무관,
-    /// `PlacedGlyph.x` 는 `scale_x` 와 완전히 무관하다.
+    /// #618 · #655 — 대체 글꼴에서 칸보다 넓은 글리프는
+    /// `scale_x = (slot / real).max(0.70) × 장평`으로 압축한다. 한글(전각) · 등록 글꼴
+    /// (`substituted: false`) · 칸보다 좁은 글리프에는 대체 글꼴 보정 없이 장평만 적용한다.
+    /// 자간은 다음 글자의 `PlacedGlyph.x`에만 반영되고 `scale_x`에는 들어가지 않는다.
     #[test]
     fn glyph_scale_x_compresses_wide_substituted_glyphs_and_clamps_floor() {
         struct MockScaleFonts {
@@ -13236,7 +13241,7 @@ mod tests {
             report_drawn: false,
         };
 
-        // 1) 대체 글꼴(기본 CharShape): 장평 80% · 자간 -10% 여도 scale_x 는 slot/real 만 본다.
+        // 1) 대체 글꼴(기본 CharShape): 장평 80%는 실제 윤곽에도 곱하고, 자간 -10%는 x에만 쓴다.
         let mut doc = doc_with(vec![Block::Paragraph(para("가:0Wi"))]);
         doc.char_shapes[0].ratio = PerScript::uniform(80);
         doc.char_shapes[0].spacing = PerScript::uniform(-10);
@@ -13247,23 +13252,28 @@ mod tests {
         assert_eq!(glyphs.len(), 5);
 
         let scale_of = |ch: char| glyphs.iter().find(|g| g.ch == ch).unwrap().scale_x;
-        assert_eq!(scale_of('가'), 1.0, "전각 한글은 1.0");
+        assert_eq!(scale_of('가'), 0.8, "전각 한글 윤곽은 장평 80%");
         assert!(
-            (scale_of(':') - (0.215 / 0.303)).abs() < 1e-9,
-            "쌍점은 slot/real: got {}",
+            (glyphs[1].x - glyphs[0].x - glyphs[0].size * 0.7).abs() < 1e-9,
+            "다음 글자 시작은 장평 80% + 자간 -10% = 0.7em: got {}",
+            glyphs[1].x - glyphs[0].x
+        );
+        assert!(
+            (scale_of(':') - (0.215 / 0.303) * 0.8).abs() < 1e-9,
+            "쌍점은 slot/real × 장평: got {}",
             scale_of(':')
         );
         assert!(
-            (scale_of('0') - (0.55 / 0.606)).abs() < 1e-9,
-            "숫자는 slot/real: got {}",
+            (scale_of('0') - (0.55 / 0.606) * 0.8).abs() < 1e-9,
+            "숫자는 slot/real × 장평: got {}",
             scale_of('0')
         );
         assert!(
-            (scale_of('W') - 0.70).abs() < 1e-9,
-            "아주 넓은 글리프는 하한 0.70 클램프: got {}",
+            (scale_of('W') - 0.70 * 0.8).abs() < 1e-9,
+            "아주 넓은 글리프는 하한 0.70 × 장평: got {}",
             scale_of('W')
         );
-        assert_eq!(scale_of('i'), 1.0, "real < slot 글리프는 늘리지 않는다");
+        assert_eq!(scale_of('i'), 0.8, "real < slot 글리프는 장평만 적용한다");
         assert_eq!(
             placed.pages[0].glyph_scale_floor_hits, 1,
             "하한에 걸린 글자 수(W 1건)"
@@ -13293,6 +13303,53 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert_eq!(reg_placed.glyph_scale_floor_hits(), 0);
+    }
+
+    #[test]
+    fn bracket_ink_pull_scales_its_boundary_with_ratio_and_stored_line_fit() {
+        struct MockBracketInk;
+        impl FontMetricsProvider for MockBracketInk {
+            fn advance_width(&self, _font: &FontKey, _ch: char, _size_hwpunit: i32) -> f64 {
+                500.0
+            }
+
+            fn drawn_ink_x(
+                &self,
+                _font: &FontKey,
+                _drawn_font: Option<&str>,
+                _ch: char,
+                _size_hwpunit: i32,
+            ) -> Option<(f64, f64)> {
+                Some((300.0, 900.0))
+            }
+        }
+
+        let mut glyph = GlyphInfo {
+            ch: '【',
+            size: 1_000.0,
+            color: Color::default(),
+            underline: false,
+            shade: None,
+            bold: false,
+            italic: false,
+            font: None,
+            metric_font: FontKey::default(),
+            ratio: 1.0,
+            spacing_em: 0.0,
+            cluster: None,
+        };
+        assert_eq!(
+            ink_pull_dx(&glyph, &MockBracketInk, 1.0),
+            -300.0,
+            "장평 100% · fit 1은 기존 잉크 당김 그대로"
+        );
+
+        glyph.ratio = 0.8;
+        let compressed_pull = ink_pull_dx(&glyph, &MockBracketInk, 0.8);
+        assert!(
+            (compressed_pull + 192.0).abs() < 1e-9,
+            "잉크 경계와 bbox 모두 장평 0.8 × fit 0.8로 축소: {compressed_pull}"
+        );
     }
 
     #[cfg(feature = "shaper")]
