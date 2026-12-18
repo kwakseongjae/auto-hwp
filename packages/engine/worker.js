@@ -55,6 +55,7 @@ const METHODS = new Set([
   'pageGeometry',
   'blockRuns',
   'blockRunsPath',
+  'formIR',
   'tableGrid',
   'outline',
   'docProfile',

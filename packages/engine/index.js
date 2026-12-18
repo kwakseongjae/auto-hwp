@@ -335,6 +335,13 @@ export class HwpDoc {
   blockRunsPath(section, path) {
     return this.#call((r) => JSON.parse(r.blockRunsPath(section, JSON.stringify(path ?? []))));
   }
+  /** Read-only HwpFormIR v1. Paths include frame wrappers and are snapshot-relative. */
+  formIR(view = 'full') {
+    return this.#call((r) => {
+      const result = r.formIR(view);
+      return view === 'html' ? result : JSON.parse(result);
+    });
+  }
   /** The cell GRID of the table block at `(section, block)` — `{section, block, rows, cols, cells:[{row,
    *  col, text}]}` (ACTIVE cells only), or `null` when the block isn't a table. The vibe-editing
    *  doc-context source (issue 066): the AI reads each cell's MODEL address + current text so table
