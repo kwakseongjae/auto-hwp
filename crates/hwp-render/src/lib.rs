@@ -722,6 +722,58 @@ mod tests {
     }
 
     #[test]
+    fn ratio_scales_svg_glyphs_while_negative_spacing_only_moves_the_next_x() {
+        let mut doc = doc_with(vec![Block::Paragraph(para("가나"))]);
+        doc.char_shapes[0].ratio = PerScript::uniform(80);
+        doc.char_shapes[0].spacing = PerScript::uniform(-10);
+
+        let tree = render_page(&doc, &ApproxFontMetrics, 0).unwrap();
+        let glyphs: Vec<(f64, f64, f64)> = tree
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                PaintOp::Glyph {
+                    x, size, scale_x, ..
+                } => Some((*x, *size, *scale_x)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(glyphs.len(), 2);
+        assert_eq!(glyphs[0].2, 0.8, "한글 윤곽은 장평 80%");
+        assert_eq!(glyphs[1].2, 0.8, "둘째 한글 윤곽도 장평 80%");
+        assert!(
+            (glyphs[1].0 - glyphs[0].0 - glyphs[0].1 * 0.7).abs() < 1e-9,
+            "다음 x는 장평 80% + 자간 -10% = 0.7em"
+        );
+
+        let svg = &render_doc_svg(&doc, &ApproxFontMetrics)[0];
+        assert!(svg.contains("scale(0.8000 1)"), "장평 변환: {svg}");
+        for (x, _, _) in &glyphs {
+            assert!(
+                svg.contains(&format!("<text x=\"{:.2}\"", px(*x))),
+                "배치 x를 그대로 싣는다: {svg}"
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_ratio_100_document_keeps_default_svg_bytes() {
+        let default_doc = doc_with(vec![Block::Paragraph(para("가나 100%"))]);
+        let mut explicit = default_doc.clone();
+        explicit.char_shapes[0].ratio = PerScript::uniform(100);
+
+        let default_svg = render_doc_svg(&default_doc, &ApproxFontMetrics);
+        let explicit_svg = render_doc_svg(&explicit, &ApproxFontMetrics);
+        assert_eq!(explicit_svg, default_svg, "장평 100% SVG 바이트 동일");
+        assert!(
+            explicit_svg
+                .iter()
+                .all(|page| !page.contains("scale(1.0000 1)")),
+            "단위 배율은 새 transform을 만들지 않는다"
+        );
+    }
+
+    #[test]
     fn column_separator_uses_the_shared_line_ir_and_svg_sink() {
         let mut paragraph = para("두 단");
         paragraph.column_layout_before = Some(ColumnLayout {

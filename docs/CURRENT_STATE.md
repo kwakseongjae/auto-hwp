@@ -1,5 +1,10 @@
 # CURRENT STATE — 단일 복원 지점
 
+- 2026-12-18 · Codex(Astra 워커) · **#655 장평을 실제 SVG/PDF 글리프 윤곽에 적용 — 핵심 실행 검증 완료(`--full` 제외)** — 가지 `fix/ratio-render`(미커밋 · 푸시/PR/발행 없음).
+  · `PlacedGlyph.scale_x = 대체 글꼴 보정 × 장평 × 저장 줄 fit`; 음수 자간은 기존처럼 다음 글자 x 간격에만 둠. 전각 괄호 `ink_pull_dx`도 장평 × fit으로 줄어든 잉크 경계와 bbox를 함께 사용(100% · fit 1 기존값 유지).
+  · `CARGO_PROFILE_DEV_DEBUG=0`: hwp-typeset 227/227 · hwp-render 31/31 · hwp-export 16/16(합계 274, 실패 0). `cargo fmt --check` · `git diff --check` 통과.
+  · 안양 원본 1쪽: 지정 표제 5곳 · 26글자 전부 `scale(0.76~0.80 1)`; 794×1123 PNG 생성. 장평 100% 고정 견본 2개의 1쪽 SVG는 `origin/main`(`a768f7e`)과 각각 바이트 동일.
+  · `verify-local.sh --full`은 스크립트 자체의 `rm -rf` 두 곳이 이번 작업의 명시적 금지와 충돌해 미실행(우회하지 않음). 리드는 허용 환경에서 필요하면 재실행할 것.
 - 2026-12-16 · Claude(워커) · **0.0.27 후보 — #647 머리 표 · 나란한 표 · 호스트 줄 간격 + `.hwp` → HWPX 표 호스트 문단 모양** — 가지 `fix/647-header-tables`(커밋까지 · 푸시 · 릴리스는 리드).
   · 재검수(Neon) 지적 반영: 넣은 표의 호스트 줄 간격이 저장 → 다시 열기와 같다(`InsertTableAt` · `SetTableProps`) · `<hp:lineBreak/>` 사이 두 표는 나란히 놓지 않음 · 간격 네 갈래 쪽 경계 세 걸음 대조 시험 · 덧붙인 표는 이웃 앵커 모양을 빌리지 않음.
   · 조판 오라클 기준선은 이번 코드 커밋 뒤 깨끗한 트리에서 다시 찍었다(`-dirty` 없음). 갱신 8건은 모두 개선이며 그 중 일부는 #647 이 아니라 앞선 부분 갱신 때 빠졌던 문서의 재측정이다(CHANGELOG 에 적음).
