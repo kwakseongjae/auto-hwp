@@ -3162,6 +3162,20 @@ pub(crate) fn cell_hides_ink(
     cell_hides_ink_measured(blocks, &advances, doc, textw, fonts, box_h)
 }
 
+/// Stricter #659 page-foot predicate: shortening a row must retain the WHOLE painting line box
+/// (descenders, underline and character shade), not merely the text baseline. Object ink uses its
+/// actual height as well, including floating picture/equation/chart atoms whose line slot is zero.
+pub(crate) fn cell_hides_page_end_ink(
+    blocks: &[Block],
+    doc: &SemanticDoc,
+    textw: f64,
+    fonts: &dyn FontMetricsProvider,
+    box_h: f64,
+) -> bool {
+    let advances = cell_block_advances(blocks, doc, textw, fonts);
+    cell_hides_ink_measured_with_policy(blocks, &advances, doc, textw, fonts, box_h, true)
+}
+
 /// How far each block of a cell stack moves the cursor ([`crate::cell_block_advance`]) — one typeset of
 /// every nested table, shared by the row need and [`cell_hides_ink_measured`].
 pub(crate) fn cell_block_advances(
@@ -3186,6 +3200,19 @@ pub(crate) fn cell_hides_ink_measured(
     textw: f64,
     fonts: &dyn FontMetricsProvider,
     box_h: f64,
+) -> bool {
+    cell_hides_ink_measured_with_policy(blocks, advances, doc, textw, fonts, box_h, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cell_hides_ink_measured_with_policy(
+    blocks: &[Block],
+    advances: &[f64],
+    doc: &SemanticDoc,
+    textw: f64,
+    fonts: &dyn FontMetricsProvider,
+    box_h: f64,
+    preserve_text_line_box: bool,
 ) -> bool {
     let clip_y = box_h + 0.5;
     let content_h: f64 = advances.iter().sum();
@@ -3222,7 +3249,20 @@ pub(crate) fn cell_hides_ink_measured(
             let box_ink = line_atoms
                 .iter()
                 .any(|atom| !matches!(atom, ParagraphAtom::Glyph(_)) && atom.paints());
-            if (text_ink && vy + ls.baseline > clip_y) || (box_ink && vy + ls.vert_size > clip_y) {
+            let object_height = line_atoms.iter().fold(0.0_f64, |height, atom| match atom {
+                ParagraphAtom::Object {
+                    height: object_height,
+                    ..
+                } if atom.paints() => height.max(*object_height),
+                _ => height,
+            });
+            let text_bottom = if preserve_text_line_box {
+                ls.vert_size
+            } else {
+                ls.baseline
+            };
+            let object_bottom = ls.vert_size.max(object_height);
+            if (text_ink && vy + text_bottom > clip_y) || (box_ink && vy + object_bottom > clip_y) {
                 return true;
             }
             vy += crate::line_advance(ls, ratio);
@@ -7341,6 +7381,11 @@ mod tests {
         table
     }
 
+    fn mark_clean_hwpx(table: &mut Table) {
+        table.src_span = Some((0, 1));
+        table.provenance.source = Some(SourceFormat::Hwpx);
+    }
+
     fn captioned_table(position: TableCaptionPosition, keep_together: bool) -> Table {
         let mut table = fixed_height_table(1, 3000, keep_together);
         table.caption = Some(TableCaption {
@@ -8717,7 +8762,7 @@ mod tests {
         let mut target = fixed_height_table(3, 2_000, false);
         target.split_over_tall_cells = true;
         target.repeat_first_row = true;
-        target.src_span = Some((0, 1));
+        mark_clean_hwpx(&mut target);
         if let Block::Paragraph(paragraph) = &mut target.cells[2].blocks[0] {
             paragraph.stored_lines = vec![StoredLine {
                 text_pos: 0,
@@ -8779,10 +8824,17 @@ mod tests {
         let mut tail = fixed_height_table(1, 2_000, false);
         tail.split_over_tall_cells = true;
         tail.repeat_first_row = true;
-        tail.src_span = Some((0, 1));
-        let mut tail_lead = fixed_height_table(1, 2_000, false);
+        mark_clean_hwpx(&mut tail);
+        if let Block::Paragraph(paragraph) = &mut tail.cells[0].blocks[0] {
+            paragraph.stored_lines = vec![StoredLine {
+                vertical_size: 1_000,
+                spacing: 300,
+                ..Default::default()
+            }];
+        }
+        let mut tail_lead = fixed_height_table(1, 14_000, false);
         tail_lead.geometry_edited = true;
-        let tail_doc = doc_with_page(vec![Block::Table(tail_lead), Block::Table(tail)], 3_000);
+        let tail_doc = doc_with_page(vec![Block::Table(tail_lead), Block::Table(tail)], 15_900);
         let tail_placed = place_doc(&tail_doc, &ApproxFontMetrics);
         assert_eq!(tail_placed.pages.len(), 2, "first/only row still advances");
         assert!(tail_placed.pages[0]
@@ -8821,7 +8873,7 @@ mod tests {
         table.stored_row_heights = vec![2_000; 4];
         table.split_over_tall_cells = true;
         table.repeat_first_row = true;
-        table.src_span = Some((0, 1));
+        mark_clean_hwpx(&mut table);
         let doc = doc_with_page(vec![Block::Table(lead), Block::Table(table)], 10_000);
         let placed = place_doc(&doc, &ApproxFontMetrics);
         assert_eq!(placed.pages.len(), 2);
@@ -8842,6 +8894,296 @@ mod tests {
             "LOCKSTEP"
         );
         assert_eq!(block_pages(&doc, &ApproxFontMetrics)[0], vec![0, 1]);
+    }
+
+    #[test]
+    fn page_end_auto_height_trim_has_a_minimum_and_safety_guards() {
+        let doc = doc_with_page(Vec::new(), 100_000);
+        let rows = vec![2_000.0; 2];
+        let height = |table: &Table, vert: f64, available: f64| {
+            crate::page_end_last_row_height(
+                table,
+                1,
+                &rows,
+                vert,
+                available,
+                60_000.0,
+                &doc,
+                &ApproxFontMetrics,
+            )
+        };
+        let mut clean = n_row_table(2);
+        clean.split_over_tall_cells = true;
+        mark_clean_hwpx(&mut clean);
+
+        assert_eq!(
+            height(&clean, 14_100.0, 15_900.0),
+            1_800.0,
+            "an auto-height last row may consume a safe page-foot remainder"
+        );
+        assert_eq!(
+            height(&clean, 99_800.0, 100_000.0),
+            2_000.0,
+            "an auto-height row may not collapse below CELL_PAD"
+        );
+        assert_eq!(
+            height(&clean, 14_900.0, 15_900.0),
+            2_000.0,
+            "a trim over 3% of the body is outside the page-foot tolerance"
+        );
+
+        let mut captioned = clean.clone();
+        captioned.caption = Some(TableCaption::default());
+        assert_eq!(height(&captioned, 14_100.0, 15_900.0), 2_000.0);
+
+        let mut edited = Vec::new();
+        let mut table = clean.clone();
+        table.cells[0].dirty.mark();
+        edited.push(("cell dirty", table));
+        let mut table = clean.clone();
+        if let Block::Paragraph(paragraph) = &mut table.cells[0].blocks[0] {
+            paragraph.dirty.mark();
+        }
+        edited.push(("paragraph dirty", table));
+        let mut table = clean.clone();
+        table.geometry_edited = true;
+        edited.push(("geometry edited", table));
+        let mut table = clean.clone();
+        table.structure_edited = true;
+        edited.push(("structure edited", table));
+        let mut table = clean.clone();
+        table.row_heights_edited = true;
+        edited.push(("row heights edited", table));
+        let mut table = clean;
+        table.lines_reflowed = true;
+        edited.push(("widths reflowed", table));
+        for (reason, table) in edited {
+            assert_eq!(height(&table, 14_100.0, 15_900.0), 2_000.0, "{reason}");
+        }
+    }
+
+    #[test]
+    fn page_end_trim_fails_closed_without_complete_row_evidence() {
+        let doc = doc_with_page(Vec::new(), 15_900);
+        let rows = vec![2_000.0; 2];
+        let height = |table: &Table| {
+            crate::page_end_last_row_height(
+                table,
+                1,
+                &rows,
+                14_100.0,
+                15_900.0,
+                60_000.0,
+                &doc,
+                &ApproxFontMetrics,
+            )
+        };
+        let stored = || StoredLine {
+            vertical_size: 1_000,
+            spacing: 300,
+            ..Default::default()
+        };
+        let mut fixed = fixed_height_table(2, 2_000, false);
+        fixed.split_over_tall_cells = true;
+        mark_clean_hwpx(&mut fixed);
+        if let Block::Paragraph(paragraph) = &mut fixed.cells[1].blocks[0] {
+            paragraph.stored_lines = vec![stored()];
+        }
+        assert_eq!(height(&fixed), 1_580.0, "complete stored line evidence");
+
+        let mut absent = fixed.clone();
+        if let Block::Paragraph(paragraph) = &mut absent.cells[1].blocks[0] {
+            paragraph.stored_lines.clear();
+        }
+        assert_eq!(height(&absent), 2_000.0, "missing stored lines");
+
+        // The measured pre-TIPS row is short (1,914 HU) and has one authored line cell plus plain
+        // cells whose persisted edit removed their lineseg cache. It may use that reserve only
+        // because the row itself is within the 3% page-foot tolerance; every cell's live full ink
+        // box is still checked below. The same incomplete evidence must not authorize a tall row.
+        let mut incomplete = fixed.clone();
+        incomplete.cols = 2;
+        incomplete.col_widths = vec![30_000; 2];
+        incomplete.cells.push(Cell {
+            row: 1,
+            col: 1,
+            blocks: vec![Block::Paragraph(para("저장 줄 없음"))],
+            ..Default::default()
+        });
+        assert_eq!(
+            crate::page_end_last_row_height(
+                &incomplete,
+                1,
+                &[2_000.0, 1_914.0],
+                68_259.0,
+                70_014.0,
+                60_000.0,
+                &doc,
+                &ApproxFontMetrics,
+            ),
+            1_580.0,
+            "a short incomplete row still verifies every live ink box"
+        );
+        if let Block::Paragraph(paragraph) = &mut incomplete.cells[1].blocks[0] {
+            paragraph.stored_lines[0].vertical_size = 32_657;
+            paragraph.stored_lines[0].spacing = 0;
+        }
+        assert_eq!(
+            crate::page_end_last_row_height(
+                &incomplete,
+                1,
+                &[2_000.0, 33_720.0],
+                38_495.0,
+                71_432.0,
+                60_000.0,
+                &doc,
+                &ApproxFontMetrics,
+            ),
+            33_720.0,
+            "a tall row with incomplete evidence fails closed"
+        );
+
+        let mut repeated = fixed.clone();
+        if let Block::Paragraph(paragraph) = &mut repeated.cells[1].blocks[0] {
+            paragraph.stored_lines = vec![stored(), stored()];
+        }
+        assert_eq!(height(&repeated), 2_000.0, "repeated vertpos=0");
+
+        let mut source_split = fixed.clone();
+        source_split.cells[1].source_page_segments = 2;
+        assert_eq!(height(&source_split), 2_000.0, "source page split");
+
+        let mut nested = fixed;
+        nested.cells[1].blocks.push(Block::Table(n_row_table(1)));
+        assert_eq!(height(&nested), 2_000.0, "mixed nested-table cell");
+    }
+
+    #[test]
+    fn page_end_trim_preserves_line_boxes_objects_and_cell_images() {
+        let doc = doc_with_page(Vec::new(), 15_900);
+        let blocks = vec![Block::Paragraph(para("가"))];
+        assert!(
+            !cell_hides_ink(&blocks, &doc, 60_000.0, &ApproxFontMetrics, 900.0)
+                && cell_hides_page_end_ink(
+                    &blocks,
+                    &doc,
+                    60_000.0,
+                    &ApproxFontMetrics,
+                    900.0,
+                ),
+            "the ordinary clip predicate stops at the baseline; page-end trim keeps the full line box"
+        );
+
+        let rows = vec![2_000.0; 2];
+        let height = |table: &Table| {
+            crate::page_end_last_row_height(
+                table,
+                1,
+                &rows,
+                14_100.0,
+                15_900.0,
+                60_000.0,
+                &doc,
+                &ApproxFontMetrics,
+            )
+        };
+        let mut clean = n_row_table(2);
+        clean.split_over_tall_cells = true;
+        mark_clean_hwpx(&mut clean);
+
+        let objects = [
+            (
+                "floating picture",
+                Inline::Image(ImageRef {
+                    width: 100,
+                    height: 100,
+                    treat_as_char: false,
+                    ..Default::default()
+                }),
+            ),
+            (
+                "floating equation",
+                Inline::Equation(EquationRef {
+                    script: "x".into(),
+                    font: String::new(),
+                    base_unit: 100,
+                    baseline: 0,
+                    color: Color::default(),
+                    width: 100,
+                    height: 100,
+                    treat_as_char: false,
+                    version: String::new(),
+                    rendered_svg: None,
+                }),
+            ),
+            (
+                "floating chart",
+                Inline::Chart(ChartRef {
+                    width: 100,
+                    height: 100,
+                    treat_as_char: false,
+                    rendered_svg: None,
+                }),
+            ),
+        ];
+        for (reason, object) in objects {
+            let mut table = clean.clone();
+            if let Block::Paragraph(paragraph) = &mut table.cells[1].blocks[0] {
+                paragraph.runs[0].content = vec![object];
+            }
+            assert_eq!(height(&table), 2_000.0, "{reason}");
+        }
+
+        let mut background = clean;
+        background.cells[1].fill_image = Some(ImageRef::default());
+        assert_eq!(height(&background), 2_000.0, "cell fill image");
+    }
+
+    #[test]
+    fn single_tail_row_rule_rejects_every_scope_guard() {
+        let rows = vec![2_000.0; 4];
+        let mut clean = n_row_table(4);
+        clean.split_over_tall_cells = true;
+        clean.repeat_first_row = true;
+        mark_clean_hwpx(&mut clean);
+        assert!(crate::keep_table_on_fresh_lane(
+            &clean, &rows, 3_500.0, 10_000.0
+        ));
+
+        let mut two_rows = clean.clone();
+        two_rows.rows = 2;
+        two_rows.cells.truncate(2);
+        assert!(!crate::keep_table_on_fresh_lane(
+            &two_rows,
+            &rows[..2],
+            6_500.0,
+            10_000.0,
+        ));
+        assert!(!crate::keep_table_on_fresh_lane(
+            &clean,
+            &[3_000.0; 4],
+            1_000.0,
+            10_000.0,
+        ));
+
+        let mut captioned = clean.clone();
+        captioned.caption = Some(TableCaption::default());
+        assert!(!crate::keep_table_on_fresh_lane(
+            &captioned, &rows, 3_500.0, 10_000.0,
+        ));
+        let mut edited = clean.clone();
+        edited.cells[0].dirty.mark();
+        assert!(!crate::keep_table_on_fresh_lane(
+            &edited, &rows, 3_500.0, 10_000.0,
+        ));
+        let mut synthesized = clean;
+        synthesized.src_span = None;
+        assert!(!crate::keep_table_on_fresh_lane(
+            &synthesized,
+            &rows,
+            3_500.0,
+            10_000.0,
+        ));
     }
 
     #[test]

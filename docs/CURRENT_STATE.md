@@ -1,10 +1,11 @@
 # CURRENT STATE — 단일 복원 지점
 
-- 2026-12-18 · Codex(Astra 워커) · **#659 HWPX 표 쪽 끝 가짜 넘침 수정 완료 — 미커밋 · 푸시/PR/발행 없음** (`fix/0029-host-spacing-overflow`, `c93dbcb`).
-  · 수치 원인: #647 호스트 간격은 한컴 좌표와 일치해 유지. 블록16은 1,914HU 마지막 행의 저장 줄 예약 1,580HU를 쪽 끝에서 쓰면 하단 769.253pt(한컴 769.441pt), 블록103은 3+1 단독 꼬리 행 대신 4행 전체를 새 쪽으로, 블록125는 내용 없는 2,002HU 쪽끝 예약만 접어야 한다. 블록60 한 줄 안내 꼬리는 그대로다.
-  · 실물: 채움 19→17쪽(한컴17), 원본 16→15쪽(한컴15), PDF 잘린 칸 0. 세 비교 문서의 한컴 줄 오차는 0.0.27과 동일(글로벌 0.1/7.4pt · 리그 1.5/15.7pt · 로컬 1.3/9.4pt 중앙/P90).
-  · 검증: 관련 6크레이트 전 시험 실패 0(typeset 229 · render 31 · export 16 포함), fmt/clippy(-D warnings)/diff-check, canonical 8·18·24/줄98.9%+, wasm 실물, oracle-sweep 82(79/3) 통과; 보유 71문서 기준선 변경 0(개선0/악화0). `verify-local.sh`는 내부 `rm -rf`가 명시 금지와 충돌해 미실행.
-  · 보고: `/Users/kwakseongjae/.codex-fleet/business_plan_k/reports-1117/v2-1216/engine-0028/fix0029/report.md`. 다음은 리드의 diff 검토·커밋/푸시/PR(초안 `fix(typeset): HWPX 표의 쪽 끝 빈 예약과 단독 꼬리 행을 한컴대로 처리한다 (#659)`).
+- 2026-12-18 · Codex(Astra 워커) · **#659 PR #660 Neon 보완 완료 — 커밋 5c87a4d 위 미커밋 · 푸시 없음** (`fix/0029-host-spacing-overflow`).
+  · CI 원인/수정: 변환 HWPX의 큰 25×17 고정 표에서 일부 칸의 저장 줄 근거가 없는 행을 `filter_map`으로 통과시켜 마지막 행 33,720→32,937HU로 잘못 접었다(`tac-img-02.hwp` 65→64쪽). 행 전체 근거를 검증하고, 큰/불완전 고정 행은 원래 높이로 fail-closed; 작은 불완전 행은 3% 이내에서만 실제 잉크 전수 검사를 거쳐 프리팁스 1,914→1,580HU를 유지한다.
+  · Neon 1~5: 비-글자처럼 개체·중첩 표·원본 쪽 분할·배경 그림·반복/역전 vertpos를 모두 축소 금지, 텍스트는 줄 상자 전체·개체는 실제 높이로 잉크 판정, 자동 높이는 CELL_PAD 하한, 공통 `is_clean_hwpx_table`이 캡션·표/칸/문단/구조/행/폭 편집을 두 휴리스틱에 함께 적용한다. 가드/자동 높이 시험을 보강했다.
+  · 실물/회귀: 채움 17쪽 · 원본 15쪽 · PDF 잘린 칸/숨은 줄 0/0. #647 세 문서 한컴 줄 오차는 그대로(글로벌 0.1/7.4pt · 리그 1.5/15.7pt · 로컬 1.3/9.4pt 중앙/P90), `oracle-sweep --check` 82(79/3) 변경 0. canonical 8·18·24/줄98.9%+.
+  · 검증: `cargo test --workspace` 1,256 통과/0 실패/5 무시; `hwp-rhwp --features "rhwp shaper"` 82/0/1, `hwp-mcp --features pdf` 186/0/2, fmt/clippy·PDF CLI·wasm check 통과. 사고 주입 3종(row==0·반복 vertpos·dirty helper) 모두 빨강 뒤 파일 복사본과 바이트 동일 복구.
+  · 보고: `.../fix0029/report2.md`. 다음은 리드의 diff 검토·커밋/푸시(PR #660 갱신); 에이전트는 커밋·푸시·병합·발행하지 않았다.
 - 2026-12-18 · Codex(Astra 워커) · **#655 장평을 실제 SVG/PDF 글리프 윤곽에 적용 — 핵심 실행 검증 완료(`--full` 제외)** — 가지 `fix/ratio-render`(미커밋 · 푸시/PR/발행 없음).
   · `PlacedGlyph.scale_x = 대체 글꼴 보정 × 장평 × 저장 줄 fit`; 음수 자간은 기존처럼 다음 글자 x 간격에만 둠. 전각 괄호 `ink_pull_dx`도 장평 × fit으로 줄어든 잉크 경계와 bbox를 함께 사용(100% · fit 1 기존값 유지).
   · `CARGO_PROFILE_DEV_DEBUG=0`: hwp-typeset 227/227 · hwp-render 31/31 · hwp-export 16/16(합계 274, 실패 0). `cargo fmt --check` · `git diff --check` 통과.

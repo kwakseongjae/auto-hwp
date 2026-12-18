@@ -2215,6 +2215,109 @@ fn grow_fixed_rows(row_h: &mut [f64], t: &Table, need: impl Fn(usize) -> f64) {
     t.grow_fixed_rows(row_h, CELL_PAD, need);
 }
 
+/// Whether #659 may trust this table's stored HWPX layout evidence.
+///
+/// The page-foot trim and single-tail-row rule are both reconstructions of an untouched source
+/// layout, not general pagination policies. Keep their provenance/edit/caption gate in one place so
+/// a new edit flag cannot make one path accept evidence that the other path rejects.
+fn is_clean_hwpx_table(table: &Table) -> bool {
+    table.src_span.is_some()
+        && table.provenance.source == Some(SourceFormat::Hwpx)
+        && table.caption.is_none()
+        && !table.geometry_edited
+        && !table.structure_edited
+        && !table.row_heights_edited
+        && !table.widths_reflowed()
+        && !table.dirty.is_dirty()
+        && table
+            .cells
+            .iter()
+            .all(|cell| !cell.dirty.is_dirty() && !cell.blocks.iter().any(Block::any_dirty))
+}
+
+fn cell_participates_in_row(cell: &Cell, row: usize, rows: usize) -> bool {
+    let end = cell.row.saturating_add(cell.row_span.max(1)).min(rows);
+    cell.active && cell.row <= row && row < end
+}
+
+/// Paint/storage shapes for which shortening a row is not provably lossless.
+fn page_end_cell_is_untrusted(cell: &Cell) -> bool {
+    cell.fill_image.is_some()
+        || cell.source_page_segments > 1
+        || cell.blocks.iter().any(|block| match block {
+            // A nested table is mixed cell content. Its source boxes are independent of the outer
+            // cell's stored text lines, so those lines cannot authorize shortening the row.
+            Block::Table(_) => true,
+            Block::Paragraph(paragraph) => paragraph.runs.iter().any(|run| {
+                run.content.iter().any(|inline| match inline {
+                    Inline::Image(image) => !image.treat_as_char,
+                    Inline::Equation(equation) => !equation.treat_as_char,
+                    Inline::Chart(chart) => !chart.treat_as_char,
+                    _ => false,
+                })
+            }),
+        })
+}
+
+/// Authored line-box reserve for every cell that crosses `row`.
+///
+/// A repeated/non-increasing `vertpos`, source page reset or mixed nested table invalidates the whole
+/// row. A plain paragraph with no stored lines is recorded as `incomplete`: the caller may use the
+/// remaining evidence only for a short row (<= the same 3% page-foot tolerance) and still verifies
+/// every cell's live full ink box before shortening. A tall incomplete row fails closed.
+fn authored_page_end_row_height(
+    table: &Table,
+    row: usize,
+    row_heights: &[f64],
+) -> Option<(f64, bool)> {
+    let mut maximum = 0.0_f64;
+    let mut saw_evidence = false;
+    let mut incomplete = false;
+    for cell in table
+        .cells
+        .iter()
+        .filter(|cell| cell_participates_in_row(cell, row, table.rows))
+    {
+        if page_end_cell_is_untrusted(cell) || cell.blocks.is_empty() {
+            return None;
+        }
+        let mut first = None::<f64>;
+        let mut last_pos = None::<f64>;
+        let mut end = 0.0_f64;
+        let mut cell_has_evidence = false;
+        for block in &cell.blocks {
+            let Block::Paragraph(paragraph) = block else {
+                return None;
+            };
+            let mut paragraph_has_evidence = false;
+            for line in &paragraph.stored_lines {
+                if line.vertical_size <= 0 {
+                    continue;
+                }
+                let pos = line.vertical_pos as f64;
+                if last_pos.is_some_and(|last| pos <= last) {
+                    return None;
+                }
+                first.get_or_insert(pos);
+                last_pos = Some(pos);
+                end = end.max(pos + line.vertical_size as f64 + line.spacing.max(0) as f64);
+                paragraph_has_evidence = true;
+                cell_has_evidence = true;
+            }
+            if !paragraph_has_evidence {
+                incomplete = true;
+            }
+        }
+        if !cell_has_evidence {
+            continue;
+        }
+        let previous_rows: f64 = row_heights.get(cell.row..row)?.iter().sum();
+        maximum = maximum.max((end - first? + CELL_PAD - previous_rows).max(0.0));
+        saw_evidence = true;
+    }
+    (saw_evidence && maximum > 0.0).then_some((maximum, incomplete))
+}
+
 /// Whether a keep-together table or a short repeated-header table that would orphan one body row
 /// should advance before row 0. The whole measured table must fit a fresh lane; over-tall tables
 /// deliberately return false and retain bounded row fragmentation. `vert > 0` also suppresses
@@ -2241,9 +2344,7 @@ pub(crate) fn keep_table_on_fresh_lane(
     if !table.split_over_tall_cells
         || !table.repeat_first_row
         || table.fixed_row_heights
-        || table.src_span.is_none()
-        || table.geometry_edited
-        || table.dirty.is_dirty()
+        || !is_clean_hwpx_table(table)
         || row_heights.len() < 3
     {
         return false;
@@ -2284,14 +2385,7 @@ pub(crate) fn page_end_last_row_height(
     if row + 1 != table.rows
         || row == 0
         || !table.split_over_tall_cells
-        || table.src_span.is_none()
-        || table.caption.is_some()
-        || table.geometry_edited
-        || table.dirty.is_dirty()
-        || table
-            .cells
-            .iter()
-            .any(|cell| cell.dirty.is_dirty() || cell.blocks.iter().any(Block::any_dirty))
+        || !is_clean_hwpx_table(table)
         || vert <= 0.0
         || original <= 0.0
         || original > available
@@ -2300,47 +2394,38 @@ pub(crate) fn page_end_last_row_height(
         return original;
     }
     let remaining = available - vert;
-    let authored = table.fixed_row_heights.then(|| {
-        table
-            .cells
+    let participating: Vec<(usize, &Cell)> = table
+        .cells
+        .iter()
+        .enumerate()
+        .filter(|(_, cell)| cell_participates_in_row(cell, row, table.rows))
+        .collect();
+    if participating.is_empty()
+        || participating
             .iter()
-            .filter(|cell| {
-                let end = cell
-                    .row
-                    .saturating_add(cell.row_span.max(1))
-                    .min(table.rows);
-                cell.active && cell.row <= row && row < end
-            })
-            .filter_map(|cell| {
-                let mut first = None::<f64>;
-                let mut last_pos = None::<f64>;
-                let mut end = 0.0_f64;
-                for block in &cell.blocks {
-                    let Block::Paragraph(paragraph) = block else {
-                        return None;
-                    };
-                    for line in &paragraph.stored_lines {
-                        if line.vertical_size <= 0 {
-                            continue;
-                        }
-                        let pos = line.vertical_pos as f64;
-                        if last_pos.is_some_and(|last| pos < last) {
-                            return None;
-                        }
-                        first.get_or_insert(pos);
-                        last_pos = Some(pos);
-                        end = end.max(pos + line.vertical_size as f64 + line.spacing.max(0) as f64);
-                    }
-                }
-                let previous_rows: f64 = row_heights[cell.row..row].iter().sum();
-                Some((end - first? + CELL_PAD - previous_rows).max(0.0))
-            })
-            .reduce(f64::max)
-    });
-    let fitted = match authored.flatten() {
-        Some(height) if height > 0.0 && height <= remaining => height,
-        Some(_) => return original,
-        None => remaining,
+            .any(|(_, cell)| page_end_cell_is_untrusted(cell))
+    {
+        return original;
+    }
+    let fitted = if table.fixed_row_heights {
+        match authored_page_end_row_height(table, row, row_heights) {
+            Some((height, incomplete))
+                if height >= CELL_PAD
+                    && height <= remaining
+                    && (!incomplete || original <= available * 0.03) =>
+            {
+                height
+            }
+            Some(_) | None => return original,
+        }
+    } else {
+        // An auto-height row may use the page-foot remainder, but never collapse below the shared
+        // minimum vertical cell padding. This prevents a small (<=3% body) overflow from flattening
+        // a 1,500–2,000-HU empty form row into a nearly zero-height rule.
+        if remaining < CELL_PAD {
+            return original;
+        }
+        remaining
     };
     let trim = original - fitted;
     // Fail closed: this is a page-foot tolerance, not general row auto-sizing. The two measured
@@ -2349,17 +2434,15 @@ pub(crate) fn page_end_last_row_height(
         return original;
     }
 
-    for (cell_index, cell) in table.cells.iter().enumerate() {
+    for (cell_index, cell) in participating {
         let end = cell
             .row
             .saturating_add(cell.row_span.max(1))
             .min(table.rows);
-        if !cell.active || cell.row > row || row >= end {
-            continue;
-        }
         let span_height: f64 = row_heights[cell.row..end].iter().sum::<f64>() - trim;
         let text_width = table_cell_text_width(table, avail_w, cell_index);
-        if crate::place::cell_hides_ink(&cell.blocks, doc, text_width, fonts, span_height) {
+        if crate::place::cell_hides_page_end_ink(&cell.blocks, doc, text_width, fonts, span_height)
+        {
             return original;
         }
     }
