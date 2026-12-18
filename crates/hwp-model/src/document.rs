@@ -452,7 +452,7 @@ pub struct Paragraph {
     /// or editing. It contains no text offset, flag bits, glyph, font, or binary provenance.
     pub source_line_geometry: Vec<SourceLineGeometry>,
     /// RENDER-IR ONLY (#645, never serialized): the lines Hangul stored for an HWPX **table-cell**
-    /// paragraph (`<hp:lineseg>` `textpos` · `horzpos` · `horzsize`), kept only when the paragraph is
+    /// paragraph (`<hp:lineseg>` text and box geometry), kept only when the paragraph is
     /// plain text (no control, object, tab or other inline control — so `textpos` is a character index).
     /// The typesetter breaks a clean paragraph at these starts when its own breaker would make MORE
     /// lines at the same wrap width (`hwp_typeset::layout_paragraph`) — the row then keeps the height
@@ -485,6 +485,12 @@ pub struct StoredLine {
     pub horz_pos: HwpUnit,
     /// The width Hangul laid the line out in (`horzsize`, HWPUNIT).
     pub horz_size: HwpUnit,
+    /// The line's vertical start inside the cell (`vertpos`, HWPUNIT).
+    pub vertical_pos: HwpUnit,
+    /// The stored line-box height (`vertsize`, HWPUNIT).
+    pub vertical_size: HwpUnit,
+    /// The stored advance after the line (`spacing`, HWPUNIT).
+    pub spacing: HwpUnit,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

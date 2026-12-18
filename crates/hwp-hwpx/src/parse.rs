@@ -1500,6 +1500,9 @@ pub(crate) fn parse_section(
                                 .unwrap_or(0),
                             horz_pos: attr_i32(&e, b"horzpos").unwrap_or(0),
                             horz_size: attr_i32(&e, b"horzsize").unwrap_or(0),
+                            vertical_pos: attr_i32(&e, b"vertpos").unwrap_or(0),
+                            vertical_size: attr_i32(&e, b"vertsize").unwrap_or(0),
+                            spacing: attr_i32(&e, b"spacing").unwrap_or(0),
                         });
                     }
                     // #643 — 표 밖 문단의 첫 저장 줄 간격(표 호스트 줄이면 한컴이 표 뒤에 남기는 간격).
@@ -3350,13 +3353,13 @@ pub(crate) mod tests {
         assert_eq!(flags, vec![false, true, false]);
     }
 
-    /// #645 — 칸 안 문단은 한컴 저장 줄(`textpos` · `horzpos` · `horzsize`)을 싣는다. 글만 든 문단만 — 탭 같은 인라인
+    /// #645 · #659 — 칸 안 문단은 한컴 저장 줄(글 시작 · 가로/세로 상자 · 줄 간격)을 싣는다. 글만 든 문단만 — 탭 같은 인라인
     /// 제어 글자 · 개체가 든 문단과 본문 문단은 싣지 않는다(`textpos` 가 글자 번호가 아니거나 · 본문은 이 규칙 밖).
     #[test]
     fn cell_paragraphs_carry_hangul_stored_lines_only_when_plain_text() {
         let seg = |pos: u32, size: i32| {
             format!(
-                r#"<hp:lineseg textpos="{pos}" vertpos="0" vertsize="1000" horzpos="0" horzsize="{size}"/>"#
+                r#"<hp:lineseg textpos="{pos}" vertpos="0" vertsize="1000" spacing="300" horzpos="0" horzsize="{size}"/>"#
             )
         };
         let cell_para = |body: &str, segs: &str| {
@@ -3394,12 +3397,18 @@ pub(crate) mod tests {
                 StoredLine {
                     text_pos: 0,
                     horz_pos: 0,
-                    horz_size: 5000
+                    horz_size: 5000,
+                    vertical_pos: 0,
+                    vertical_size: 1000,
+                    spacing: 300,
                 },
                 StoredLine {
                     text_pos: 4,
                     horz_pos: 0,
-                    horz_size: 5000
+                    horz_size: 5000,
+                    vertical_pos: 0,
+                    vertical_size: 1000,
+                    spacing: 300,
                 }
             ]
         );
