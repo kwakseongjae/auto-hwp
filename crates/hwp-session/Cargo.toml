@@ -14,6 +14,8 @@ path = "src/lib.rs"
 
 [features]
 default = []
+# Derive the read contract on demand, without adding schema code to the wasm shell.
+form-schema = ["dep:schemars"]
 # Forward the real rustybuzz shaper to the OWN renderer/typesetter/PDF placement, mirroring the
 # viewer/CLI `shaper` feature so `own_render_fonts` (and everything downstream) uses real advances.
 shaper = ["hwp-typeset/shaper", "hwp-render/shaper", "hwp-export/shaper"]
@@ -24,7 +26,9 @@ pdf = ["hwp-export/pdf"]
 fs = []
 
 [dependencies]
+schemars = { version = "0.8", optional = true }
 hwp-model = { workspace = true }
+hwp-hwpx = { workspace = true }
 hwp-ops = { workspace = true }
 hwp-ai = { workspace = true }
 hwp-jsx = { workspace = true }
@@ -37,3 +41,7 @@ sha2 = { workspace = true }
 ttf-parser = "0.25"
 # Decode chat-attached images (base64) before stashing — pure-Rust, wasm-safe (used only under `fs`).
 base64 = "0.21"
+
+[[example]]
+name = "form_schema"
+required-features = ["form-schema"]

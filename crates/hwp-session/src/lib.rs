@@ -27,6 +27,7 @@ use hwp_model::prelude::SemanticDoc;
 use serde_json::{json, Value};
 
 pub mod font_registry;
+pub mod form_ir;
 
 /// The positioned, paginated document produced by [`place`] — re-exported so a caller (the wasm
 /// `HwpDoc` layout cache, issue 025) can name and store it without depending on `hwp-typeset` directly.

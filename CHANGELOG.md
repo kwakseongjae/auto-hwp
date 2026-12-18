@@ -40,6 +40,8 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 아직 릴리스되지 않은 사용자 가시 변경은 여기에 기록한다.
 
+- #661 읽기 전용 `HwpDoc.formIR()`로 병합·중첩 표와 칸별 서식을 JSON 또는 HTML로 읽을 수 있다. / Read merged and nested tables with cell styles as HwpFormIR v1 JSON or derived HTML.
+
 ---
 
 ## [0.0.28] — 2026-12-18

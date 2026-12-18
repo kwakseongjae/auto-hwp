@@ -24,7 +24,7 @@ export function resetEngine(
 /** Synchronous init from an already-fetched module/bytes (advanced/bundler use). */
 export function initEngineSync(moduleOrBytes: WebAssembly.Module | BufferSource): unknown;
 
-/** Strip <script>/on*/<foreignObject>/javascript: from an untrusted SVG string (R7). Minimal — see 016. */
+/** Strip <script>/event handlers/<foreignObject>/javascript: from an untrusted SVG string (R7). Minimal — see 016. */
 export function sanitizeSvg(svg: string): string;
 
 /** issue 055 사후 — THE single trap classifier (no host-side copies). A structured error carrying
@@ -233,6 +233,65 @@ export interface TableBlock {
   block: number;
   rows: number;
   cols: number;
+}
+
+/** HwpFormIR v1 (#661). Snapshot paths include frame tables. Geometry uses HWPUNIT
+ *  (100 per point), except widthPx. Sides = left, right, top, bottom. Script order
+ *  = Hangul, Latin, Hanja, Japanese, other, symbol, user. */
+type FormSides<T> = [T, T, T, T];
+type FormBorders = FormSides<{ color: string; style: string; widthPx: number } | null>;
+type FormMark = { kind: "checkbox" | "image" | "equation"; at: number };
+type FormPage = {
+  width: number; height: number; margins: FormSides<number>; header: number; footer: number;
+  gutter: number; landscape: boolean; columns: number;
+};
+type FormStyles = {
+  paragraphs: Record<string, {
+    align: string; lineSpacingType: string; lineSpacing: number; zeroLineSpacing: boolean;
+    margins: FormSides<number>; indent: number; keepWithNext: boolean; keepLines: boolean;
+    widowOrphan: boolean; heading: { kind: string; id: number; level: number | null } | null;
+  }>;
+  characters: Record<string, {
+    size: number; fontFamily: string | null; fonts: (string | null)[];
+    widthPct: number[]; spacingPct: number[]; bold: boolean; italic: boolean;
+    underline: boolean; strikeout: boolean; color: string; superscript: boolean; subscript: boolean;
+  }>;
+  cells: {
+    borderFillRef: number | null; borders: FormBorders; hasBorder: boolean;
+    background: string | null; backgroundImage: boolean; padding: FormSides<number> | null;
+    verticalAlign: string | null;
+  }[];
+};
+type FormTableBase = {
+  id: string; rows: number; cols: number; columnWidths: number[];
+  rowHeights: { height: number | null; fixed: boolean }[];
+  props: {
+    borderFillRef: number | null; borders: FormBorders; padding: FormSides<number> | null;
+    cellSpacing: number | null; pageBreak: string; repeatHeader: boolean;
+    treatAsChar: boolean | null; hasCaption: boolean;
+  };
+};
+export interface FormTable extends FormTableBase {
+  /** active indexes cells, covered points to the origin [row,col]. */
+  grid: ({ active: number } | { covered: [number, number] })[][];
+  cells: {
+    row: number; col: number; rowSpan: number; colSpan: number; width: number | null;
+    height: number | null; header: boolean; formatRef: number;
+    blocks: ({ table: FormTable } | { paragraph: {
+      styleRef: string; runs: { styleRef: string; text: string; marks?: FormMark[] }[];
+    } })[];
+  }[];
+}
+export interface CompactFormTable extends FormTableBase {
+  cells: {
+    at: [number, number]; span?: [number, number]; formatRef: number;
+    blocks: ({ table: CompactFormTable } | { p: [string, [string, string, FormMark[]?][]] })[];
+  }[];
+}
+export interface HwpFormIR<T = FormTable> {
+  version: 1;
+  sections: { section: number; page: FormPage; tables: T[] }[];
+  styles: FormStyles;
 }
 
 /** One ACTIVE (uncovered) cell of a table's grid (issue 066): its MODEL-GLOBAL `(row, col)` + current
@@ -495,6 +554,10 @@ export class HwpDoc {
   /** The CURRENT styled runs of a (possibly NESTED) cell by its descending CellPath (issue 064 Tier-2) —
    *  the nested-cell twin of `blockRuns`, so the inline editor prefills a nested LEAF cell. */
   blockRunsPath(section: number, path: CellAddr[]): RunSpec[];
+  /** Read-only, zero-based paths in this snapshot. Marks use Unicode scalar offsets. */
+  formIR(view?: "full"): HwpFormIR;
+  formIR(view: "ai"): HwpFormIR<CompactFormTable>;
+  formIR(view: "html"): string;
   /** The cell GRID of the table block at `(section, block)` (issue 066) — `{rows, cols, cells}` with
    *  every ACTIVE cell's MODEL `(row, col)` + current text, or `null` when the block isn't a table.
    *  The vibe-editing doc-context source; coordinates are the SAME `(row, col)` `SetTableCell` writes. */

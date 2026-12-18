@@ -766,6 +766,20 @@ impl HwpDoc {
         serde_json::to_string(&runs).map_err(|e| js_err("serialize", &e.to_string()))
     }
 
+    /// Read-only HwpFormIR v1. The JS facade parses JSON and passes HTML through.
+    #[wasm_bindgen(js_name = formIR)]
+    pub fn form_ir(&self, view: Option<String>) -> Result<String, JsValue> {
+        let ir = hwp_session::form_ir::read(self.doc()?)
+            .map_err(|e| js_err("form_ir", &e.to_string()))?;
+        match view.as_deref().unwrap_or("full") {
+            "full" => serde_json::to_string(&ir),
+            "ai" => ir.ai_json(),
+            "html" => return Ok(ir.html()),
+            _ => return Err(js_err("form_ir", "expected full, ai or html")),
+        }
+        .map_err(|e| js_err("serialize", &e.to_string()))
+    }
+
     /// The cell GRID of the table block at `(section, block)` — a JSON **string** of `{section, block,
     /// rows, cols, col_widths, cells:[{row, col, text, row_span, col_span, fill, width}]}` (only
     /// ACTIVE/uncovered cells; #441 added the spans, `fill` `#RRGGBB`/null, `width` HWPUNIT/null and the
