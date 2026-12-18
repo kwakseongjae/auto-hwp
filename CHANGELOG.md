@@ -48,6 +48,8 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
   호스트가 `allowedIntents`에 직접 이름을 지정하면 두 프리셋 밖의 9종을 포함한 편집 37종에서 선택할 수 있다.
   *(EN — Optional edit preconditions, typed cell merge/split and Rust-generated AI signatures and validation. The presets allow 19 or 28 edits. Hosts can select from all 37 edits.)*
 
+- #661 읽기 전용 `HwpDoc.formIR()`로 병합·중첩 표와 칸별 서식을 JSON 또는 HTML로 읽을 수 있다. / Read merged and nested tables with cell styles as HwpFormIR v1 JSON or derived HTML.
+
 ---
 
 ## [0.0.29] — 2026-12-19

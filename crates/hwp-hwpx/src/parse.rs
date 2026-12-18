@@ -11,6 +11,8 @@ use hwp_model::prelude::*;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
 
+pub mod form;
+
 fn hwpx_prov() -> Provenance {
     Provenance {
         source: Some(SourceFormat::Hwpx),
