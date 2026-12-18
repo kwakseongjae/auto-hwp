@@ -1,5 +1,10 @@
 # CURRENT STATE — 단일 복원 지점
 
+- 2026-12-19 · **#662 Intent v0 단일 원천** (`feat/662-intent-schema`, `df4243e` 위 미커밋).
+  · Rust 타입 → JSON Schema 60종 → AI 설명·검증기. 기본 19종, `STRUCTURAL_ALLOWED_INTENTS`로 9종 추가. 편집 37종은 선택 사전 조건과 `InspectIntent` 지원.
+  · `TableMergeCells`는 왼쪽 위 외 빈 단위 칸만 병합한다. `TableSplitCell`은 원점 내용을 유지한다. HWPX 재열기·조판·undo 검증, 중첩 표 제안 주소 보정.
+  · workspace 1,261 통과/5 무시, JS 1,162 통과, clippy·fmt·WASM·조판 8/18/24·오라클 82건 변화 0. 생성물 검사 사고 주입 exit 1, 복구 cmp·재검사 통과.
+  · 다음은 리드 검토·커밋. `node scripts/generate-intent-schema.mjs --check`로 계약을 재검사한다.
 - 2026-12-19 · Codex(Astra 워커) · **#659 PR #660 Neon 3차 남은 둘 완료 — HEAD `d19f487` 위 미커밋 · 푸시 없음** (`fix/0029-host-spacing-overflow`).
   · 자동 높이 쪽 끝 축소의 최소 잔여를 `max(CELL_PAD, original × 0.5)`로 제한해 빈 양식 행이 2.8pt로 납작해지는 것을 막았다. 고정 높이 경로는 변경 없어 프리팁스 1,914→1,580HU 축소를 유지한다.
   · 시험: CELL_PAD를 빈 문단·400→200HU로 실제 잠금, 40% 잔여 거절·50% 경계 허용 추가, 중첩 표 시험은 잉크 판정 `false` 전제를 명시해 스코프 가드를 직접 검사한다. 비율/CELL_PAD 가드 제거 사고 주입 둘 모두 exit 101, 복사본 복구 후 SHA-256 일치.

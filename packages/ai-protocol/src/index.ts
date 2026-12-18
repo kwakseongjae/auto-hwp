@@ -7,7 +7,7 @@ export { INTENT_VERSION, DEFAULT_LIMITS } from "./types.js";
 export type { AgentEvent, Anchor, Attachment, ChatTurn, Citation, DocMeta, DocProfile, EditFailureReason, EditRequest, EditResponse, GridCell, Intent, ParaRun, RequestLimits, TableGrid, UserContentPart } from "./types.js";
 
 export { buildDocContext, buildUserMessage, buildUserMessageParts } from "./context.js";
-export { buildSystemPrompt, buildAgentSystemPrompt, DEFAULT_ALLOWED_INTENTS } from "./prompt.js";
+export { buildSystemPrompt, buildAgentSystemPrompt, DEFAULT_ALLOWED_INTENTS, STRUCTURAL_ALLOWED_INTENTS } from "./prompt.js";
 export { validateRequest, validateResponse, extractJsonArray, extractCitations, salvageJsonArrayItems } from "./validate.js";
 export type { RequestCheck, ValidateResponseOptions } from "./validate.js";
 export {

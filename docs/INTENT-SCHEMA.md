@@ -65,6 +65,45 @@ Intent 표면은 하나지만 이를 나르는 전송은 둘이다. 이 문서�
 
 ---
 
+### 2.1 편집 명령별 사전 조건 (#662)
+
+모든 Proposal v1 편집 명령에 `precondition`을 선택적으로 붙일 수 있다. 조회·파일·이력·제안 관리 명령은 대상에서 제외한다.
+엔벨로프 디코더는 `intent_version`과 `precondition`을 본문과 분리한다. 알 수 없는 조건 키는 오류다.
+조건과 하위 필드는 생략하거나 `null`로 두면 검사하지 않는다. 명시한 조건은 모두 맞아야 한다.
+
+읽기 전용 `InspectIntent`에 편집 명령을 보내면 현재 문서에서 산출한 `{kind:"intentTarget", precondition}`을 돌려준다.
+이 조회는 기존 조건을 새로 읽으며 명령을 실행하지 않는다. 호스트는 **계획을 만들 때** 읽은 조건을 보관하고 적용할 때 그대로 붙인다.
+적용 직전 자동으로 다시 읽어 덮어쓰면 오래된 계획을 잡을 수 없다.
+
+```json
+{"intent":"InspectIntent","command":{"intent":"TableAppendRow","section":0,"index":1}}
+```
+
+```ts
+const command = { intent: "TableAppendRow", section: 0, index: 1 };
+const snapshot = doc.applyIntent({ intent: "InspectIntent", command });
+if (snapshot.kind === "intentTarget") {
+  const checked = { ...command, precondition: snapshot.precondition };
+  // 검토 뒤 같은 세션에서 checked를 적용한다.
+  doc.applyIntent(checked);
+}
+```
+
+| 선택 조건 | 검사 |
+|---|---|
+| `revision` | 열린 편집 세션의 정수 리비전. 일반·배치 적용은 각 명령 직전 값, Proposal v1의 각 명령은 동일한 `base_revision` |
+| `target_id` | 문서 식별자·주소·현재 대상의 요약값으로 만든 불투명 스냅샷 ID. 재열기·이동·변경 뒤 다시 계획한다 |
+| `expect.text` | 문단 또는 한 칸의 현재 평문. 칸의 문단 사이는 LF, 빈 문자열도 비교한다 |
+| `expect.rows`, `expect.cols` | 표의 현재 행·열 수 |
+| `expect.digest` | 엔진이 계산한 대상 상태의 요약값. 같은 세션에서만 비교하는 변경 감지용 값이다 |
+
+대상은 셀 편집이면 실제 경로의 칸, 범위·행·열 편집이면 표, 이동이면 출발 블록, 삽입이면 구역과 삽입 위치,
+여백이면 구역의 쪽 설정, 전역 치환·작성 DSL이면 문서 전체다. `TableSplitCell`은 원점 칸을 검사한다.
+기대값은 앞선 명령이 반영된 상태와 비교한다. 대상이 없거나 해당 값이 없는 대상에 조건을 붙여도 실패한다.
+조건이 어긋나면 해당 명령을 적용하지 않고 `precondition revision mismatch: expected 7, current 8`,
+`precondition target_id mismatch`, `precondition expect.text mismatch`처럼 항목을 밝힌다.
+기존 일반 배치는 앞선 성공을 유지한다. 원자 배치는 앞선 변경도 되돌리고 Proposal v1은 실제 문서를 바꾸지 않는다.
+
 ## 3. 호환성 정책 (v0에서 동결)
 
 1. **unknown Intent/필드 = 명시적 거부.** 보존·무시가 아니라 에러(§1, `deny_unknown_fields`).
@@ -534,7 +573,23 @@ visual affinity**를 쓴다. 반면 아래 `CaretRectBody`는 주소의 canonica
 - HWPX 내보내기: 원본 `<hp:tc>` 를 그대로 두고 `cellAddr`/`cellSpan`/`cellSz` · `rowCnt`/`colCnt` · 표 `sz` 만
   고친다(표 위치 · 칸 이름 · 세로 정렬 보존). 새 칸은 같은 행 이웃 칸을 본뜬다(이름은 비움).
   `path` 로 고친 칸 안 표는 바깥 칸을 다시 쓰는 기존 경로를 탄다.
-- 사람용 편집 동사 — AI 프롬프트 허용목록(`DEFAULT_ALLOWED_INTENTS`)에는 없다.
+- AI 도구로 쓰려면 §7의 구조 편집 정책을 켠다.
+
+#### `TableMergeCells` · `TableSplitCell` — 사각 범위 병합과 병합 칸 나누기 (#662)
+
+```json
+{"intent":"TableMergeCells","section":0,"index":1,"r0":0,"c0":0,"r1":1,"c1":1}
+```
+```json
+{"intent":"TableSplitCell","section":0,"index":1,"row":0,"col":0}
+```
+
+- `section`·`index`는 최상위 구역·표 블록 번호다. 1×1 틀 표는 안쪽 편집 표로 해석한다.
+  좌표는 모두 0부터 시작하는 정수이고 위 예제의 필드는 모두 필수다. 두 명령 모두 2~65,536칸을 한 번에 바꾸며 undo 한 번으로 복원한다.
+- 병합 범위는 양 끝을 포함한다. 활성 1×1 칸이 빈틈없이 채운 사각형만 허용한다. 왼쪽 위 칸의 본문과 서식을 유지한다.
+  다른 칸에 글·개체·중첩 표가 있거나 기존 병합과 교차하면 거부한다.
+- 나누기는 병합 칸의 활성 원점만 받는다. 본문은 원점에 남기고 나머지는 원점의 모양을 본뜬 빈 단위 칸으로 만든다.
+  병합 이전에 각 칸이 지녔던 개별 서식까지 복구하려면 undo를 쓴다.
 
 #### `SetParagraphText` — 단순 문단 텍스트 교체(char/para shape 보존, 1 undo 단위)
 ```json
@@ -993,10 +1048,27 @@ visual affinity**를 쓴다. 반면 아래 `CaretRectBody`는 주소의 canonica
 
 ---
 
-## 7. 드리프트 방지
+## 7. AI 정책과 생성물 검사
+
+`@auto-hwp/ai-protocol`의 기본 `DEFAULT_ALLOWED_INTENTS` 19종은 그대로다.
+호스트가 `{ allowedIntents: STRUCTURAL_ALLOWED_INTENTS }`를 `buildSystemPrompt` 또는
+`buildAgentSystemPrompt`와 `validateResponse`에 함께 전달하면 9종을 더 허용한다.
+
+- 행·열 삭제와 열 삽입은 `TableDeleteRows`, `TableDeleteCols`, `TableInsertCols`다. 삭제는 명시적인 요청에만 사용한다.
+- 표·문단은 `SetTableRowHeights`, `SetTableProps`, `SetParagraphShape`, `SetParagraphRuns`를 추가한다.
+- 칸 구조는 `TableMergeCells`, `TableSplitCell`을 추가한다.
+
+[호스트 예제](../packages/ai-protocol/README.md)처럼 허용 목록을 더 좁힐 수 있다. 후보별 거절 사유는 `onDrop`으로 받는다.
+JS는 허용 목록과 필수·선택·중첩 필드, 정수 범위, 튜플, 열거형을 검사한다. 문서 좌표의 존재 여부, 표 길이와 배열 길이의 일치,
+바이너리·DSL 본문, 사전 조건의 실제 일치 여부는 엔진이 검사한다. 호스트는 사용자 승인과 편집 범위를 별도로 확인한다.
+
+`node scripts/generate-intent-schema.mjs`는 Rust `Intent`·중첩 타입과 `schema.rs` 정책에서
+[JSON Schema](intent-v0.schema.json)와 `packages/ai-protocol/src/intent.generated.ts`를 생성한다.
+`intent-schema` 기능은 생성 시에만 켠다. CI가 같은 명령의 `--check`로 두 파일을 메모리에서 다시 만들어 바이트 단위로 대조한다.
+생성 파일은 직접 수정하지 않는다.
 
 - 정본 테스트: `crates/hwp-mcp/tests/schema_v0.rs`.
-  - 위 57개 예제가 실제로 `deserialize_intent`로 파싱됨(문서↔코드 필드명/타입 일치 보증).
+  - 위 60개 예제가 실제로 `deserialize_intent`로 파싱됨(문서↔코드 필드명/타입 일치 보증).
   - `Synthetic` 대상은 결정적 3×2 표 문서에 op-bus로 디스패치되어 편집을 만든다(리비전 범프).
   - `Showcase` 대상은 실제 HWPX를 열어 엔드투엔드로 디스패치된다.
   - unknown 태그/필드, 태그·필수 필드 누락, `intent_version`(없음/0/범위밖/비정수)를 고정.

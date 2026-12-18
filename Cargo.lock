@@ -2173,6 +2173,7 @@ dependencies = [
  "hwp-model",
  "hwp-ops",
  "hwp-session",
+ "schemars 0.8.22",
  "serde",
  "serde_json",
  "subtle",
@@ -2191,6 +2192,7 @@ name = "hwp-ops"
 version = "0.0.1"
 dependencies = [
  "hwp-model",
+ "schemars 0.8.22",
  "serde",
 ]
 

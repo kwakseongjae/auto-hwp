@@ -1046,7 +1046,7 @@ pub struct CellHitDto {
 /// multi-line cell reads back readably (the layout engine renders a '\n' inside a run as a forced line
 /// break, so an edit round-trips). The SHARED readback used by both the cell-hit chip
 /// ([`table_cell_at_placed`], via the resolved leaf cell) and the AI grid ([`table_grid`]).
-fn cell_plain_text(cell: &hwp_model::prelude::Cell) -> String {
+pub fn cell_plain_text(cell: &hwp_model::prelude::Cell) -> String {
     use hwp_model::prelude::{Block, Inline};
     let mut paras: Vec<String> = Vec::new();
     for b in &cell.blocks {

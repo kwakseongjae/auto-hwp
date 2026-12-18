@@ -1,0 +1,123 @@
+//! Build-time only. The schema describes the v0 envelope, including constraints that serde
+//! represents as strings or machine integers. Never pull the generator into the wasm runtime.
+use super::{proposal_intent_allowed, Intent, Precondition, INTENT_VERSION};
+use serde_json::{json, Value};
+
+// Policy order and usage guidance only. Field names, types, and optionality come from the derives.
+const DEFAULT: &[(&str, &str)] = &[
+    ("SetTableCell", "replace a cell with a single plain run"),
+    ("SetTableCellRuns", "replace a cell with styled runs. For a nested leaf use a full descending path (outer to inner)"),
+    ("SetParagraphText", "replace a simple paragraph's text"),
+    ("SetCellRangeShade", "fill an inclusive rectangle, null clears the background"),
+    ("SetCellRangeFmt", "patch character formatting and alignment over an inclusive rectangle"),
+    ("ApplyContent", "append AiContent JSON encoded as a string at the document end. Prefer positioned inserts"),
+    ("InsertTableAt", "insert a table at a block index (omitted = end). List only uncovered cells. Column widths are ratios"),
+    ("InsertParagraphAt", "insert a styled paragraph at a block index (omitted = end). Use para_like OR nonempty para"),
+    ("InsertImage", "insert AFTER the block (omitted = end). Use supplied base64 PNG/JPEG bytes only, no data URL. NEVER fabricate data_b64. Dimensions in HWPUNIT"),
+    ("InsertChartAt", "insert an AI-generated DATA CHART (bar/pie/line). Dimensions in px. One value per category, pie uses the FIRST series only"),
+    ("TableInsertRows", "insert empty rows before the given offset (row count = end). Supply the current column count"),
+    ("TableAppendRow", "append one empty row matching the last row"),
+    ("DeleteBlock", "delete the block at (section, index). DESTRUCTIVE. Explicit user request only"),
+    ("MoveBlock", "move a block to a block index (length = end)"),
+    ("MoveImage", "move an image preserving its dimensions in HWPUNIT"),
+    ("Replace", "find and replace in simple paragraphs, first match unless all is true"),
+    ("SetCharFmt", "patch paragraph or cell runs, preserving unnamed attributes. Cell is [row,col]"),
+    ("SetTableColWidths", "set positive relative ratios, one per column"),
+    ("SetPageMargins", "replace all four section margins in mm"),
+];
+
+const STRUCTURAL: &[(&str, &str)] = &[
+    ("TableDeleteRows", "DESTRUCTIVE. Explicit request only. Delete count rows from the given offset, leave at least one"),
+    ("TableInsertCols", "insert empty columns before the given offset (column count = end), preserving total width"),
+    ("TableDeleteCols", "DESTRUCTIVE. Explicit request only. Delete count columns from the given offset, leave at least one"),
+    ("SetTableRowHeights", "one minimum height per row in HWPUNIT, 0 = content-sized"),
+    ("SetTableProps", "patch at least one table property. For a nested table, path reaches the parent cell"),
+    ("SetParagraphShape", "patch at least one paragraph property. Line spacing is a positive percentage"),
+    ("SetParagraphRuns", "replace a paragraph with styled runs"),
+    ("TableMergeCells", "merge an inclusive rectangle of unit cells. Only the top left may contain content"),
+    ("TableSplitCell", "split a merged origin into unit cells. Content stays at the top left"),
+];
+
+fn bounds(node: &mut Value) {
+    match node {
+        Value::Object(obj) => {
+            let limits = match obj.get("format").and_then(Value::as_str) {
+                Some("int32") => Some((i32::MIN as i64, i32::MAX as i64)),
+                Some("uint32") => Some((0, u32::MAX as i64)),
+                // AI clients must be able to round-trip the number through JS and the wasm target.
+                Some("uint") => Some((0, u32::MAX as i64)),
+                Some("uint64") => Some((0, (1_i64 << 53) - 1)),
+                _ => None,
+            };
+            if let Some((min, max)) = limits {
+                obj.entry("minimum").or_insert(json!(min));
+                obj.entry("maximum").or_insert(json!(max));
+            }
+            for v in obj.values_mut() {
+                bounds(v);
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(bounds),
+        _ => {}
+    }
+}
+
+/// JSON Schema draft 7 for the portable Intent surface, with AI policy metadata.
+pub fn intent_schema() -> Value {
+    let mut generator = schemars::gen::SchemaGenerator::default();
+    let guard = generator.subschema_for::<Option<Precondition>>();
+    let mut schema = json!(generator.root_schema_for::<Intent>());
+    bounds(&mut schema);
+    for variant in schema["oneOf"].as_array_mut().unwrap() {
+        let name = variant["properties"]["intent"]["enum"][0]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let props = &mut variant["properties"];
+        props["intent_version"] = json!({"type":"integer","minimum":0,"maximum":INTENT_VERSION});
+        if proposal_intent_allowed(&name) {
+            props["precondition"] = json!(guard);
+        }
+        match name.as_str() {
+            "TableInsertRows" | "TableInsertCols" | "TableDeleteRows" | "TableDeleteCols" => {
+                props["count"]["minimum"] = json!(1);
+                if name == "TableInsertRows" {
+                    props["cols"]["minimum"] = json!(1);
+                }
+            }
+            "SetTableColWidths" => props["widths"]["items"]["minimum"] = json!(1),
+            "SetTableRowHeights" => props["heights"]["items"]["minimum"] = json!(0),
+            "SetParagraphShape" => props["line_spacing_pct"]["minimum"] = json!(1),
+            _ => {}
+        }
+        // A placement patch must name at least one non-null attribute. Derive its
+        // candidate set from the variant, excluding the envelope and address.
+        if matches!(name.as_str(), "SetTableProps" | "SetParagraphShape") {
+            let alternatives: Vec<_> = props
+                .as_object()
+                .unwrap()
+                .keys()
+                .filter(|key| {
+                    !matches!(
+                        key.as_str(),
+                        "intent"
+                            | "intent_version"
+                            | "precondition"
+                            | "section"
+                            | "index"
+                            | "block"
+                            | "path"
+                    )
+                })
+                .map(|key| json!({"required":[key], "properties":{(key):{"not":{"type":"null"}}}}))
+                .collect();
+            variant["anyOf"] = Value::Array(alternatives);
+        }
+    }
+    // Strict AI objects even where a legacy nested serde type tolerates extra keys.
+    schema["definitions"]["CellStep"]["additionalProperties"] = json!(false);
+    schema["definitions"]["ChartSpec"]["properties"]["type"]["enum"] =
+        json!(["bar", "pie", "line"]);
+    schema["x-ai"] = json!({"default":DEFAULT, "structural":STRUCTURAL});
+    schema
+}

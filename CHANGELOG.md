@@ -38,7 +38,14 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ## [Unreleased]
 
-아직 릴리스되지 않은 사용자 가시 변경은 여기에 기록한다.
+### 추가
+
+- **Intent v0 (#662)** — 편집마다 `precondition`으로 revision·대상 ID·현재 값을 검사할 수 있다.
+  호스트는 `InspectIntent`로 조건을 읽는다. `TableMergeCells`와 `TableSplitCell`을 추가했다.
+  `@auto-hwp/ai-protocol`은 Rust에서 생성한 명령 설명과 응답 검증기를 쓰고 잘못된 필드를 `onDrop`으로 알린다.
+  기본 19종은 유지한다. 행·열, 표·문단 서식, 병합·나누기 9종을 더 쓰려면
+  [구조 편집 정책](docs/INTENT-SCHEMA.md#7-ai-정책과-생성물-검사) `STRUCTURAL_ALLOWED_INTENTS`를 선택한다.
+  *(EN — Optional edit preconditions, typed cell merge/split and Rust-generated AI signatures and validation. Hosts can opt into nine more commands.)*
 
 ---
 

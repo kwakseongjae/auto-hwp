@@ -1,0 +1,3717 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "BlockRef": {
+      "additionalProperties": false,
+      "description": "`deny_unknown_fields` like every other nested wire spec.",
+      "properties": {
+        "block": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "section": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "block",
+        "section"
+      ],
+      "title": "483 — a top-level block address `(section, block)` on the wire (`InsertParagraphAt.para_like`).",
+      "type": "object"
+    },
+    "CellSpec": {
+      "additionalProperties": false,
+      "description": "One cell of an `AppendRichTable`. `col_span`/`row_span` default to 1.\n\n`Deserialize` (issue 051): the wire shape carried inside the `InsertTableAt` Intent's `rows` grid. `#[serde(default)]` lets a cell omit any field (`{}` = an empty plain cell); `deny_unknown_fields` rejects a misspelled cell key (e.g. `colspan`) instead of silently dropping a span — mirroring `RunSpec`'s contract.",
+      "properties": {
+        "bold": {
+          "default": false,
+          "type": "boolean"
+        },
+        "col_span": {
+          "default": 1,
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "row_span": {
+          "default": 1,
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "shade": {
+          "default": null,
+          "description": "Background shade `#RRGGBB` (synthesized into a borderFill fillBrush).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "CellStep": {
+      "additionalProperties": false,
+      "description": "One step of a DESCENDING `CellPath` (issue 064 Tier-2) — which cell of which table for [`Op::SetTableCellPath`]. `block` is a block index: at level 0 the top-level table's `(section, block)` block index; at each deeper level the index of the `Block::Table` INSIDE the previous cell. `(row, col)` is that table's `edit_target` cell address. The wire twins are `hwp_typeset::CellAddr` / `hwp_session::CellAddrDto`.",
+      "properties": {
+        "block": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "col": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "row": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "block",
+        "col",
+        "row"
+      ],
+      "type": "object"
+    },
+    "ChartSeries": {
+      "additionalProperties": false,
+      "description": "One named data series of an [`ChartSpec`] — `values` align 1:1 with `ChartSpec::categories`.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "values": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "values"
+      ],
+      "type": "object"
+    },
+    "ChartSpec": {
+      "additionalProperties": false,
+      "description": "The data + presentation spec carried inside the `InsertChartAt` Intent/Op (AI-generated data chart, issue 062-follow). The engine draws it to a `<g>` SVG fragment ([`chart_gen`]) reserved in a fixed box, riding the issue-062 `ChartRef`/`PaintOp::Image.svg` render channel.\n\n`Deserialize`: mirrors `CellSpec`/`RunSpec` — the wire field is `type` (renamed to `kind`, a Rust keyword); `deny_unknown_fields` rejects a misspelled key (invariant 7 — additive + explicit unknown rejection). `title`/`width`/`height` are optional (`#[serde(default)]`); `categories`/`series` are required. `width`/`height` are OWN-RENDER PX (px = HWPUNIT/75); absent → a sensible default box.",
+      "properties": {
+        "categories": {
+          "description": "Category (x-axis / pie-slice) labels — one per data point.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "height": {
+          "default": null,
+          "description": "Box height in own-render px (default 260).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "series": {
+          "description": "One or more data series (bar/line are multi-series; pie uses the FIRST series over `categories`).",
+          "items": {
+            "$ref": "#/definitions/ChartSeries"
+          },
+          "type": "array"
+        },
+        "title": {
+          "default": null,
+          "description": "Optional chart title drawn across the top.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "description": "Chart type: `\"bar\"` | `\"pie\"` | `\"line\"` (validated on apply — anything else is an honest error).",
+          "enum": [
+            "bar",
+            "pie",
+            "line"
+          ],
+          "type": "string"
+        },
+        "width": {
+          "default": null,
+          "description": "Box width in own-render px (default 400). Converted to HWPUNIT (×75) for the reserved box.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "categories",
+        "series",
+        "type"
+      ],
+      "type": "object"
+    },
+    "Expected": {
+      "additionalProperties": false,
+      "properties": {
+        "cols": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "digest": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rows": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ParaAlign": {
+      "enum": [
+        "left",
+        "center",
+        "right",
+        "justify",
+        "distribute",
+        "distribute_space"
+      ],
+      "title": "483 — `SetParagraphShape.align` on the wire (strict: an unknown token is a hard error).",
+      "type": "string"
+    },
+    "ParaSpec": {
+      "additionalProperties": false,
+      "description": "Paragraph-shape overrides the AI content preprocessor emits. Maps to a synthesized `<hh:paraPr>` on export (alignment, line spacing, indents, spacing). Unset = inherit.\n\n`Deserialize` (issue 051): the wire shape carried inside the `InsertParagraphAt` Intent's `para` field. Every field is `Option` (omit = inherit); `deny_unknown_fields` rejects a misspelled key instead of silently dropping the override — mirroring `RunSpec`'s contract.",
+      "properties": {
+        "align": {
+          "default": null,
+          "description": "\"left\" | \"center\" | \"right\" | \"justify\" | \"distribute\" | \"distribute_space\".",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "indent_pt": {
+          "default": null,
+          "description": "First-line indent in points; negative = hanging (내어쓰기).",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "line_spacing_pct": {
+          "default": null,
+          "description": "Line spacing percent (e.g. 160 for 160%).",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "margin_left_pt": {
+          "default": null,
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "margin_right_pt": {
+          "default": null,
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "space_after_pt": {
+          "default": null,
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "space_before_pt": {
+          "default": null,
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "style": {
+          "default": null,
+          "description": "Named paragraph style to apply (e.g. \"개요 1\", \"본문\"); resolved to a styleIDRef on export.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Precondition": {
+      "additionalProperties": false,
+      "properties": {
+        "expect": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Expected"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "revision": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "target_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "RunSpec": {
+      "additionalProperties": false,
+      "description": "A formatted text run — the wire shape carried inside the `SetTableCellRuns` / `SetParagraphRuns` Intents (issue 008) and the portable representation the AI content preprocessor emits for `AppendRichParagraph`.\n\n#481 — every field but `text` is OPTIONAL and an omitted field means \"not named\": the replace Intents give it the value of the run being replaced ([`RunSpec::derive_char_shape`] — so \"크기만\" keeps bold, \"굵게만\" keeps the size and font), while the insert paths ([`RunSpec::to_char_shape`]) keep their default (off / none). `null` is the same as omitted, except `highlight: null`, which CLEARS the shade (the only way to drop an inherited one). Text color is the one field that is never inherited: omitted or `null` is black. `deny_unknown_fields` rejects a misspelled run key rather than silently dropping formatting.",
+      "properties": {
+        "bold": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "color": {
+          "description": "Text color `#RRGGBB`; omitted/`null` = black (never inherited — a form's blue/red 안내 글자 must not leak into the text that replaces it).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "font": {
+          "description": "Font family name (e.g. \"맑은 고딕\"), applied to every script.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "highlight": {
+          "description": "Highlight/shade color: omitted = not named (`None`), `null` = no highlight (`Some(None)`), `\"#RRGGBB\"` = that color (`Some(Some(..))`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "italic": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "size_pt": {
+          "description": "Font size in points (e.g. 14.0).",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "strike": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "text": {
+          "default": "",
+          "type": "string"
+        },
+        "underline": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "TableBorderSpec": {
+      "additionalProperties": false,
+      "description": "A uniform table border (A-3): `type` = `solid` | `dash` | `dot` | `double` | `none` (default `solid`), `width_mm` snapped to the nearest HWP line width 0.1–5.0 (default 0.12), `color` `#RRGGBB` (default black).",
+      "properties": {
+        "color": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "width_mm": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "TablePageBreakArg": {
+      "enum": [
+        "none",
+        "table",
+        "cell"
+      ],
+      "title": "483 — `SetTableProps.page_break` on the wire (`<hp:tbl pageBreak>` NONE/TABLE/CELL).",
+      "type": "string"
+    }
+  },
+  "description": "A typed editor command/query — the GUI's mutation+query surface (no prose round-trips). The JSON `tools/*` lane (agents) is a separate transport; both drive the same op-bus core above.\n\n**Intent JSON schema v0** (issue 008): this enum is the frozen wire contract shared by every shell. It deserializes 1:1 from JSON as an *internally tagged* object keyed on `\"intent\"` (e.g. `{\"intent\":\"SetImageSize\",\"section\":0,\"index\":1,\"width\":1000,\"height\":800}`); parse it through [`deserialize_intent`] (which also handles the optional `intent_version` envelope field). `deny_unknown_fields` makes a misspelled Intent name (`unknown variant`) or field (`unknown field`) a hard error instead of a silent no-op — an agent must never mistake a typo for success. The full field/unit/error tables live in `docs/INTENT-SCHEMA.md`.\n\nCompatibility policy (frozen at v0): NEW fields may be added only as `Option` (absent → `None`); renaming/removing a field or changing its meaning requires an `intent_version` bump. The Tauri shell constructs these variants directly in Rust, so this derive is purely additive to it.",
+  "oneOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "enum": [
+            "Open"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "intent",
+        "path"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "enum": [
+            "PageCount"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "intent"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "enum": [
+            "Render"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "page": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "intent",
+        "page"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "enum": [
+            "ApplyContent"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "json": {
+          "type": "string"
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "intent",
+        "json"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Anchored AI editing DSL. It must be parsed/normalized and compiled immediately inside a Proposal v1 scratch transaction; callers must not treat the script itself as commit-ready.",
+      "properties": {
+        "intent": {
+          "enum": [
+            "ApplyEditScript"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "json": {
+          "type": "string"
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "intent",
+        "json"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "enum": [
+            "Export"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "intent",
+        "path"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "enum": [
+            "Undo"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "intent"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "enum": [
+            "Redo"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "intent"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "enum": [
+            "ExtractText"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "intent"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Dry-run AI content into a previewable proposal WITHOUT mutating the doc (stashes it pending).",
+      "properties": {
+        "intent": {
+          "enum": [
+            "Propose"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "json": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "intent",
+        "json"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Canonical Proposal v1 entry point shared by Web/Tauri/MCP/SDK. Every nested Intent is decoded again through this same strict schema before scratch preview; query/lifecycle/proposal Intents are rejected as unsupported transaction members.",
+      "properties": {
+        "intent": {
+          "enum": [
+            "ProposeIntents"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "intents": {
+          "items": true,
+          "type": "array"
+        }
+      },
+      "required": [
+        "intent",
+        "intents"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Commit the pending proposal as one undo unit. Errors if none is pending.",
+      "properties": {
+        "intent": {
+          "enum": [
+            "Commit"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "intent"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Commit a canonical proposal only when both its identity and the live revision still match.",
+      "properties": {
+        "expected_revision": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "intent": {
+          "enum": [
+            "CommitProposal"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "proposal_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "expected_revision",
+        "intent",
+        "proposal_id"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Drop the pending proposal without applying it.",
+      "properties": {
+        "intent": {
+          "enum": [
+            "DiscardProposal"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "intent"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Read-only search of the open document's editable simple paragraphs.",
+      "properties": {
+        "case_sensitive": {
+          "type": "boolean"
+        },
+        "intent": {
+          "enum": [
+            "Find"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "query": {
+          "type": "string"
+        },
+        "whole_word": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "case_sensitive",
+        "intent",
+        "query",
+        "whole_word"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Replace `query` → `replacement` as ONE undo unit. `all: true` = replace-all; `all: false` = replace the FIRST match only.",
+      "properties": {
+        "all": {
+          "type": "boolean"
+        },
+        "case_sensitive": {
+          "type": "boolean"
+        },
+        "intent": {
+          "enum": [
+            "Replace"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "query": {
+          "type": "string"
+        },
+        "replacement": {
+          "type": "string"
+        },
+        "whole_word": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "all",
+        "case_sensitive",
+        "intent",
+        "query",
+        "replacement",
+        "whole_word"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "WYSIWYG caret (engine half) — map a page-space click to an editable model target.",
+      "properties": {
+        "intent": {
+          "enum": [
+            "HitTest"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "page": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "x": {
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "intent",
+        "page",
+        "x",
+        "y"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "WYSIWYG caret (engine half) — map a model target (NodeId + paragraph char offset) to a caret rectangle on `page`.",
+      "properties": {
+        "intent": {
+          "enum": [
+            "CaretRect"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "node": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "offset": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "page": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "intent",
+        "node",
+        "offset",
+        "page"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Interactive caret — insert `text` at a char-offset caret inside one simple paragraph as ONE undo unit (the per-keystroke / IME-commit edit). Surfaces the op-bus refusal verbatim (e.g. a structural paragraph or an out-of-range offset) so the UI can toast it.",
+      "properties": {
+        "intent": {
+          "enum": [
+            "InsertText"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "node": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "offset": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "intent",
+        "node",
+        "offset",
+        "text"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Interactive caret — delete the single char ENDING at `offset` (Backspace) as ONE undo unit (`DeleteRange{offset-1, offset}`). `offset == 0` is a graceful no-op.",
+      "properties": {
+        "intent": {
+          "enum": [
+            "DeleteBack"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "node": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "offset": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "intent",
+        "node",
+        "offset"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Image overlay — resize the image anchored at `(section, index)` to `width`×`height` HWPUNIT as ONE undo unit (`SetImageSize`). The resize handle's pointerup commit.",
+      "properties": {
+        "height": {
+          "format": "int32",
+          "maximum": 2147483647,
+          "minimum": -2147483648,
+          "type": "integer"
+        },
+        "index": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "intent": {
+          "enum": [
+            "SetImageSize"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "section": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "width": {
+          "format": "int32",
+          "maximum": 2147483647,
+          "minimum": -2147483648,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "height",
+        "index",
+        "intent",
+        "section",
+        "width"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Image overlay — move the image from block `from` to block `to` in `section` as ONE undo unit (`DeleteBlock` + `InsertImageAt`; preserving `width`/`height`).",
+      "properties": {
+        "from": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "height": {
+          "format": "int32",
+          "maximum": 2147483647,
+          "minimum": -2147483648,
+          "type": "integer"
+        },
+        "intent": {
+          "enum": [
+            "MoveImage"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "section": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "to": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "width": {
+          "format": "int32",
+          "maximum": 2147483647,
+          "minimum": -2147483648,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "from",
+        "height",
+        "intent",
+        "section",
+        "to",
+        "width"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Block drag-to-move — relocate the block at `(section, from)` to index `to` as ONE undo unit (`MoveBlock`). The table/paragraph drag overlay's drop commit (the faithful in-place move).",
+      "properties": {
+        "from": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "intent": {
+          "enum": [
+            "MoveBlock"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "section": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "to": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "from",
+        "intent",
+        "section",
+        "to"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Table quick-edit — append `count` empty BODY rows of `cols` cells at logical row `at` of the `index`-th table as ONE undo unit (`TableInsertRows`). #457: new cells look like the cell above.",
+      "properties": {
+        "at": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "cols": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "count": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "index": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "intent": {
+          "enum": [
+            "TableInsertRows"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "section": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "at",
+        "cols",
+        "count",
+        "index",
+        "intent",
+        "section"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Table quick-edit — replace the text of the cell at `(row, col)` of the `index`-th table as ONE undo unit (`SetTableCell`).",
+      "properties": {
+        "col": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "index": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "intent": {
+          "enum": [
+            "SetTableCell"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "row": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "section": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "col",
+        "index",
+        "intent",
+        "row",
+        "section",
+        "text"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Table quick-edit — append ONE empty body row to the `index`-th table that REPLICATES the last row as ONE undo unit (`TableAppendEmptyRow`). The \"+행\" verb (merge-safe). #457: a vertical merge covering the last row extends over the new row; HWPX export clones the last row's `<hp:tc>` (height, borders, cell shape) and keeps every original cell and the caption verbatim.",
+      "properties": {
+        "index": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "intent": {
+          "enum": [
+            "TableAppendRow"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "section": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "index",
+        "intent",
+        "section"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "(`TableDeleteRows`). Merges crossing the range shrink; a merge starting inside it keeps its content and moves to `at`. `path` (optional) = the descending `CellPath` to the PARENT cell of a nested table; `index` is then the table's block index inside that cell (`DeleteNestedBlock`'s address). Refuses deleting every row. AI exposure requires the structural policy.",
+      "properties": {
+        "at": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "count": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "index": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "intent": {
+          "enum": [
+            "TableDeleteRows"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "default": null,
+          "items": {
+            "$ref": "#/definitions/CellStep"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "section": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "at",
+        "count",
+        "index",
+        "intent",
+        "section"
+      ],
+      "title": "442 (R-04) — delete rows `[at, at+count)` of the `index`-th table as ONE undo unit",
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "undo unit (`TableInsertCols`). The table keeps its total width (columns rescaled); a merge straddling the boundary widens. Same `path` addressing as `TableDeleteRows`.",
+      "properties": {
+        "at": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "count": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "index": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "intent": {
+          "enum": [
+            "TableInsertCols"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "default": null,
+          "items": {
+            "$ref": "#/definitions/CellStep"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "section": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "at",
+        "count",
+        "index",
+        "intent",
+        "section"
+      ],
+      "title": "442 (R-04) — insert `count` empty columns before column `at` (`at == cols` appends) as ONE",
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "keeps its total width (remaining columns rescaled). Refuses deleting every column.",
+      "properties": {
+        "at": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "count": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "index": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "intent": {
+          "enum": [
+            "TableDeleteCols"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "default": null,
+          "items": {
+            "$ref": "#/definitions/CellStep"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "section": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "at",
+        "count",
+        "index",
+        "intent",
+        "section"
+      ],
+      "title": "442 (R-04) — delete columns `[at, at+count)` as ONE undo unit (`TableDeleteCols`). The table",
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Inline edit — replace a SIMPLE paragraph's text (the `block`-th block of `section`), preserving its char/para shape, as ONE undo unit (`SetParagraphText`). Refuses a structural paragraph.",
+      "properties": {
+        "block": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "intent": {
+          "enum": [
+            "SetParagraphText"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "section": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "block",
+        "intent",
+        "section",
+        "text"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Column resize — set the `index`-th table's column-width proportions as ONE undo unit (`SetTableColWidths`). `widths.len()` must equal the table's column count.",
+      "properties": {
+        "index": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "intent": {
+          "enum": [
+            "SetTableColWidths"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "section": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "widths": {
+          "items": {
+            "format": "int32",
+            "maximum": 2147483647,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "index",
+        "intent",
+        "section",
+        "widths"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Row resize — set the `index`-th table's per-row minimum-height override as ONE undo unit (`SetTableRowHeights`). `heights.len()` must equal the table's row count; `0` = content-sized.",
+      "properties": {
+        "heights": {
+          "items": {
+            "format": "int32",
+            "maximum": 2147483647,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "index": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "intent": {
+          "enum": [
+            "SetTableRowHeights"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "section": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "heights",
+        "index",
+        "intent",
+        "section"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Page margin change (the 한컴식 ruler's draggable margin markers) — set `section`'s page margins (mm) as ONE undo unit (`SetPageLayout`, margins only). All four are passed (the UI keeps the undragged edges at their current value); the whole document re-flows to the new printable width.",
+      "properties": {
+        "bottom_mm": {
+          "format": "float",
+          "type": "number"
+        },
+        "intent": {
+          "enum": [
+            "SetPageMargins"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "left_mm": {
+          "format": "float",
+          "type": "number"
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "right_mm": {
+          "format": "float",
+          "type": "number"
+        },
+        "section": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "top_mm": {
+          "format": "float",
+          "type": "number"
+        }
+      },
+      "required": [
+        "bottom_mm",
+        "intent",
+        "left_mm",
+        "right_mm",
+        "section",
+        "top_mm"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Character format — patch 볼드/이태릭/크기/글꼴 of a target's runs as ONE undo unit (`SetCharFmt`), preserving other attrs. `cell` = `Some((row, col))` for a table cell, `None` for the block paragraph. Each `Some` field applies; `size_pt` in points; `font` sets the family (\"\" clears it).",
+      "properties": {
+        "block": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "bold": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "cell": {
+          "items": [
+            {
+              "format": "uint",
+              "maximum": 4294967295,
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            {
+              "format": "uint",
+              "maximum": 4294967295,
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          ],
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "font": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "intent": {
+          "enum": [
+            "SetCharFmt"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "italic": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "section": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "size_pt": {
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "block",
+        "intent",
+        "section"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Range char format — patch 볼드/이태릭 on the char range `[start, end)` of a target paragraph/cell as ONE undo unit (`SetRunCharFmt`). The dragged-selection twin of `SetCharFmt`.",
+      "properties": {
+        "block": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "bold": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "cell": {
+          "items": [
+            {
+              "format": "uint",
+              "maximum": 4294967295,
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            {
+              "format": "uint",
+              "maximum": 4294967295,
+              "minimum": 0.0,
+              "type": "integer"
+            }
+          ],
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "end": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "intent": {
+          "enum": [
+            "SetRunCharFmt"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "italic": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "section": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "start": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "block",
+        "end",
+        "intent",
+        "section",
+        "start"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "The WYSIWYG commit — replace a cell with STYLED runs (`SetTableCell` with `Vec<RunSpec>`, preserving per-run bold/italic/size/color/font instead of collapsing to one plain run).\n\nParagraph shapes are matched BY SLOT (#642): the i-th `\"\\n\"`-separated line takes the cell's ORIGINAL i-th paragraph shape, and lines past the original count take the first paragraph's shape. The engine does not know what a line means — a body line written into a form's heading slot takes the heading's shape. A caller that wants a different shape states it (`SetCellRangeFmt { align }`) or sends its lines in the slots whose shapes it wants. Locked by `tests/cell_runs_para_shape_slots.rs`.\n\n`path` (issue 064 Tier-2, ADDITIVE — absent ⇒ `None`) is the DESCENDING `CellPath` to a NESTED leaf cell (the `CellHit.path` the engine returned). When it has ≥2 levels the commit routes to `Op::SetTableCellPath` (walk the path); otherwise the flat `(index, row, col)` drives the plain `Op::SetTableCell` — so a non-nested edit is 100% unchanged. New field is `Option` per schema v0.",
+      "properties": {
+        "col": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "index": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "intent": {
+          "enum": [
+            "SetTableCellRuns"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "default": null,
+          "items": {
+            "$ref": "#/definitions/CellStep"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "row": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "runs": {
+          "items": {
+            "$ref": "#/definitions/RunSpec"
+          },
+          "type": "array"
+        },
+        "section": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "col",
+        "index",
+        "intent",
+        "row",
+        "runs",
+        "section"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "The WYSIWYG commit for a paragraph — replace it with STYLED runs (`SetParagraphRuns`).",
+      "properties": {
+        "block": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "intent": {
+          "enum": [
+            "SetParagraphRuns"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "runs": {
+          "items": {
+            "$ref": "#/definitions/RunSpec"
+          },
+          "type": "array"
+        },
+        "section": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "block",
+        "intent",
+        "runs",
+        "section"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "캐럿의 **Enter** — 본문 문단을 char 오프셋 `at` 에서 둘로 나눈다 (`Op::SplitParagraph`). 꼬리는 머리의 정렬/들여쓰기/스타일을 물려받은 새 문단으로 `block + 1` 에 들어간다. 수동 편집(캐럿) 전용 이라 AI 화이트리스트(`DEFAULT_ALLOWED_INTENTS`)에는 **넣지 않는다** — 문서를 구조적으로 저작하는 AI 에게는 이미 `InsertParagraphAt`/`DeleteBlock` 이 있고, 캐럿 상대 좌표는 AI 가 알 수 없다.",
+      "properties": {
+        "at": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "block": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "intent": {
+          "enum": [
+            "SplitParagraph"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "section": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "at",
+        "block",
+        "intent",
+        "section"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "캐럿의 **문단 첫머리 Backspace** — `block` 문단을 앞 문단(`block - 1`)에 붙이고 지운다 (`Op::MergeParagraph`, `SplitParagraph` 의 역연산). 위와 같은 이유로 AI 화이트리스트 밖.",
+      "properties": {
+        "block": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "intent": {
+          "enum": [
+            "MergeParagraph"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "section": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "block",
+        "intent",
+        "section"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Cell shading — set/clear the background color of cells in the `index`-th table as ONE undo unit (`SetTableCellShade`). `sel` ∈ {\"row\",\"col\",\"cell\",\"all\"} keyed off `(row, col)`; `shade` is \"#RRGGBB\" or None to clear.",
+      "properties": {
+        "col": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "index": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "intent": {
+          "enum": [
+            "SetTableCellShade"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "row": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "section": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "sel": {
+          "type": "string"
+        },
+        "shade": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "col",
+        "index",
+        "intent",
+        "row",
+        "section",
+        "sel"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Multi-cell batch background — set/clear the shade of every cell overlapping the rectangle `[r0..=r1] × [c0..=c1]` of the `index`-th table as ONE undo unit (`SetTableCellShade` + `CellSel::Rect`). `shade` is \"#RRGGBB\" or None to clear.",
+      "properties": {
+        "c0": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "c1": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "index": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "intent": {
+          "enum": [
+            "SetCellRangeShade"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "r0": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "r1": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "section": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "shade": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "c0",
+        "c1",
+        "index",
+        "intent",
+        "r0",
+        "r1",
+        "section"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Multi-cell batch character/alignment format over the rectangle `[r0..=r1] × [c0..=c1]` of the `index`-th table as ONE undo unit (`SetCellRangeFmt`). Each `Some` field applies.",
+      "properties": {
+        "align": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bold": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "c0": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "c1": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "color": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "font": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "index": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "intent": {
+          "enum": [
+            "SetCellRangeFmt"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "italic": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "r0": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "r1": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "section": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "size_pt": {
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "c0",
+        "c1",
+        "index",
+        "intent",
+        "r0",
+        "r1",
+        "section"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Block delete — remove the block at `(section, index)` as ONE undo unit (`DeleteBlock`).",
+      "properties": {
+        "index": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "intent": {
+          "enum": [
+            "DeleteBlock"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "section": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "index",
+        "intent",
+        "section"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Delete a selected table/block INSIDE a parent cell addressed by descending CellPath. Manual UI only (not in the AI whitelist): unlike `DeleteBlock`, this can never remove the outer section table that merely contains the selected nested table (issue #19).",
+      "properties": {
+        "index": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "intent": {
+          "enum": [
+            "DeleteNestedBlock"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "items": {
+            "$ref": "#/definitions/CellStep"
+          },
+          "type": "array"
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "section": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "index",
+        "intent",
+        "path",
+        "section"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Image insert (issue 050 — drop / upload) — embed a base64 PNG/JPEG image as a new BinData and anchor an image paragraph in `section` as ONE undo unit (`InsertImageAt`). A web drop/upload has BYTES, not a file path, so the payload is `data_b64` (base64, no `data:` prefix); the true format is DETECTED from the magic bytes (PNG/JPEG only) and cross-checked against the size cap, so a non-image or an oversized drop is REJECTED honestly (surfaced as the op-bus error the UI toasts) — the caller does NOT pass an extension. `block` is the anchor: `Some(b)` inserts AFTER block `b` (clamped to the section end); `None` (absent/null) appends at the section END (the upload-with-no- selection / drop-on-empty-area case). `width`/`height` are the display box in HWPUNIT (§4.5 — the px/mm→HWPUNIT conversion lives in editor-core `units.ts`, a single point).",
+      "properties": {
+        "block": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "data_b64": {
+          "type": "string"
+        },
+        "height": {
+          "format": "int32",
+          "maximum": 2147483647,
+          "minimum": -2147483648,
+          "type": "integer"
+        },
+        "intent": {
+          "enum": [
+            "InsertImage"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "section": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "width": {
+          "format": "int32",
+          "maximum": 2147483647,
+          "minimum": -2147483648,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "data_b64",
+        "height",
+        "intent",
+        "section",
+        "width"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Structural insert (issue 051 — chat structural edit) — insert a rich table AT block `index` of `section` as ONE undo unit (the existing `InsertTableAt` op; this variant only EXPOSES it to the Intent lane). `rows` is the per-row `CellSpec` grid with `AppendRichTable`'s HTML-table coverage semantics (each logical row lists only the uncovered cells; `col_span`/`row_span`/`bold`/`shade` all optional, `{}` = an empty plain cell). `index` follows the `InsertImage.block` precedent for a shell that cannot know the section's block count: `Some(i)` inserts AT block `i` (`i == len` appends; PAST the end is an honest op-bus error, never a clamp), `None` (absent/null) appends at the section END — the dispatcher resolves `None` to `len` so the op's own `index == len` append semantics absorb the end-append (no separate append op).\n\n서식 (A-3, additive): cell text inherits the nearest body paragraph's face/size (not its emphasis, not its color — the default body color, #431). Optional `border` (`{type,width_mm,color}` on every cell edge + the outline), `col_widths` (relative ratios, one per column, scaled to the text width) and `header_row` (repeat the first row on continuation pages — default on; `false` turns it off).",
+      "properties": {
+        "border": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TableBorderSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "col_widths": {
+          "default": null,
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "header_row": {
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "index": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "intent": {
+          "enum": [
+            "InsertTableAt"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rows": {
+          "items": {
+            "items": {
+              "$ref": "#/definitions/CellSpec"
+            },
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "section": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "treat_as_char": {
+          "default": null,
+          "description": "absent/`true` = the legacy inline (글자처럼 취급) table.",
+          "title": "441 — `false` = a paragraph-anchored table Hancom splits between pages at row bounds;",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "intent",
+        "rows",
+        "section"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Structural insert (issue 051) — insert a rich paragraph AT block `index` of `section` as ONE undo unit (the existing `InsertParagraphAt` op, exposed to the Intent lane). `runs` are styled `RunSpec`s (same wire shape as `SetParagraphRuns`); `para` is the optional paragraph-shape override (`ParaSpec`: align/line_spacing_pct/indent_pt/margins/spacing). `index` anchors like `InsertTableAt`: `Some(i)` = at block `i` (`i == len` appends, past-end errors), `None` = the section END.\n\n서식 상속: a `runs`/`para` that names NO formatting inherits the char/para shape of the nearest TEXT-BEARING neighbour paragraph (blank 6–8pt spacer lines and 표 앵커 문단 are skipped) instead of synthesizing the height-0 default — see `docs/INTENT-SCHEMA.md` §6.9 \"서식 상속\". Explicit formatting always wins.",
+      "properties": {
+        "index": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "intent": {
+          "enum": [
+            "InsertParagraphAt"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "para": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ParaSpec"
+            }
+          ],
+          "default": {
+            "align": null,
+            "indent_pt": null,
+            "line_spacing_pct": null,
+            "margin_left_pt": null,
+            "margin_right_pt": null,
+            "space_after_pt": null,
+            "space_before_pt": null,
+            "style": null
+          }
+        },
+        "para_like": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/BlockRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "writes its `paraPrIDRef`, no new paraPr — numbering/tabs/borders included). Resolved against the document BEFORE the insert. Exclusive with a non-empty `para` (both → error).",
+          "title": "483 — the new paragraph reuses this TOP-LEVEL paragraph's shape reference exactly (export"
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "runs": {
+          "items": {
+            "$ref": "#/definitions/RunSpec"
+          },
+          "type": "array"
+        },
+        "section": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "intent",
+        "runs",
+        "section"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "properties": {
+            "align": {
+              "not": {
+                "type": "null"
+              }
+            }
+          },
+          "required": [
+            "align"
+          ]
+        },
+        {
+          "properties": {
+            "keep_with_next": {
+              "not": {
+                "type": "null"
+              }
+            }
+          },
+          "required": [
+            "keep_with_next"
+          ]
+        },
+        {
+          "properties": {
+            "line_spacing_pct": {
+              "not": {
+                "type": "null"
+              }
+            }
+          },
+          "required": [
+            "line_spacing_pct"
+          ]
+        },
+        {
+          "properties": {
+            "page_break_before": {
+              "not": {
+                "type": "null"
+              }
+            }
+          },
+          "required": [
+            "page_break_before"
+          ]
+        },
+        {
+          "properties": {
+            "widow_orphan": {
+              "not": {
+                "type": "null"
+              }
+            }
+          },
+          "required": [
+            "widow_orphan"
+          ]
+        }
+      ],
+      "description": "(`keep_with_next`) · 외톨이줄 보호 (`widow_orphan`) · 문단 앞에서 항상 쪽 나눔 (`page_break_before`, the shared paraPr flag — not the per-paragraph hard break) · `align` · `line_spacing_pct`. Every field optional, at least one required. Only this paragraph changes: export clones its ORIGINAL paraPr and patches just these attributes (other paragraphs sharing it keep their id). One undo unit. Layout does not read `keep_with_next`/`widow_orphan` yet (values are written + exported).",
+      "properties": {
+        "align": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ParaAlign"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "`left|center|right|justify|distribute|distribute_space`."
+        },
+        "block": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "intent": {
+          "enum": [
+            "SetParagraphShape"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "keep_with_next": {
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "line_spacing_pct": {
+          "default": null,
+          "description": "Percent (≥ 1).",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "page_break_before": {
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "section": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "widow_orphan": {
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "block",
+        "intent",
+        "section"
+      ],
+      "title": "483 — paragraph placement/shape of the TOP-LEVEL paragraph `(section, block)`: 다음 문단과 함께",
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "properties": {
+            "page_break": {
+              "not": {
+                "type": "null"
+              }
+            }
+          },
+          "required": [
+            "page_break"
+          ]
+        },
+        {
+          "properties": {
+            "repeat_header": {
+              "not": {
+                "type": "null"
+              }
+            }
+          },
+          "required": [
+            "repeat_header"
+          ]
+        },
+        {
+          "properties": {
+            "treat_as_char": {
+              "not": {
+                "type": "null"
+              }
+            }
+          },
+          "required": [
+            "treat_as_char"
+          ]
+        }
+      ],
+      "description": "쪽 경계 나눔 (`page_break`: `none|table|cell` → `<hp:tbl pageBreak>`) · 제목 행 반복 (`repeat_header`). `index` is the table's block index — top-level, or (with `path`, the `DeleteNestedBlock` address) the block index inside the parent cell `path` reaches. Every field optional, at least one required; only these attributes change on export. One undo unit.",
+      "properties": {
+        "index": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "intent": {
+          "enum": [
+            "SetTableProps"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "page_break": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TablePageBreakArg"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "path": {
+          "default": null,
+          "items": {
+            "$ref": "#/definitions/CellStep"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "repeat_header": {
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "section": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "treat_as_char": {
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "index",
+        "intent",
+        "section"
+      ],
+      "title": "483 — placement of an EXISTING table: 글자처럼 취급 (`treat_as_char` → `<hp:pos treatAsChar>`) ·",
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "AI-generated data chart (issue 062-follow) — insert a bar/pie/line chart built from `chart` (type + categories + series, optional title/size) AT block `index` of `section` as ONE undo unit (the `InsertChartAt` op). The engine draws it to an `Inline::Chart` that rides the issue-062 `PaintOp::Image.svg` render channel (own-render + HTML), reserving a fixed box in place_doc / NaiveLayout lockstep. `index` anchors like `InsertTableAt`: `Some(i)` = at block `i` (`i == len` appends, past-end errors), `None` (absent/null) = the section END. `chart` is [`hwp_ops::ChartSpec`] (`deny_unknown_fields` — unknown chart keys are rejected, invariant 7).",
+      "properties": {
+        "chart": {
+          "$ref": "#/definitions/ChartSpec"
+        },
+        "index": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "intent": {
+          "enum": [
+            "InsertChartAt"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "section": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "chart",
+        "intent",
+        "section"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Cell-addressed caret, hit half (issue 053 — CARET-GAP §5 P1): resolve a PAGE-LOCAL own-render px click to the TABLE-CELL text caret target under it — `{section, block, row, col, para, offset, para_len, caret}` (row/col MODEL-GLOBAL; `para` = paragraph ordinal within the cell, the order `block_runs` joins with \"\\n\"). Covers the `in_cell → node:None` gap of `HitTest`: geometry comes from OUR OWN placement (the same `place_doc` the SVG view draws from), NOT the rhwp glyph boxes — so it answers on binary .hwp too and never diverges from the screen. `null` off any cell text (018 null policy).",
+      "properties": {
+        "intent": {
+          "enum": [
+            "HitTestCell"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "page": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "x": {
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "intent",
+        "page",
+        "x",
+        "y"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Cell-addressed caret, geometry half (issue 053): the caret rect at char `offset` of the `para`-th paragraph of cell `(row, col)` of the table block at `(section, block)` — own-render px + the 0-based page the owning fragment landed on. A PAST-END `offset` is CLAMPED to the paragraph end and returns a rect (never null — the `CaretRect` contract); `null` when the address doesn't resolve (018).",
+      "properties": {
+        "block": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "col": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "intent": {
+          "enum": [
+            "CaretRectCell"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "offset": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "para": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "path": {
+          "default": null,
+          "description": "Descending `CellPath` to a nested leaf (issue #48). Absent/`None` = the flat 053 `(section, block, row, col)` lane. Length ≥ 2 walks the path; length 1 is ignored (A2 — depth-1 stays on the existing lane). Additive; `deny_unknown_fields` stays.",
+          "items": {
+            "$ref": "#/definitions/CellStep"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "row": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "section": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "block",
+        "col",
+        "intent",
+        "offset",
+        "para",
+        "row",
+        "section"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Body-paragraph caret, hit half: resolve a PAGE-LOCAL own-render px click to an editable top-level paragraph target `{section, block, offset, para_len, caret}`. Geometry consumes OUR own `PlacedGlyph` stream, not rhwp boxes or SVG markup, so binary .hwp body paragraphs work and renderer-markup changes cannot invalidate the address. `null` off a body paragraph (018).",
+      "properties": {
+        "intent": {
+          "enum": [
+            "HitTestBody"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "page": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "x": {
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "intent",
+        "page",
+        "x",
+        "y"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Body-paragraph caret, geometry half: the zero-width insertion rect at char `offset` of the top-level paragraph `(section, block)` on `page`, in own-render px. A PAST-END offset CLAMPS to the paragraph end; a page-split paragraph returns `null` when the offset belongs to another page. This is a read-only geometry query and intentionally stays outside the AI edit whitelist.",
+      "properties": {
+        "block": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "intent": {
+          "enum": [
+            "CaretRectBody"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "offset": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "page": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "section": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "block",
+        "intent",
+        "offset",
+        "page",
+        "section"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Nested-cell styled-run read (issue #64 D0) — the read-only Intent twin of the wasm `blockRunsPath` binding. Walks a descending `CellPath` to the leaf cell and returns its current runs (empty when the path does not resolve). No undo unit, no revision bump. Desktop `TauriAdapter.blockRunsPath` is a wrapper over this; the wasm shell keeps the direct `hwp-session` binding (same function, same DTO).",
+      "properties": {
+        "intent": {
+          "enum": [
+            "BlockRunsPath"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "items": {
+            "$ref": "#/definitions/CellStep"
+          },
+          "type": "array"
+        },
+        "section": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "intent",
+        "path",
+        "section"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Table cell GRID (issue #64 D0) — the read-only Intent twin of the wasm `tableGrid` binding. Pure model read of every ACTIVE cell's `(row, col, text)` at `(section, block)`. `null` when the block is not a table (018). No undo unit, no revision bump.",
+      "properties": {
+        "block": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "intent": {
+          "enum": [
+            "TableGrid"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "section": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "block",
+        "intent",
+        "section"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Deterministic document profile (issue #64 D0) — the read-only Intent twin of the wasm `docProfile` binding. Title candidate + structure counts + headings + table inventory + excerpt. Pure model read, zero LLM calls, no undo unit, no revision bump. Empty struct (not a unit variant) so `deny_unknown_fields` still rejects extra keys (`{\"intent\":\"DocProfile\",\"bogus\":1}` → error). Wire JSON stays `{\"intent\":\"DocProfile\"}`.",
+      "properties": {
+        "intent": {
+          "enum": [
+            "DocProfile"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "intent"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Read the current precondition for an edit without applying it.",
+      "properties": {
+        "command": true,
+        "intent": {
+          "enum": [
+            "InspectIntent"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "command",
+        "intent"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Merge an inclusive rectangle of unit cells, keeping the top-left content.",
+      "properties": {
+        "c0": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "c1": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "index": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "intent": {
+          "enum": [
+            "TableMergeCells"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "r0": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "r1": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "section": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "c0",
+        "c1",
+        "index",
+        "intent",
+        "r0",
+        "r1",
+        "section"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Split the merged origin into unit cells, keeping its content at the origin.",
+      "properties": {
+        "col": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "index": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "intent": {
+          "enum": [
+            "TableSplitCell"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "row": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "section": {
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "col",
+        "index",
+        "intent",
+        "row",
+        "section"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "Intent",
+  "x-ai": {
+    "default": [
+      [
+        "SetTableCell",
+        "replace a cell with a single plain run"
+      ],
+      [
+        "SetTableCellRuns",
+        "replace a cell with styled runs. For a nested leaf use a full descending path (outer to inner)"
+      ],
+      [
+        "SetParagraphText",
+        "replace a simple paragraph's text"
+      ],
+      [
+        "SetCellRangeShade",
+        "fill an inclusive rectangle, null clears the background"
+      ],
+      [
+        "SetCellRangeFmt",
+        "patch character formatting and alignment over an inclusive rectangle"
+      ],
+      [
+        "ApplyContent",
+        "append AiContent JSON encoded as a string at the document end. Prefer positioned inserts"
+      ],
+      [
+        "InsertTableAt",
+        "insert a table at a block index (omitted = end). List only uncovered cells. Column widths are ratios"
+      ],
+      [
+        "InsertParagraphAt",
+        "insert a styled paragraph at a block index (omitted = end). Use para_like OR nonempty para"
+      ],
+      [
+        "InsertImage",
+        "insert AFTER the block (omitted = end). Use supplied base64 PNG/JPEG bytes only, no data URL. NEVER fabricate data_b64. Dimensions in HWPUNIT"
+      ],
+      [
+        "InsertChartAt",
+        "insert an AI-generated DATA CHART (bar/pie/line). Dimensions in px. One value per category, pie uses the FIRST series only"
+      ],
+      [
+        "TableInsertRows",
+        "insert empty rows before the given offset (row count = end). Supply the current column count"
+      ],
+      [
+        "TableAppendRow",
+        "append one empty row matching the last row"
+      ],
+      [
+        "DeleteBlock",
+        "delete the block at (section, index). DESTRUCTIVE. Explicit user request only"
+      ],
+      [
+        "MoveBlock",
+        "move a block to a block index (length = end)"
+      ],
+      [
+        "MoveImage",
+        "move an image preserving its dimensions in HWPUNIT"
+      ],
+      [
+        "Replace",
+        "find and replace in simple paragraphs, first match unless all is true"
+      ],
+      [
+        "SetCharFmt",
+        "patch paragraph or cell runs, preserving unnamed attributes. Cell is [row,col]"
+      ],
+      [
+        "SetTableColWidths",
+        "set positive relative ratios, one per column"
+      ],
+      [
+        "SetPageMargins",
+        "replace all four section margins in mm"
+      ]
+    ],
+    "structural": [
+      [
+        "TableDeleteRows",
+        "DESTRUCTIVE. Explicit request only. Delete count rows from the given offset, leave at least one"
+      ],
+      [
+        "TableInsertCols",
+        "insert empty columns before the given offset (column count = end), preserving total width"
+      ],
+      [
+        "TableDeleteCols",
+        "DESTRUCTIVE. Explicit request only. Delete count columns from the given offset, leave at least one"
+      ],
+      [
+        "SetTableRowHeights",
+        "one minimum height per row in HWPUNIT, 0 = content-sized"
+      ],
+      [
+        "SetTableProps",
+        "patch at least one table property. For a nested table, path reaches the parent cell"
+      ],
+      [
+        "SetParagraphShape",
+        "patch at least one paragraph property. Line spacing is a positive percentage"
+      ],
+      [
+        "SetParagraphRuns",
+        "replace a paragraph with styled runs"
+      ],
+      [
+        "TableMergeCells",
+        "merge an inclusive rectangle of unit cells. Only the top left may contain content"
+      ],
+      [
+        "TableSplitCell",
+        "split a merged origin into unit cells. Content stays at the top left"
+      ]
+    ]
+  }
+}
