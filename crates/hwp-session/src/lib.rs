@@ -1738,13 +1738,16 @@ fn body_layout_slots(p: &hwp_model::prelude::Paragraph) -> Vec<BodySlot> {
 fn body_char_advance(
     doc: &SemanticDoc,
     fonts: &dyn hwp_model::prelude::FontMetricsProvider,
-    para_shape: usize,
     char_shape: usize,
     ch: char,
 ) -> f64 {
     use hwp_model::prelude::{Inline, Paragraph, Run};
+    if ch == '\n' {
+        return 0.0;
+    }
     let probe = Paragraph {
-        para_shape,
+        // No paragraph style: even style 0 can right-align the glyph's box (#667).
+        para_shape: usize::MAX,
         runs: vec![Run {
             char_shape,
             content: vec![Inline::Text(ch.to_string())],
@@ -1957,7 +1960,7 @@ fn body_paragraph_geom(
             let (ch, shape) = chars[offset];
             let advance = *advance_cache
                 .entry((shape, ch))
-                .or_insert_with(|| body_char_advance(doc, fonts, p.para_shape, shape, ch));
+                .or_insert_with(|| body_char_advance(doc, fonts, shape, ch));
             let x = if matches!(ch, ' ' | '\t' | '\n') {
                 cursor
             } else {
@@ -1973,9 +1976,9 @@ fn body_paragraph_geom(
             start,
             end,
             x0,
-            // `horz_size` is the exact sum used for alignment and excludes a forced newline. It is a
-            // more stable paragraph-end boundary than extrapolating the last rendered glyph.
-            end_x: x0 + ls.horz_size,
+            // Alignment can omit trailing spaces or restore the last negative gap.
+            // The caret follows the pen through all spaces, stopping before a hard break.
+            end_x: cursor,
             top,
             height: ls.vert_size,
             chars: line_chars,
@@ -3885,6 +3888,46 @@ mod tests {
             body_text_hit(&doc, 0, c.x, c.y + c.h * 3.0).is_none(),
             "outside the strict paragraph band is null"
         );
+    }
+
+    #[test]
+    fn right_aligned_body_keeps_compressed_carets_and_hit_midpoints() {
+        use hwp_model::prelude::{HorizontalAlign, PerScript};
+
+        let mut doc = body_para_doc("가나 )  ", 20_000);
+        doc.para_shapes[0].align = HorizontalAlign::Right;
+        doc.char_shapes[0].height = 1500;
+        doc.char_shapes[0].ratio = PerScript::uniform(80);
+        doc.char_shapes[0].spacing = PerScript::uniform(-31);
+        let fonts = own_render_fonts();
+        let placed = place(&doc, &[]);
+        let geom = body_paragraph_geom(&doc, &placed, fonts.as_ref(), 0, 0).unwrap();
+        let line = &geom.lines[0];
+        let first = body_caret_rect(&doc, 0, 0, 0, 0).unwrap();
+        let hit = |dx| {
+            body_text_hit(
+                &doc,
+                0,
+                first.x + dx / HWPUNIT_PER_PX,
+                first.y + first.h / 2.0,
+            )
+            .unwrap()
+        };
+        // The last ')' box aligns to the margin, but its pen step is only 249.228 HU.
+        let xs = [0.0, 828.0, 1656.0, 2070.0, 2319.228, 2733.228, 3147.228];
+        for c in &line.chars[..2] {
+            assert!((c.advance - 828.0).abs() < 1e-6, "advance = {}", c.advance);
+        }
+        for (offset, dx) in xs.into_iter().enumerate() {
+            let caret = body_caret_rect(&doc, 0, 0, 0, offset).unwrap();
+            let actual = (caret.x - first.x) * HWPUNIT_PER_PX;
+            assert!((actual - dx).abs() < 1e-6, "{offset}: {actual} vs {dx}");
+        }
+        for (i, pair) in xs.windows(2).enumerate() {
+            let mid = (pair[0] + pair[1]) / 2.0;
+            assert_eq!(hit(mid - 1.0).offset, i);
+            assert_eq!(hit(mid + 1.0).offset, i + 1);
+        }
     }
 
     #[test]

@@ -455,61 +455,27 @@ impl RealFontMetrics {
             .map(|face| &face.font)
     }
 
-    /// Advance in HWPUNIT with 자간/장평 from the [`CharShape`] applied (the layout engine's job per
-    /// the trait doc). 장평 (`ratio`, 50–200%) scales the glyph box; 자간 (`spacing`, −50–50%) adds a
-    /// per-glyph gap as a fraction of the EM. `script` picks the per-script slot; default = Hangul.
+    /// Advance in HWPUNIT with the same per-script 장평/자간 as layout.
     pub fn advance_scaled(&self, ch: char, size_hwpunit: i32, cs: &CharShape) -> f64 {
-        let script = script_of(ch);
-        let base = self.base_advance(
+        crate::scaled_advance(
+            ch,
+            size_hwpunit.max(1),
+            Some(cs),
             &FontKey {
-                family: String::new(),
                 bold: cs.bold,
                 italic: cs.italic,
-                substituted: true,
+                ..crate::plain_font()
             },
-            ch,
-            size_hwpunit,
-        );
-        // 0 = unset → 100% (no scaling); otherwise clamp to HWP's 50–200% range. Remap BEFORE the
-        // clamp so a default (0) shape is full-width, not clamped up to the 50% floor.
-        let ratio = match *cs.ratio.get(script) {
-            0 => 100,
-            r => r.clamp(MIN_RATIO, MAX_RATIO),
-        } as f64
-            / 100.0;
-        let spacing = (*cs.spacing.get(script)).clamp(MIN_SPACING, MAX_SPACING) as f64 / 100.0;
-        let em = size_hwpunit.max(1) as f64;
-        (base * ratio + spacing * em).max(0.0)
+            self,
+        )
     }
 }
-
-/// 장평 clamp (HWP: 50–200%).
-const MIN_RATIO: u8 = 50;
-const MAX_RATIO: u8 = 200;
-/// 자간 clamp (HWP: −50–50%).
-const MIN_SPACING: i8 = -50;
-const MAX_SPACING: i8 = 50;
 
 /// Measured approximate advance (delegates to [`crate::advance_table::approx_advance_em`],
 /// shared with [`crate::ApproxFontMetrics`]). Used when `key.substituted` is true, when no font
 /// is loaded, or when a glyph is absent from the face.
 fn approx_advance(ch: char, em: f64) -> f64 {
     em * approx_advance_em(ch)
-}
-
-/// Coarse Unicode → [`ScriptClass`] mapping for picking the per-script 자간/장평 slot. Good enough
-/// for advance scaling; a full BCP-47/Unicode script run-splitter is a follow-up.
-fn script_of(ch: char) -> ScriptClass {
-    let c = ch as u32;
-    match c {
-        0x1100..=0x11FF | 0x3130..=0x318F | 0xA960..=0xA97F | 0xAC00..=0xD7A3 | 0xD7B0..=0xD7FF => {
-            ScriptClass::Hangul
-        }
-        0x2E80..=0x2FDF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF => ScriptClass::Hanja,
-        0x3040..=0x30FF => ScriptClass::Japanese,
-        0x0000..=0x024F => ScriptClass::Latin,
-        _ => ScriptClass::Other,
-    }
 }
 
 impl FontMetricsProvider for RealFontMetrics {
@@ -1038,13 +1004,13 @@ mod tests {
         assert!((m.advance_scaled(' ', 1000, &spacing_cs) - 700.0).abs() < 1e-9);
         assert!((m.advance_scaled('.', 1000, &spacing_cs) - 420.0).abs() < 1e-9);
 
-        // Combined: 장평 80% + 자간 −10% → base * 0.8 - 0.1 * em.
+        // Combined: 장평 80% + 자간 −10% → base * 0.8 * 0.9.
         let both_cs = CharShape {
             ratio: PerScript::uniform(80),
             spacing: PerScript::uniform(-10),
             ..Default::default()
         };
-        assert!((m.advance_scaled(' ', 1000, &both_cs) - 300.0).abs() < 1e-9);
-        assert!((m.advance_scaled('.', 1000, &both_cs) - 76.0).abs() < 1e-9);
+        assert!((m.advance_scaled(' ', 1000, &both_cs) - 360.0).abs() < 1e-9);
+        assert!((m.advance_scaled('.', 1000, &both_cs) - 158.4).abs() < 1e-9);
     }
 }

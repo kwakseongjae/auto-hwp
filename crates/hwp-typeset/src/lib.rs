@@ -351,6 +351,7 @@ pub fn is_full_width(ch: char) -> bool {
         0x3000..=0x303F |   // CJK symbols & punctuation
         0x3040..=0x30FF |   // Hiragana + Katakana
         0x3130..=0x318F |   // Hangul Compatibility Jamo
+        0x33A1 |            // ㎡ (square metre, one CJK unit)
         0x3400..=0x4DBF |   // CJK Ext-A
         0x4E00..=0x9FFF |   // CJK Unified Ideographs
         0xA960..=0xA97F |   // Hangul Jamo Ext-A
@@ -2899,6 +2900,8 @@ struct ParagraphSlots {
     advs: Vec<f64>,
     object_heights: Vec<f64>,
     run_sizes: Vec<i32>,
+    // Slot index and unspaced width of the last non-blank glyph for right alignment.
+    right_edge: Option<(usize, f64)>,
 }
 
 impl ParagraphSlots {
@@ -2911,6 +2914,11 @@ impl ParagraphSlots {
         // #556: the font size of the run that owns each slot — an object slot's metric size is 1, but
         // percent spacing on an object line is (ratio − 1) × the FONT size of the line's runs.
         let mut run_sizes: Vec<i32> = Vec::new();
+        let right_aligned = doc
+            .para_shapes
+            .get(p.para_shape)
+            .is_some_and(|s| s.align == HorizontalAlign::Right);
+        let mut right_edge = None;
         for run in &p.runs {
             let cs = doc.char_shapes.get(run.char_shape);
             let size = cs.map(|c| c.height).filter(|&h| h > 0).unwrap_or(1000);
@@ -2922,11 +2930,18 @@ impl ParagraphSlots {
                     Inline::Text(t) => {
                         for ch in t.chars() {
                             let sch = subst_glyph(ch);
-                            let font = keys[script_slot(sch) as usize]
+                            let slot = script_slot(sch);
+                            let font = keys[slot as usize]
                                 .get_or_insert_with(|| resolved_font_key(cs, sch, fonts));
                             chars.push((sch, size));
                             run_sizes.push(size);
-                            advs.push(scaled_advance(sch, size, cs, font, fonts));
+                            let spacing = GlyphSpacing::resolve(cs, slot);
+                            let base = fonts.advance_width(font, sch, size);
+                            let advance = spacing.advance(base, f64::from(size));
+                            if right_aligned && sch != ' ' && sch != '\n' {
+                                right_edge = Some((advs.len(), advance.max(base * spacing.ratio)));
+                            }
+                            advs.push(advance);
                             object_heights.push(0.0);
                         }
                     }
@@ -2936,6 +2951,7 @@ impl ParagraphSlots {
                         if let Some((width, height)) = inline_object_slot(other) {
                             chars.push(('\u{FFFC}', 1));
                             run_sizes.push(size);
+                            right_edge = None;
                             advs.push(width);
                             object_heights.push(height);
                         }
@@ -2949,7 +2965,26 @@ impl ParagraphSlots {
             advs,
             object_heights,
             run_sizes,
+            right_edge,
         }
+    }
+
+    /// #667: Hancom right-aligns the last glyph box. Trailing ASCII blanks and
+    /// the last negative gap affect cursor advances, but do not move that box.
+    /// Keep every slot for breaking, height, hit testing and editing. An all-blank
+    /// line, or a line before the paragraph tail, keeps its measured width.
+    fn measure(&self, start: usize, end: usize) -> (f64, i32) {
+        let (stop, tail) = self
+            .right_edge
+            .filter(|(i, _)| (start..end).contains(i))
+            .unwrap_or((end, 0.0));
+        let width = self.advs[start..stop].iter().sum::<f64>() + tail;
+        let size = self.chars[start..end]
+            .iter()
+            .map(|&(_, sz)| sz)
+            .max()
+            .unwrap_or(1);
+        (width, size.max(1))
     }
 }
 
@@ -2966,6 +3001,7 @@ fn break_slots(
         advs,
         object_heights,
         run_sizes,
+        ..
     } = slots;
     let n = chars.len();
     let adv = |i: usize| advs[i];
@@ -3083,8 +3119,10 @@ fn break_slots(
             Some(hf) if line_end == end => hf,
             _ => line_end,
         };
-        let (lw, _) = measure(chars, advs, start, horz_end);
-        let (_, measured_size) = measure(chars, advs, start, line_end);
+        let (mut lw, measured_size) = slots.measure(start, line_end);
+        if horz_end != line_end {
+            lw = slots.measure(start, horz_end).0;
+        }
         // An empty line (a '\n' at the line start → blank line) has no glyph to size from; use the
         // break char's own font size so the blank line gets a real height, not a collapsed sliver.
         let max_size = if line_end == start {
@@ -3201,7 +3239,7 @@ fn stored_cell_lines(
         } else {
             line_width
         };
-        let (full, size) = measure(chars, &slots.advs, start, end);
+        let (full, size) = slots.measure(start, end);
         // Trailing break spaces hang past the box (the greedy rule), so they do not widen the line.
         let width = if full <= avail {
             full
@@ -3210,7 +3248,7 @@ fn stored_cell_lines(
             while trim > start && is_break_space(chars[trim - 1].0) {
                 trim -= 1;
             }
-            measure(chars, &slots.advs, start, trim).0
+            slots.measure(start, trim).0
         };
         if width * STORED_LINE_SQUEEZE_FLOOR > avail {
             return None;
@@ -3247,24 +3285,52 @@ fn apply_source_line_metrics(p: &Paragraph, lines: &mut [LineSeg]) {
     }
 }
 
-/// Sum of (pre-scaled) advances + max glyph size over `[a, b)`. `advs` parallels `chars` and already
-/// carries each glyph's 장평/자간-scaled advance (see `scaled_advance`).
-fn measure(chars: &[(char, i32)], advs: &[f64], a: usize, b: usize) -> (f64, i32) {
-    let mut w = 0.0;
-    let mut sz = 0;
-    for i in a..b {
-        w += advs[i];
-        sz = sz.max(chars[i].1);
-    }
-    (w, sz.max(1))
+/// Run metrics shared by the line breaker, shaper and placed glyphs.
+#[derive(Clone, Copy)]
+struct GlyphSpacing {
+    ratio: f64,
+    spacing: f64,
 }
 
-/// Per-glyph advance (HWPUNIT) with 장평 (width ratio) + 자간 (letter spacing) from the run's char shape
-/// applied — a pure geometric transform on the font's base advance, face-independent. 장평 scales the
-/// advance (50–200%; 0/unset = 100%); 자간 adds a per-glyph gap as a fraction of the EM (−50…50%). A
-/// `None` shape or the default 0/0 is an EXACT no-op, so paragraphs with no 장평/자간 break byte-for-byte
-/// as before. Mirrors `shaper::RealFontMetrics::advance_scaled` so the breaker, NaiveLayout and the
-/// placer share ONE width truth.
+impl GlyphSpacing {
+    fn resolve(cs: Option<&CharShape>, script: ScriptClass) -> Self {
+        let Some(cs) = cs else {
+            return Self {
+                ratio: 1.0,
+                spacing: 0.0,
+            };
+        };
+        let ratio = match *cs.ratio.get(script) {
+            0 => 100,
+            r => r.clamp(50, 200),
+        };
+        Self {
+            ratio: f64::from(ratio) / 100.0,
+            spacing: f64::from((*cs.spacing.get(script)).clamp(-50, 50)) / 100.0,
+        }
+    }
+
+    fn compressed(self) -> bool {
+        self.ratio < 1.0 && self.spacing < 0.0
+    }
+
+    fn advance(self, base: f64, em: f64) -> f64 {
+        let width = base * self.ratio;
+        // #667: use the narrowed width for EM-grid glyphs. The measured tight runs
+        // span 0.552–0.7488 EM per Hangul syllable. For proportional glyphs (including
+        // spaces), test the ratio and spacing of the glyph's own script slot. For milder
+        // runs the substitute metrics plus proportional gaps overrun stored lines.
+        const TIGHT_RUN_EM: f64 = 0.75;
+        let tight = self.ratio * (1.0 + self.spacing) <= TIGHT_RUN_EM;
+        let basis = if self.compressed() && (base == em || tight) {
+            width
+        } else {
+            em
+        };
+        (width + self.spacing * basis).max(0.0)
+    }
+}
+
 fn scaled_advance(
     ch: char,
     size: i32,
@@ -3273,20 +3339,10 @@ fn scaled_advance(
     fonts: &dyn FontMetricsProvider,
 ) -> f64 {
     let base = fonts.advance_width(font, ch, size);
-    let Some(cs) = cs else { return base };
-    let script = script_slot(ch);
-    let ratio = match *cs.ratio.get(script) {
-        0 => 100,
-        r => r.clamp(50, 200),
-    } as f64
-        / 100.0;
-    let spacing = (*cs.spacing.get(script)).clamp(-50, 50) as f64 / 100.0;
-    (base * ratio + spacing * size as f64).max(0.0)
+    GlyphSpacing::resolve(cs, script_slot(ch)).advance(base, f64::from(size))
 }
 
-/// Coarse Unicode → [`ScriptClass`] for picking the per-script 장평/자간 slot (mirrors the shaper's
-/// `script_of`). Most docs set the 7 slots uniformly, so the exact split rarely matters. `pub(crate)`
-/// so the placer (place.rs) resolves the same slot when it scales the DRAWN glyph advance.
+/// Coarse Unicode → script slot for the per-script 장평/자간 and font settings.
 pub(crate) fn script_slot(ch: char) -> ScriptClass {
     match ch as u32 {
         0x1100..=0x11FF | 0x3130..=0x318F | 0xA960..=0xA97F | 0xAC00..=0xD7A3 | 0xD7B0..=0xD7FF => {
@@ -4092,6 +4148,108 @@ mod tests {
         let dot = scaled_advance('.', 1000, Some(&cs), &f, &ApproxFontMetrics);
         assert!((space - (500.0 * 1.5 - 100.0)).abs() < 1e-9, "got {space}");
         assert!((dot - (220.0 * 1.5 - 100.0)).abs() < 1e-9, "got {dot}");
+    }
+
+    #[test]
+    fn right_aligned_trailing_break_preserves_last_glyph_box() {
+        let mut doc = SemanticDoc::default();
+        doc.para_shapes.push(ParaShape {
+            align: HorizontalAlign::Right,
+            ..Default::default()
+        });
+        doc.char_shapes.push(CharShape {
+            height: 1500,
+            ratio: PerScript::uniform(80),
+            spacing: PerScript::uniform(-31),
+            ..Default::default()
+        });
+        let width =
+            |text| layout_paragraph(&para(text), &doc, 10_000.0, &ApproxFontMetrics)[0].horz_size;
+        let expected = width("가나  ");
+        assert_eq!(expected, 828.0 + 1200.0);
+        assert_eq!(width("가나  \n"), expected);
+    }
+
+    #[test]
+    fn negative_spacing_boundary_snapshot_for_proportional_slots() {
+        // #667: snapshot the current engine. At 12,080 HU all five
+        // pairs change line count. Revisit with measured intermediate spacing.
+        let text = "2026년 12월 19일 전용면적 4~5 합계";
+        let p = para(text);
+        let font = plain_font();
+        // ratio, spacing, advances [space, dot, zero, Hangul], unwrapped width, lines
+        for (ratio, spacing, expected, width, count) in [
+            (90, -16, [290.0, 38.0, 335.0, 756.0], 12073.1, 1),
+            (90, -17, [373.5, 164.34, 410.85, 747.0], 13221.153, 2),
+            (95, -21, [265.0, 0.0, 312.5, 750.5], 11658.55, 1),
+            (95, -22, [370.5, 163.02, 407.55, 741.0], 13114.959, 2),
+            (96, -21, [270.0, 1.2, 318.0, 758.4], 11816.64, 1),
+            (96, -22, [374.4, 164.736, 411.84, 748.8], 13253.0112, 2),
+            (100, -31, [190.0, 0.0, 240.0, 690.0], 9949.0, 1),
+            (99, -31, [341.55, 150.282, 375.705, 683.1], 12090.1869, 2),
+            (100, -25, [250.0, 0.0, 300.0, 750.0], 11449.0, 1),
+            (99, -25, [371.25, 163.35, 408.375, 742.5], 13141.5075, 2),
+        ] {
+            let mut doc = SemanticDoc::default();
+            doc.char_shapes.push(CharShape {
+                height: 1000,
+                ratio: PerScript::uniform(ratio),
+                spacing: PerScript::uniform(spacing),
+                ..Default::default()
+            });
+            let advance =
+                |ch| scaled_advance(ch, 1000, doc.char_shapes.first(), &font, &ApproxFontMetrics);
+            for (ch, want) in [' ', '.', '0', '가'].into_iter().zip(expected) {
+                let actual = advance(ch);
+                let single = layout_paragraph_live(
+                    &para(&ch.to_string()),
+                    &doc,
+                    12_080.0,
+                    &ApproxFontMetrics,
+                );
+                assert_eq!(single.len(), 1);
+                assert_eq!(single[0].horz_size, actual);
+                assert!(
+                    (actual - want).abs() < 1e-6,
+                    "{ratio}/{spacing} {ch:?}: {actual} vs {want}"
+                );
+            }
+            let total = text.chars().map(advance).sum::<f64>();
+            assert!(
+                (total - width).abs() < 1e-6,
+                "{ratio}/{spacing}: {total} vs {width}"
+            );
+            let lines = layout_paragraph_live(&p, &doc, 12_080.0, &ApproxFontMetrics);
+            assert_eq!(lines.len(), count, "{ratio}/{spacing}");
+            let measured = lines.iter().map(|l| l.horz_size).sum::<f64>();
+            assert!(
+                (measured - width).abs() < 1e-6,
+                "{ratio}/{spacing}: {measured} vs {width}"
+            );
+        }
+    }
+
+    #[test]
+    fn negative_spacing_distinguishes_em_grid_and_tight_proportional_slots() {
+        let mut doc = SemanticDoc::default();
+        let shape = |ratio, spacing| CharShape {
+            height: 1200,
+            ratio: PerScript::uniform(ratio),
+            spacing: PerScript::uniform(spacing),
+            ..Default::default()
+        };
+        doc.char_shapes.push(shape(95, -12));
+        let p = para("가 나");
+        let lines = layout_paragraph_live(&p, &doc, 2440.0, &ApproxFontMetrics);
+        // 2 × (1200 × .95 × .88) + (600 × .95 - 144). Scaling the space
+        // proportionally here would take 2508 HU and push the last syllable off.
+        assert_eq!(lines.len(), 1);
+        assert!((lines[0].horz_size - 2432.4).abs() < 1e-6);
+
+        doc.char_shapes[0] = shape(96, -22);
+        let lines = layout_paragraph_live(&p, &doc, 2250.0, &ApproxFontMetrics);
+        assert_eq!(lines.len(), 1);
+        assert!((lines[0].horz_size - 2246.4).abs() < 1e-6);
     }
 
     #[test]
