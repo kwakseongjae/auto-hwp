@@ -2938,7 +2938,7 @@ impl ParagraphSlots {
                             let spacing = GlyphSpacing::resolve(cs, slot);
                             let base = fonts.advance_width(font, sch, size);
                             let advance = spacing.advance(base, f64::from(size));
-                            if right_aligned && sch != ' ' {
+                            if right_aligned && sch != ' ' && sch != '\n' {
                                 right_edge = Some((advs.len(), advance.max(base * spacing.ratio)));
                             }
                             advs.push(advance);
@@ -3317,8 +3317,8 @@ impl GlyphSpacing {
     fn advance(self, base: f64, em: f64) -> f64 {
         let width = base * self.ratio;
         // #667: use the narrowed width for EM-grid glyphs. The measured tight runs
-        // span 0.552–0.7488 EM per Hangul syllable. Only extend this to proportional
-        // slots (including spaces) in that compression regime or tighter. For milder
+        // span 0.552–0.7488 EM per Hangul syllable. For proportional glyphs (including
+        // spaces), test the ratio and spacing of the glyph's own script slot. For milder
         // runs the substitute metrics plus proportional gaps overrun stored lines.
         const TIGHT_RUN_EM: f64 = 0.75;
         let tight = self.ratio * (1.0 + self.spacing) <= TIGHT_RUN_EM;
@@ -4148,6 +4148,85 @@ mod tests {
         let dot = scaled_advance('.', 1000, Some(&cs), &f, &ApproxFontMetrics);
         assert!((space - (500.0 * 1.5 - 100.0)).abs() < 1e-9, "got {space}");
         assert!((dot - (220.0 * 1.5 - 100.0)).abs() < 1e-9, "got {dot}");
+    }
+
+    #[test]
+    fn right_aligned_trailing_break_preserves_last_glyph_box() {
+        let mut doc = SemanticDoc::default();
+        doc.para_shapes.push(ParaShape {
+            align: HorizontalAlign::Right,
+            ..Default::default()
+        });
+        doc.char_shapes.push(CharShape {
+            height: 1500,
+            ratio: PerScript::uniform(80),
+            spacing: PerScript::uniform(-31),
+            ..Default::default()
+        });
+        let width =
+            |text| layout_paragraph(&para(text), &doc, 10_000.0, &ApproxFontMetrics)[0].horz_size;
+        let expected = width("가나  ");
+        assert_eq!(expected, 828.0 + 1200.0);
+        assert_eq!(width("가나  \n"), expected);
+    }
+
+    #[test]
+    fn negative_spacing_boundary_snapshot_for_proportional_slots() {
+        // #667: snapshot the current engine. At 12,080 HU all five
+        // pairs change line count. Revisit with measured intermediate spacing.
+        let text = "2026년 12월 19일 전용면적 4~5 합계";
+        let p = para(text);
+        let font = plain_font();
+        // ratio, spacing, advances [space, dot, zero, Hangul], unwrapped width, lines
+        for (ratio, spacing, expected, width, count) in [
+            (90, -16, [290.0, 38.0, 335.0, 756.0], 12073.1, 1),
+            (90, -17, [373.5, 164.34, 410.85, 747.0], 13221.153, 2),
+            (95, -21, [265.0, 0.0, 312.5, 750.5], 11658.55, 1),
+            (95, -22, [370.5, 163.02, 407.55, 741.0], 13114.959, 2),
+            (96, -21, [270.0, 1.2, 318.0, 758.4], 11816.64, 1),
+            (96, -22, [374.4, 164.736, 411.84, 748.8], 13253.0112, 2),
+            (100, -31, [190.0, 0.0, 240.0, 690.0], 9949.0, 1),
+            (99, -31, [341.55, 150.282, 375.705, 683.1], 12090.1869, 2),
+            (100, -25, [250.0, 0.0, 300.0, 750.0], 11449.0, 1),
+            (99, -25, [371.25, 163.35, 408.375, 742.5], 13141.5075, 2),
+        ] {
+            let mut doc = SemanticDoc::default();
+            doc.char_shapes.push(CharShape {
+                height: 1000,
+                ratio: PerScript::uniform(ratio),
+                spacing: PerScript::uniform(spacing),
+                ..Default::default()
+            });
+            let advance =
+                |ch| scaled_advance(ch, 1000, doc.char_shapes.first(), &font, &ApproxFontMetrics);
+            for (ch, want) in [' ', '.', '0', '가'].into_iter().zip(expected) {
+                let actual = advance(ch);
+                let single = layout_paragraph_live(
+                    &para(&ch.to_string()),
+                    &doc,
+                    12_080.0,
+                    &ApproxFontMetrics,
+                );
+                assert_eq!(single.len(), 1);
+                assert_eq!(single[0].horz_size, actual);
+                assert!(
+                    (actual - want).abs() < 1e-6,
+                    "{ratio}/{spacing} {ch:?}: {actual} vs {want}"
+                );
+            }
+            let total = text.chars().map(advance).sum::<f64>();
+            assert!(
+                (total - width).abs() < 1e-6,
+                "{ratio}/{spacing}: {total} vs {width}"
+            );
+            let lines = layout_paragraph_live(&p, &doc, 12_080.0, &ApproxFontMetrics);
+            assert_eq!(lines.len(), count, "{ratio}/{spacing}");
+            let measured = lines.iter().map(|l| l.horz_size).sum::<f64>();
+            assert!(
+                (measured - width).abs() < 1e-6,
+                "{ratio}/{spacing}: {measured} vs {width}"
+            );
+        }
     }
 
     #[test]

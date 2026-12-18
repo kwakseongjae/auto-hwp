@@ -14105,6 +14105,37 @@ mod tests {
     }
 
     #[test]
+    fn non_right_alignments_keep_compressed_trailing_spaces_in_width_and_placement() {
+        use HorizontalAlign::{Center, Justify, Left};
+        let p = para("가나  ");
+        let mut doc = doc_with(vec![Block::Paragraph(p.clone())]);
+        doc.char_shapes[0].height = 1500;
+        doc.char_shapes[0].ratio = PerScript::uniform(80);
+        doc.char_shapes[0].spacing = PerScript::uniform(-31);
+        let (left, _, width, _) = crate::body_box(&doc.sections[0].page);
+        let total = 2.0 * 828.0 + 2.0 * 414.0;
+        for align in [Left, Center, Justify] {
+            doc.para_shapes[0].align = align;
+            let lines = layout_paragraph(&p, &doc, width, &ApproxFontMetrics);
+            assert_eq!(lines.len(), 1);
+            assert_eq!(lines[0].horz_size, total, "{align:?}");
+            let start = if align == Center {
+                left + (width - total) / 2.0
+            } else {
+                left
+            };
+            let placed = place_doc(&doc, &ApproxFontMetrics);
+            let glyphs = &placed.pages[0].glyphs;
+            assert_eq!(glyphs.len(), 2);
+            assert_eq!(
+                [glyphs[0].x, glyphs[1].x],
+                [start, start + 828.0],
+                "{align:?}"
+            );
+        }
+    }
+
+    #[test]
     fn right_aligned_cell_anchors_the_last_box_and_keeps_trailing_caret_slots() {
         let mut table = one_cell_table(0);
         let mut p = para("㎡ (");
@@ -14155,6 +14186,42 @@ mod tests {
             layout_paragraph(&para("  "), &doc, cell.w, &fonts)[0].horz_size,
             1080.0
         );
+    }
+
+    #[cfg(feature = "shaper")]
+    #[test]
+    fn compressed_hangul_preserves_registered_faces_clusters_and_fitting_ink() {
+        let bytes = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/fonts/NanumGothic-Regular.ttf"
+        ))
+        .unwrap();
+        let registered =
+            crate::RealFontMetrics::from_registry(&[("RegisteredNanum".into(), bytes)]);
+        let substitute = crate::RealFontMetrics::new();
+        // The cluster uses '가' only as a metric proxy. Its ink cannot be inferred.
+        for (fonts, family, text, gap) in [
+            (&registered, Some("RegisteredNanum"), "가", -31),
+            (&substitute, None, "\u{E1A7}", -31),
+            (&substitute, None, "가", -10),
+        ] {
+            let mut doc = doc_with(vec![Block::Paragraph(para(text))]);
+            let cs = &mut doc.char_shapes[0];
+            cs.font_family = family.map(str::to_owned);
+            cs.ratio = PerScript::uniform(80);
+            cs.spacing = PerScript::uniform(gap);
+            let key = crate::resolved_font_key(Some(cs), '가', fonts);
+            assert_eq!(key.substituted, family.is_none());
+            let placed = place_doc(&doc, fonts);
+            let glyph = &placed.pages[0].glyphs[0];
+            assert_eq!(glyph.cluster.is_some(), text == "\u{E1A7}");
+            assert_eq!(glyph.scale_x, 0.8, "{family:?} {text} {gap}");
+            // At -10% the ink span fits even though its right edge crosses the next origin.
+            let (l, r) = drawn_ink(fonts, glyph);
+            let advance = if gap == -10 { 720.0 } else { 552.0 };
+            assert_eq!(r - l <= advance, gap == -10);
+            assert!(r > glyph.x + advance);
+        }
     }
 
     #[cfg(feature = "shaper")]
