@@ -42,6 +42,24 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ---
 
+## [0.0.29] — 2026-12-19
+
+4패키지(`@auto-hwp/engine` · `editor-core` · `ai-protocol` · `react`) lockstep. **파괴 변경 없음** — JS · Rust 표면과 그리기 IR 스키마(3)가
+그대로다. 고침 하나(#659): HWPX 표가 쪽 끝에서 한컴보다 한 행씩 밀려 쪽 수가 늘던 것.
+
+### 고침 (Fixed)
+
+- **HWPX 표의 쪽 끝 빈 예약과 단독 꼬리 행을 한컴대로 처리한다 (#659).** 깨끗한(편집 안 된) HWPX 표의 쪽 끝 마지막 행은 저장 줄(`linesegarray`)
+  근거로 아래쪽 빈 예약 높이만큼 줄여 그 쪽에 남기고, 꼬리 행 하나만 다음 쪽으로 넘어가는 표는 한컴처럼 통째로 다음 쪽에서 시작한다.
+  줄이는 것은 본문 높이 3% 이내 · 잘리는 자리에 글 · 개체 잉크가 없을 때뿐이며, 근거가 모자라거나(저장 줄 없음 · 개체 · 중첩 표 · 배경 그림 ·
+  원본 쪽 분할 · 편집된 표 · 캡션) 자동 높이 행이 원래 높이의 절반 아래로 줄어야 하면 원래 높이를 쓴다. 쪽 끝에 걸리지 않는 표의
+  조판은 바뀌지 않는다(조판 오라클 82문서 변화 0).
+  *(EN — Fixed: at a page end, a clean HWPX table's last row now drops its blank bottom reserve using stored line evidence, and a table
+  whose lone tail row would spill to the next page moves there whole, as Hancom does. Trimming is limited to 3% of the body height with no
+  ink in the clipped area and fails closed otherwise; the typesetting oracle shows no change on its 82 documents.)*
+
+---
+
 ## [0.0.28] — 2026-12-18
 
 4패키지(`@auto-hwp/engine` · `editor-core` · `ai-protocol` · `react`) lockstep. **파괴 변경 없음** — JS · Rust 표면과 그리기 IR 스키마(3)가
