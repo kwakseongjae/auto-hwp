@@ -38,6 +38,13 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ## [Unreleased]
 
+### 추가
+
+- **@auto-hwp/react (#675)** — `WorkspaceHandle`에 `insertText`·`pasteText`·`splitParagraph`를 추가했다.
+  본문과 표 셀에서 캐럿 입력과 선택 대체를 지원한다. 본문 문단은 `splitParagraph()`로 나누고 셀 안에서는
+  `insertText("\n")`으로 줄을 바꾼다. 한 줄만 허용하는 셀은 호스트가 줄바꿈을 공백으로 바꾼 뒤 붙여넣는다.
+  *(EN — WorkspaceHandle now supports typing, plain-text paste and body paragraph splitting through the existing caret commands.)*
+
 ---
 
 ## [0.0.30] — 2026-12-19
