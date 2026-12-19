@@ -38,6 +38,12 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ## [Unreleased]
 
+---
+
+## [0.0.31] — 2026-12-19
+
+4패키지(`@auto-hwp/engine` · `editor-core` · `ai-protocol` · `react`) lockstep. **파괴 변경으로 기록할 것 없음** — 더하기 하나(#675).
+
 ### 추가
 
 - **@auto-hwp/react (#675)** — `WorkspaceHandle`에 `insertText`·`pasteText`·`splitParagraph`를 추가했다.
