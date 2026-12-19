@@ -330,15 +330,24 @@ export class TauriAdapter implements EngineAdapter {
   }
 
   async undo(): Promise<boolean> {
-    await this.invoke<number>("undo");
-    await this.syncRevision(true);
-    return true;
+    const changed = await this.invoke<boolean>("history_step", { redo: false });
+    if (changed) await this.syncRevision(true);
+    return changed;
   }
 
   async redo(): Promise<boolean> {
-    await this.invoke<number>("redo");
-    await this.syncRevision(true);
-    return true;
+    const changed = await this.invoke<boolean>("history_step", { redo: true });
+    if (changed) await this.syncRevision(true);
+    return changed;
+  }
+
+  async clearRedo(): Promise<void> {
+    await this.invoke<void>("clear_redo");
+  }
+
+  async historyDepths(): Promise<import("@auto-hwp/editor-core").HistoryDepths> {
+    const [undo, redo] = await this.invoke<[number, number]>("history_depths");
+    return { undo, redo };
   }
 
   async registerFont(family: string, bytes: Uint8Array): Promise<void> {

@@ -146,6 +146,23 @@ export class DocSession {
     return this.undoBatches.length;
   }
 
+  /** Session batch counts and engine snapshot counts when available. */
+  async historyDepths() {
+    return {
+      undoBatches: this.undoBatches.length,
+      redoBatches: this.redoBatches.length,
+      engine: (await this.adapter.historyDepths?.()) ?? null,
+    };
+  }
+
+  /** Discard the engine redo snapshots and corresponding session batches. */
+  async clearRedo(): Promise<boolean> {
+    if (!this.adapter.clearRedo) return false;
+    await this.adapter.clearRedo();
+    this.redoBatches = [];
+    return true;
+  }
+
   // ── subscriptions ────────────────────────────────────────────────────────
   onDocChange(l: (meta: OpenResult | null) => void): () => void {
     return this.docChanged.on(l);
@@ -306,11 +323,15 @@ export class DocSession {
   /** Undo the last applied batch (N adapter.undo() calls). Resolves `false` (no-op) when the stack is
    *  empty, `true` when a batch was undone. */
   async undo(): Promise<boolean> {
-    const n = this.undoBatches.pop();
+    const n = this.undoBatches[this.undoBatches.length - 1];
     if (!n) return false;
+    let done = 0;
+    while (done < n && await this.adapter.undo().catch(() => false)) done++;
+    if (!done) return false;
     this.topKey = null;
-    for (let i = 0; i < n; i++) await this.adapter.undo().catch(() => false);
-    this.redoBatches.push(n);
+    this.undoBatches.pop();
+    if (done < n) this.undoBatches.push(n - done);
+    this.redoBatches.push(done);
     await this.refreshPages();
     this.layoutInvalidated.emit();
     return true;
@@ -318,11 +339,15 @@ export class DocSession {
 
   /** Redo the last undone batch. Resolves `false` (no-op) when the stack is empty, `true` otherwise. */
   async redo(): Promise<boolean> {
-    const n = this.redoBatches.pop();
+    const n = this.redoBatches[this.redoBatches.length - 1];
     if (!n) return false;
+    let done = 0;
+    while (done < n && await this.adapter.redo().catch(() => false)) done++;
+    if (!done) return false;
     this.topKey = null;
-    for (let i = 0; i < n; i++) await this.adapter.redo().catch(() => false);
-    this.undoBatches.push(n);
+    this.redoBatches.pop();
+    if (done < n) this.redoBatches.push(n - done);
+    this.undoBatches.push(done);
     await this.refreshPages();
     this.layoutInvalidated.emit();
     return true;

@@ -203,12 +203,12 @@ describe("desktop adapter contract (issue #64 D0)", () => {
     }
   });
 
-  it("the 26 direct TauriAdapter invoke commands are registered in generate_handler", () => {
+  it("direct TauriAdapter invoke commands are registered in generate_handler", () => {
     const handler = generateHandlerCommands(readRepo("crates/hwp-viewer/src/lib.rs"));
     const commands = tauriDirectCommands(tauriSrc);
-    expect(commands).toHaveLength(26);
+    expect(commands).toHaveLength(28);
     const unique = new Set(commands);
-    expect(unique.size).toBe(26);
+    expect(unique.size).toBe(27);
     for (const cmd of unique) {
       expect(handler.has(cmd), `${cmd} is invoked by TauriAdapter but not in generate_handler![]`).toBe(true);
     }

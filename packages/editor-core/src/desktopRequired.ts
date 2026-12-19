@@ -98,6 +98,8 @@ export const DESKTOP_REQUIRED_METHODS = [
   "applyIntent",
   "undo",
   "redo",
+  "clearRedo",
+  "historyDepths",
   "registerFont",
   "hasFont",
   "exportPdf",

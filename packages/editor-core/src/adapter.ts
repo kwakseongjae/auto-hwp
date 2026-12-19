@@ -222,6 +222,8 @@ export interface EngineAdapter {
 
   /** OPTIONAL — what the engine undo stack holds now (#372 diagnostics). */
   undoStats?(): Promise<UndoStats>;
+  historyDepths?(): Promise<import("./types").HistoryDepths>;
+  clearRedo?(): Promise<void>;
 
   /** Canonical AI transaction lane. Preview is scratch-only; commit is revision-bound and one undo. */
   proposeIntents?(intents: Intent[]): Promise<ProposalV1>;

@@ -595,6 +595,8 @@ export class HwpDoc {
   setUndoLimits(depth: number, budgetBytes?: number): void;
   /** What the undo stack holds now (#372). */
   undoStats(): UndoStats;
+  historyDepths(): { undo: number; redo: number };
+  clearRedo(): void;
   undo(): boolean;
   redo(): boolean;
   /** Inject a single-face TTF/OTF font (R8 — fonts are never bundled). Used for BOTH the layout

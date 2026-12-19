@@ -4051,6 +4051,23 @@ impl EditSession {
         (self.undo.len(), self.undo_est.iter().sum())
     }
 
+    /// Current undo and redo snapshot counts.
+    pub fn history_depths(&self) -> (usize, usize) {
+        (self.undo.len(), self.redo.len())
+    }
+
+    /// Discard the redo branch without changing the document or revision.
+    /// An open group may still restore its saved redo branch on abort.
+    pub fn clear_redo(&mut self) -> Result<()> {
+        if self.group.is_some() {
+            return Err(Error::Other(
+                "cannot clear redo inside an undo group".into(),
+            ));
+        }
+        self.redo.clear();
+        Ok(())
+    }
+
     /// Open an undo GROUP (#371): every commit until [`EditSession::end_group`] becomes ONE undo
     /// unit, and [`EditSession::abort_group`] rolls the whole group back (document, redo stack —
     /// the revision moves forward so caches never serve the intermediate state).
@@ -4276,6 +4293,33 @@ impl EditSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clear_redo_preserves_document_and_undo_history() {
+        let mut session = EditSession::new(doc_with(vec![simple_para(1, "원본")]));
+        session
+            .do_op(&Op::SetParagraphText {
+                section: 0,
+                block: 0,
+                text: "첫째".into(),
+            })
+            .unwrap();
+        session
+            .do_op(&Op::SetParagraphText {
+                section: 0,
+                block: 0,
+                text: "둘째".into(),
+            })
+            .unwrap();
+        assert!(session.undo());
+        assert_eq!(session.history_depths(), (1, 1));
+        let revision = session.revision();
+        session.clear_redo().unwrap();
+        assert_eq!(session.revision(), revision);
+        assert_eq!(session.history_depths(), (1, 0));
+        assert!(!session.redo());
+        assert!(session.undo());
+    }
 
     /// A simple, in-place-editable top-level paragraph carrying a NodeId and a one-run body.
     fn simple_para(id: u64, text: &str) -> Paragraph {

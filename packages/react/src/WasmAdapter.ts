@@ -97,6 +97,8 @@ interface EngineDoc {
   pageUsage(): MaybePromise<unknown>;
   setUndoLimits(depth: number, budgetBytes?: number): MaybePromise<void>;
   undoStats(): MaybePromise<unknown>;
+  historyDepths(): MaybePromise<unknown>;
+  clearRedo(): MaybePromise<void>;
   undo(): MaybePromise<boolean>;
   redo(): MaybePromise<boolean>;
   registerFont(family: string, bytes: Uint8Array): MaybePromise<void>;
@@ -242,6 +244,8 @@ export class WasmAdapter implements EngineAdapter {
       pageUsage: call("pageUsage"),
       setUndoLimits: call("setUndoLimits") as EngineDoc["setUndoLimits"],
       undoStats: call("undoStats"),
+      historyDepths: call("historyDepths"),
+      clearRedo: call("clearRedo") as EngineDoc["clearRedo"],
       undo: call("undo") as EngineDoc["undo"],
       redo: call("redo") as EngineDoc["redo"],
       registerFont: call("registerFont") as EngineDoc["registerFont"],
@@ -640,6 +644,14 @@ export class WasmAdapter implements EngineAdapter {
   /** #372 — what the engine undo stack holds now. */
   undoStats(): Promise<UndoStats> {
     return this.guard(async (d) => (await d.undoStats()) as UndoStats);
+  }
+
+  historyDepths(): Promise<import("@auto-hwp/editor-core").HistoryDepths> {
+    return this.guard(async (d) => (await d.historyDepths()) as import("@auto-hwp/editor-core").HistoryDepths);
+  }
+
+  async clearRedo(): Promise<void> {
+    await this.guard((d) => d.clearRedo());
   }
 
   async proposeIntents(intents: Intent[]): Promise<ProposalV1> {
