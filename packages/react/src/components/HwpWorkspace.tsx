@@ -312,6 +312,14 @@ export interface WorkspaceHandle {
    *  one undo step). Resolves `false` without a caret selection, while the in-place editor or an IME
    *  composition owns the keyboard, or when the edit is refused. */
   toggleStyle(style: "bold" | "italic" | "underline" | "strike"): Promise<boolean>;
+  /** Type at the body or cell caret, replacing any selection. Text commands resolve false without
+   *  an editable caret, during document open, IME composition or in-place editing, or on refusal. */
+  insertText(text: string): Promise<boolean>;
+  /** Paste plain text, replacing any selection. CRLF and CR become LF. In cells LF starts a new
+   *  cell paragraph, so hosts must flatten line breaks before calling for single-line fields. */
+  pasteText(text: string): Promise<boolean>;
+  /** Split the body paragraph and move to the start of the next one. Returns false in cells. */
+  splitParagraph(): Promise<boolean>;
   /** Character format of the current selection (`designSelection.format`), or `null` without one. */
   getSelectionFormat(): WorkspaceTextFormat | null;
   /** Called after zoom/page/history/selection settle (never per gesture tick). Returns an unsubscribe. */
@@ -1219,6 +1227,8 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
   useEffect(() => core.selection.onError((e) => onTrap(e, msg.workspace.recoveredRetry)), [core, onTrap, msg]);
 
   // Open the document whenever the bytes reference changes (delegated to the core session).
+  // The previous session metadata and caret can still be live while a replacement is opening.
+  const openedDocumentRef = useRef<HwpWorkspaceProps["document"]>(undefined);
   useEffect(() => {
     let cancelled = false;
     if (!props.document) {
@@ -1236,6 +1246,7 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
         // a genuine document opens faithful (off).
         const norm = (await adapter.normalizeActive?.()) ?? false;
         if (cancelled) return;
+        openedDocumentRef.current = props.document;
         setNormalizeOn(norm);
         toast(
           norm
@@ -1248,6 +1259,7 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
     })();
     return () => {
       cancelled = true;
+      openedDocumentRef.current = undefined;
     };
   }, [core, adapter, props.document, toast, msg]);
 
@@ -3853,8 +3865,9 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
   currentPageRef.current = currentPage;
   const designSelectionRef = useRef(designSelection);
   designSelectionRef.current = designSelection;
-  const handleLive = useRef({ core, undo, redo, toast, onTrap, msg, editingOn, onTabNavigate: props.onTabNavigate });
-  handleLive.current = { core, undo, redo, toast, onTrap, msg, editingOn, onTabNavigate: props.onTabNavigate };
+  const handleState = { core, undo, redo, toast, onTrap, msg, editingOn, document: props.document, onTabNavigate: props.onTabNavigate };
+  const handleLive = useRef(handleState);
+  handleLive.current = handleState;
   const pageViewHandleRef = useRef<PageViewHandle | null>(null);
   const handleListenersRef = useRef(new Set<(change: WorkspaceHandleChange) => void>());
   const emitHandle = useCallback((change: WorkspaceHandleChange) => {
@@ -3930,6 +3943,20 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
     return () => window.removeEventListener("keydown", keydown);
   }, [props.tabNavigation, editingOn, canEdit, core, compositionStore, focusActions]);
   const handle = useMemo<WorkspaceHandle>(() => {
+    const runCaret = async (
+      command: (caret: typeof core.caret) => Promise<boolean>,
+      failure: "inputFailed" | "pasteFailed" | "formatFailed",
+    ): Promise<boolean> => {
+      const live = handleLive.current;
+      if (!live.editingOn || !live.document || openedDocumentRef.current !== live.document || !live.core.session.editable) return false;
+      if (!live.core.caret.get() || editorRef.current || compositionStore.get() != null) return false;
+      try {
+        return await command(live.core.caret);
+      } catch (err) {
+        if (!live.onTrap(err, live.msg.workspace.trapRecovered)) live.toast(live.msg.workspace[failure](String(err)));
+        return false;
+      }
+    };
     const history = async (isRedo: boolean): Promise<boolean> => {
       const live = handleLive.current;
       if (!metaRef.current) return false; // no document — same as the shortcut path
@@ -3975,17 +4002,10 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
       redo: () => history(true),
       canUndo: () => handleLive.current.core.session.canUndo(),
       canRedo: () => handleLive.current.core.session.canRedo(),
-      toggleStyle: async (style) => {
-        const live = handleLive.current;
-        // The ⌘B/⌘I/⌘U guards, verbatim: a live glyph caret, no in-place editor, no IME composition.
-        if (!caretActiveRef.current || editorRef.current || compositionStore.get() != null) return false;
-        try {
-          return await live.core.caret.toggleStyle(style);
-        } catch (err) {
-          if (!live.onTrap(err, live.msg.workspace.trapRecovered)) live.toast(live.msg.workspace.formatFailed(String(err)));
-          return false;
-        }
-      },
+      toggleStyle: (style) => runCaret((caret) => caret.toggleStyle(style), "formatFailed"),
+      insertText: (text) => text ? runCaret((caret) => caret.insertText(text), "inputFailed") : Promise.resolve(false),
+      pasteText: (text) => text ? runCaret((caret) => caret.pasteText(text), "pasteFailed") : Promise.resolve(false),
+      splitParagraph: () => runCaret((caret) => caret.splitParagraph(), "inputFailed"),
       getSelectionFormat: () => designSelectionRef.current?.format ?? null,
       subscribe: (listener) => {
         handleListenersRef.current.add(listener);

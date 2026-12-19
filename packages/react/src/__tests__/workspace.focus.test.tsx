@@ -351,3 +351,177 @@ describe("#507 reading order and Tab", () => {
     expect(await command(() => ref.current!.focusNext())).toBe(false);
   });
 });
+
+describe("#675 WorkspaceHandle text commands", () => {
+  const body = { section: 0, block: 0 };
+
+  // Keep the post-edit runs and glyphs in sync so re-anchoring and undo see the actual edited text.
+  async function focused(kind: "body" | "cell", extra: Partial<HwpWorkspaceProps> = {}) {
+    let paragraphs = ["가나다"];
+    const snapshots: string[][] = [];
+    const adapter = new MockAdapter({
+      blocks: [para(0, 0, 40), para(0, 1, 80)],
+      runs: (_s, block, row) => [{ text: paragraphs[row === undefined ? block : 0] }],
+      svg: () => '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 794 1123">' +
+        paragraphs.map((text, i) => [...text.replace(/\s/g, "")].map((ch, j) =>
+          '<text x="' + (100 + j * 13) + '" y="' + (50 + i * 40) + '" font-size="13">' + ch + '</text>',
+        ).join("")).join("") + "</svg>",
+      cellText: null,
+      cellCaret: (_s, _b, _r, _c, p, offset) => ({ page: 0, x: 80 + offset * 10, top: 200 + p * 16, height: 13 }),
+    });
+    const apply = adapter.applyIntent.bind(adapter);
+    vi.spyOn(adapter, "applyIntent").mockImplementation(async (intent) => {
+      snapshots.push(paragraphs);
+      if (intent.intent === "SplitParagraph") {
+        const at = intent.at as number;
+        paragraphs = [paragraphs[0].slice(0, at), paragraphs[0].slice(at)];
+      } else {
+        paragraphs = [(intent.runs as RunSpec[]).map((run) => run.text).join("")];
+      }
+      return apply(intent);
+    });
+    vi.spyOn(adapter, "undo").mockImplementation(async () => {
+      paragraphs = snapshots.pop()!;
+      return true;
+    });
+    const view = await mount(adapter, extra);
+    const ws = view.ref.current!;
+    expect(await command(() => kind === "body" ? ws.focusParagraph(body, 1) : ws.focusCell(addr, 1))).toBe(true);
+    const undoOnce = async () => {
+      expect(ws.canUndo()).toBe(true);
+      expect(await command(() => ws.undo())).toBe(true);
+      expect(paragraphs).toEqual(["가나다"]);
+      expect(ws.canUndo()).toBe(false);
+    };
+    return { ...view, ws, read: () => paragraphs, undoOnce };
+  }
+
+  describe.each(["body", "cell"] as const)("%s caret", (kind) => {
+    const intent = kind === "body" ? "SetParagraphRuns" : "SetTableCellRuns";
+
+    it.each([false, true])("insertText at offset 1, selection=%s", async (select) => {
+      const { ws, core, adapter, read, undoOnce } = await focused(kind);
+      if (select) await act(async () => { await core.caret.extend(1); });
+      expect(await command(() => ws.insertText("글"))).toBe(true);
+      expect(adapter.applied.map((op) => op.intent)).toEqual([intent]);
+      expect(read()).toEqual([select ? "가글다" : "가글나다"]);
+      expect(core.caret.get()).toMatchObject({ kind, offset: 2, selAnchor: 2 });
+      await undoOnce();
+    });
+
+    it("pasteText replaces a range, normalizes CRLF and CR, and retains line breaks", async () => {
+      const { ws, core, adapter, read, undoOnce } = await focused(kind);
+      await act(async () => { await core.caret.extend(1); });
+      expect(await command(() => ws.pasteText(""))).toBe(false);
+      expect(await command(() => ws.pasteText("A\r\nB\rC"))).toBe(true);
+      expect(adapter.applied.map((op) => op.intent)).toEqual([intent]);
+      expect(read()).toEqual(["가A\nB\nC다"]);
+      if (kind === "body") expect(core.bodyCaret.get()?.anchor).toMatchObject({ block: 0, offset: 6, selAnchor: 6 });
+      else expect(core.cellCaret.get()?.anchor).toMatchObject({ para: 2, offset: 1, selAnchor: 1 });
+      await undoOnce();
+    });
+
+    it("onBeforeApply can refuse each supported command without writing or moving the caret", async () => {
+      const veto = vi.fn<NonNullable<HwpWorkspaceProps["onBeforeApply"]>>(() => false);
+      const { ws, core, adapter } = await focused(kind, { onBeforeApply: veto });
+      const before = core.caret.get();
+      expect(await command(() => ws.insertText("X"))).toBe(false);
+      expect(await command(() => ws.pasteText("Y"))).toBe(false);
+      expect(await command(() => ws.splitParagraph())).toBe(false);
+      expect(veto.mock.calls.map(([batch]) => batch.map((op) => op.intent))).toEqual(
+        kind === "body" ? [[intent], [intent], ["SplitParagraph"]] : [[intent], [intent]],
+      );
+      expect(adapter.applied).toEqual([]);
+      expect(ws.canUndo()).toBe(false);
+      expect(core.caret.get()).toEqual(before);
+    });
+  });
+
+  it.each([false, true])("splitParagraph moves to the next body start, selection=%s", async (select) => {
+    const { ws, core, read, undoOnce } = await focused("body");
+    if (select) await act(async () => { await core.caret.extend(1); });
+    expect(await command(() => ws.splitParagraph())).toBe(true);
+    expect(read()).toEqual(["가", select ? "다" : "나다"]);
+    expect(core.bodyCaret.get()?.anchor).toMatchObject({ section: 0, block: 1, offset: 0, selAnchor: 0 });
+    await undoOnce();
+  });
+
+  it("pasteText with LF keeps the caret in the same body block", async () => {
+    const { ws, core, read, undoOnce } = await focused("body");
+    expect(await command(() => ws.pasteText("\n"))).toBe(true);
+    expect(read()).toEqual(["가\n나다"]);
+    expect(core.bodyCaret.get()?.anchor).toMatchObject({ block: 0, offset: 2 });
+    await undoOnce();
+  });
+
+  it("a host can flatten line breaks before paste and keep typing in the same cell paragraph", async () => {
+    const { ws, core, read } = await focused("cell");
+    expect(await command(() => ws.pasteText("A B"))).toBe(true);
+    expect(core.cellCaret.get()?.anchor).toMatchObject({ para: 0, offset: 4 });
+    expect(await command(() => ws.insertText("!"))).toBe(true);
+    expect(read()).toEqual(["가A B!나다"]);
+  });
+
+  it("splitParagraph leaves a cell intact and cell Enter uses insertText with LF", async () => {
+    const { ws, core, read, undoOnce } = await focused("cell");
+    expect(await command(() => ws.splitParagraph())).toBe(false);
+    expect(core.cellCaret.get()?.anchor).toMatchObject({ para: 0, offset: 1 });
+    expect(ws.canUndo()).toBe(false);
+    expect(await command(() => ws.insertText("\n"))).toBe(true);
+    expect(read()).toEqual(["가\n나다"]);
+    expect(core.cellCaret.get()?.anchor).toMatchObject({ para: 1, offset: 0 });
+    await undoOnce();
+  });
+
+  async function refusesText(ws: WorkspaceHandle) {
+    expect(await command(() => ws.insertText("X"))).toBe(false);
+    expect(await command(() => ws.pasteText("Y"))).toBe(false);
+    expect(await command(() => ws.splitParagraph())).toBe(false);
+    expect(ws.canUndo()).toBe(false);
+  }
+
+  it("refuses commands without a caret, during composition and when editing is switched off", async () => {
+    const { ws, core, adapter, ref, rerender } = await focused("body");
+    const input = document.activeElement!;
+    fireEvent.compositionStart(input);
+    await refusesText(ws);
+    fireEvent.compositionEnd(input, { data: "" });
+    rerender(<HwpWorkspace adapter={adapter} document={doc} onAiRequest={async () => []} handleRef={ref} />);
+    await refusesText(ws);
+    rerender(<HwpWorkspace adapter={adapter} document={doc} onAiRequest={async () => []} enableEditing handleRef={ref} />);
+    act(() => core.caret.clear());
+    await refusesText(ws);
+    expect(adapter.applied).toEqual([]);
+  });
+
+  it("refuses commands if the session is read-only even with a live caret", async () => {
+    const { ws, core, adapter } = await focused("body");
+    vi.spyOn(core.session, "editable", "get").mockReturnValue(false);
+    await refusesText(ws);
+    expect(adapter.applied).toEqual([]);
+  });
+
+  it("resolves false on an adapter error and accepts the next command", async () => {
+    const { ws, adapter } = await focused("body");
+    vi.spyOn(adapter, "blockRuns").mockRejectedValueOnce(new Error("read failed"));
+    expect(await command(() => ws.insertText("X"))).toBe(false);
+    expect(adapter.applied).toEqual([]);
+    expect(await command(() => ws.insertText("Y"))).toBe(true);
+  });
+
+  it("does not write through the old caret while a replacement document opens", async () => {
+    const { ws, adapter, ref, rerender, core } = await focused("body");
+    let release!: () => void;
+    const open = adapter.open.bind(adapter);
+    vi.spyOn(adapter, "open").mockImplementation(async (...args) => {
+      await new Promise<void>((resolve) => { release = resolve; });
+      return open(...args);
+    });
+    rerender(<HwpWorkspace adapter={adapter} document={{ bytes: new Uint8Array([2]) }} onAiRequest={async () => []} enableEditing handleRef={ref} />);
+    expect(core.caret.get()?.kind).toBe("body");
+    await refusesText(ws);
+    expect(adapter.applied).toEqual([]);
+    await act(async () => { release(); });
+    expect(core.caret.get()).toBeNull();
+  });
+});

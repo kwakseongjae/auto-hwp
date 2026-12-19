@@ -130,6 +130,27 @@ can return a `FocusTarget` (`kind: "cell"` or `"paragraph"`) to supply the host'
 without falling back. Explicit `focusNext()` always uses document order. See the
 [embed guide](../../docs/EMBED-GUIDE.md#주소로-캐럿-지정과-tab-이동-507) for nested addresses and callbacks.
 
+### Editing text with WorkspaceHandle (#675)
+
+Use the active glyph caret or first await a successful `focusParagraph` or `focusCell`. Each method
+returns `Promise<boolean>` and uses the same caret commands, edit policy (`editable`, `onBeforeApply`)
+and undo history as keyboard input. A missing caret, read-only document, disabled editing, pending
+open, IME composition, in-place editor or rejected edit resolves to `false`. Empty input is ignored.
+
+| Method | Body paragraph | Table cell |
+|---|---|---|
+| `insertText(text: string)` | Type at the caret or replace the selection. | Same. Use `insertText("\n")` for cell Enter. |
+| `pasteText(text: string)` | Insert plain text or replace the selection. Line breaks stay within the paragraph. | Each line break starts another paragraph in the same cell. |
+| `splitParagraph()` | Delete any selection, split and move to offset 0 of the next paragraph in one undo step. | Returns `false` and leaves the caret in place. |
+
+`pasteText` converts CRLF and CR to LF. A cell with one line still accepts multiple lines.
+For a single-line field, replace line breaks **before** calling the handle so the caret follows
+the text actually inserted.
+
+```ts
+await ws.current?.pasteText(text.replace(/\r\n?|\n/g, " "));
+```
+
 Each feature is also an **individually importable** component driving a single
 [editor-core](../editor-core) command — you can compose them WITHOUT `HwpWorkspace`:
 

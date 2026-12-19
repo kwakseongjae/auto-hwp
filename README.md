@@ -149,6 +149,19 @@ await ws.current?.focusNext(); // 읽는 순서의 다음 편집 가능 자리; 
 `tabNavigation`은 기본 꺼짐입니다. 켜면 Tab / Shift+Tab으로 이동하며 IME 조합 중에는 가로채지 않습니다.
 끝에서 돌려면 `focusNext(1, { wrap: true })`, 호스트 순서는 `onTabNavigate`를 씁니다([사용법](./docs/EMBED-GUIDE.md#주소로-캐럿-지정과-tab-이동-507)).
 
+글자 캐럿이 있으면 다음 `WorkspaceHandle` 메서드로 편집할 수 있습니다. 주소로 이동할 때는 먼저 `await`로 이동 성공을 확인하세요.
+
+| 메서드 (`Promise<boolean>`) | 본문 | 표 셀 |
+|---|---|---|
+| `insertText(text)` | 캐럿에 입력하거나 선택 범위를 대체합니다. | 같은 방식으로 입력합니다. 셀 안의 Enter는 `insertText("\n")`입니다. |
+| `pasteText(text)` | 평문을 붙입니다. 줄바꿈은 같은 문단 안에 남습니다. | 줄바꿈마다 셀 안에 새 문단이 생깁니다. |
+| `splitParagraph()` | 선택 범위를 지우고 문단을 나눕니다. 캐럿은 다음 문단 맨 앞으로 갑니다. | `false`를 반환하고 캐럿은 그대로입니다. |
+
+세 명령은 키 입력과 같은 편집 정책과 실행취소 기록을 사용합니다. 캐럿이 없거나 읽기 전용, 문서 열기 중,
+IME 조합 중, 제자리 편집 중이거나 `onBeforeApply`가 거절하면 `false`를 반환합니다.
+`pasteText`는 CRLF와 CR을 LF로 통일합니다. **한 줄만 받는 셀**이라면 호출 전에
+`await ws.current?.pasteText(text.replace(/\r\n?|\n/g, " "))`처럼 줄바꿈을 공백으로 바꾸세요.
+
 ### AI 호출은 내 서버를 거칩니다 (BYOK)
 
 위 `askAi`가 부르는 `/api/hwp-edit`은 우리 서버가 아니라 직접 띄운 서버입니다. 어떤 모델을 부를지, 키를 어디에 두고

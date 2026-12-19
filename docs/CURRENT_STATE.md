@@ -1,5 +1,9 @@
 # CURRENT STATE — 단일 복원 지점
 
+- 2026-12-19 · **#675 WorkspaceHandle 글자 입력** (`feat/675-handle-text`).
+  · 기존 CaretRouter에 insertText·pasteText·splitParagraph를 위임하고 문서 교체 중 이전 캐럿이 남는 구간을 차단했다. splitParagraph는 본문 전용, 한 줄 셀은 호스트가 개행을 공백으로 바꿔 붙인다.
+  · React 520건(신규 17건)·editor-core 310건·빌드·공개 타입 사용 검사·i18n 통과. React typecheck는 기존 테스트 5개 파일 오류 16건 그대로다. 전체 릴리스 검증은 미실행. 다음은 리드 검토와 커밋이다.
+
 - 2026-12-19 · **#674 표 편집 평가 v1** (`feat/674-table-mastery` · 0.0.30).
   · 공개 합성 HWPX 20개와 문항 100개, 모의 응답 두 벌 생성. F10~F12는 긴 셀을 나눠 둘째 쪽에서 머리 글자를 확인했다.
   · 발행 WASM·AI 프로토콜로 무편집 20/20, 정답 100/100, 허용 밖 변경 0건·0칸. 고의 오류 6건은 스키마 1·대상 2·구조 1·조판 1·재개방 1로 판정했다.
