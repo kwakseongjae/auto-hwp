@@ -1,0 +1,147 @@
+{
+  "version": 1,
+  "origin": "synthetic",
+  "redistribution_allowed": true,
+  "forms": [
+    {
+      "id": "F01",
+      "kind": "simple",
+      "title": "독서 신청표",
+      "path": "forms/F01.hwpx",
+      "source_sha256": "944eae24dae88e94077ed4d0aeace6ca5425b1a8454f87b7c36c60758336edcc"
+    },
+    {
+      "id": "F02",
+      "kind": "simple",
+      "title": "물품 수령표",
+      "path": "forms/F02.hwpx",
+      "source_sha256": "38553484217daf8f2c834438d49f01cd7b63283bfbf587f7319e50ec6c618667"
+    },
+    {
+      "id": "F03",
+      "kind": "simple",
+      "title": "교대 기록표",
+      "path": "forms/F03.hwpx",
+      "source_sha256": "321b86b93ef90a1ec99f47bca0c1485dee969a42f970a304115d215d3d5103ca"
+    },
+    {
+      "id": "F04",
+      "kind": "merged",
+      "title": "준비 예산표",
+      "path": "forms/F04.hwpx",
+      "source_sha256": "dfd82c33e922320a2ecf858adde8b46df5cab598d59acedbd30407480230aef1"
+    },
+    {
+      "id": "F05",
+      "kind": "merged",
+      "title": "작업 일정표",
+      "path": "forms/F05.hwpx",
+      "source_sha256": "5f469e02968681ff267160afb497028c3f4467d27ea34067b16c21b64aa996d3"
+    },
+    {
+      "id": "F06",
+      "kind": "merged",
+      "title": "작품 평가표",
+      "path": "forms/F06.hwpx",
+      "source_sha256": "d6e1e942c84a0d437be685512b6f9c9a42853feb020c5a031b8cc8593c812ff6"
+    },
+    {
+      "id": "F07",
+      "kind": "nested",
+      "title": "재료 배치표",
+      "path": "forms/F07.hwpx",
+      "source_sha256": "27a28aae17f21c6a230f7e697d69836feb823af117adbddcacb994de563526b4"
+    },
+    {
+      "id": "F08",
+      "kind": "nested",
+      "title": "공정 이력표",
+      "path": "forms/F08.hwpx",
+      "source_sha256": "b2a8913e1931d1bdbf5a4751440fd6dd6cac89baedfd313c06ec202b1e775120"
+    },
+    {
+      "id": "F09",
+      "kind": "nested",
+      "title": "부품 원가표",
+      "path": "forms/F09.hwpx",
+      "source_sha256": "4379fc4fdfbce48783df35aedbe2dcf9ebb78c4f4795a733910f616e757efd51"
+    },
+    {
+      "id": "F10",
+      "kind": "paged",
+      "title": "대여 목록",
+      "path": "forms/F10.hwpx",
+      "source_sha256": "041ceb6432e235c6e266fdf38f6dea0e91a4eebf5077e35337d6c4ee9f6b1dbe"
+    },
+    {
+      "id": "F11",
+      "kind": "paged",
+      "title": "재고 목록",
+      "path": "forms/F11.hwpx",
+      "source_sha256": "07c0ec026ba8979893837cc3eb659532c0d7b94ef7c325325bb7ba4d4e4ce9bd"
+    },
+    {
+      "id": "F12",
+      "kind": "paged",
+      "title": "정산 기록표",
+      "path": "forms/F12.hwpx",
+      "source_sha256": "e45c19a40436a47874056ff82ed348a6cc1deb0e6fedd204620b4421ff457521"
+    },
+    {
+      "id": "F13",
+      "kind": "checkbox",
+      "title": "참여 선택표",
+      "path": "forms/F13.hwpx",
+      "source_sha256": "b17d4caa7eca05762359954012ec408013ecefd9b596fc7c77fba399cdf9ce17"
+    },
+    {
+      "id": "F14",
+      "kind": "checkbox",
+      "title": "방식 설문표",
+      "path": "forms/F14.hwpx",
+      "source_sha256": "92dcb43d4c576dd20e86b2c436313a805a0a2612450405e4f82b19a11c501779"
+    },
+    {
+      "id": "F15",
+      "kind": "typography",
+      "title": "관찰 요약표",
+      "path": "forms/F15.hwpx",
+      "source_sha256": "05f19fc75d39ea87ec21851922d9476d01a748f9c95bc71a9a4ba158e18ac3d1"
+    },
+    {
+      "id": "F16",
+      "kind": "typography",
+      "title": "품목 확인표",
+      "path": "forms/F16.hwpx",
+      "source_sha256": "9d9a25ac65d8c34c939b621db13d012d804ec7fa3832971387354cff8bf87c6a"
+    },
+    {
+      "id": "F17",
+      "kind": "typography",
+      "title": "활동 실적표",
+      "path": "forms/F17.hwpx",
+      "source_sha256": "ad84718957bfb6470068483d79feb3cf0acfea32268d06fdc433017a18631048"
+    },
+    {
+      "id": "F18",
+      "kind": "picture",
+      "title": "도형 분류표",
+      "path": "forms/F18.hwpx",
+      "source_sha256": "6da265d28f26836ef748a5179ec75db52305a511424a31170a19a730b9b0cf41"
+    },
+    {
+      "id": "F19",
+      "kind": "picture",
+      "title": "검사 확인표",
+      "path": "forms/F19.hwpx",
+      "source_sha256": "59992f25028bf4a5efa06148a1d4a7b67e14f1acd230d62b7e381d1f941582c3"
+    },
+    {
+      "id": "F20",
+      "kind": "picture",
+      "title": "장비 대장",
+      "path": "forms/F20.hwpx",
+      "source_sha256": "8d345a961cb7487f57a34cdab679efa7a92217ce554e201a5269901bf5bf0c5c"
+    }
+  ]
+}
