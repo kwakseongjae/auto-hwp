@@ -911,6 +911,27 @@ impl HwpDoc {
             .map_err(|e| js_err("serialize", &e.to_string()))
     }
 
+    #[wasm_bindgen(js_name = historyDepths)]
+    pub fn history_depths(&self) -> Result<String, JsValue> {
+        let (undo, redo) = self
+            .session
+            .doc
+            .as_ref()
+            .ok_or_else(|| js_err("no_document", "no document open"))?
+            .history_depths();
+        Ok(format!("{{\"undo\":{undo},\"redo\":{redo}}}"))
+    }
+
+    #[wasm_bindgen(js_name = clearRedo)]
+    pub fn clear_redo(&mut self) -> Result<(), JsValue> {
+        self.session
+            .doc
+            .as_mut()
+            .ok_or_else(|| js_err("no_document", "no document open"))?
+            .clear_redo()
+            .map_err(|e| js_err("history_group", &e.to_string()))
+    }
+
     /// Apply one Intent-JSON envelope (schema v0, issue 008) via the SAME op-bus the desktop uses
     /// ([`hwp_mcp::apply_intent_json`]) — Propose/Commit/Undo/Redo and every edit variant included.
     /// Returns a JSON `Outcome` (`{kind, …}`). Throws a `{code, message}` error on a bad envelope or a

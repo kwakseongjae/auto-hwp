@@ -711,3 +711,8 @@ export interface UndoStats {
   snapshots: number;
   bytes: number;
 }
+
+export interface HistoryDepths {
+  undo: number;
+  redo: number;
+}

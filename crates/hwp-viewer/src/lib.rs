@@ -1187,6 +1187,29 @@ fn redo(sess: tauri::State<'_, SharedSession>) -> Result<u32, String> {
     Ok(pages(&mut s))
 }
 
+#[tauri::command]
+fn history_step(sess: tauri::State<'_, SharedSession>, redo: bool) -> Result<bool, String> {
+    let mut s = sess.lock().map_err(|_| "session poisoned")?;
+    let doc = s.doc.as_mut().ok_or("no document open")?;
+    Ok(if redo { doc.redo() } else { doc.undo() })
+}
+
+#[tauri::command]
+fn clear_redo(sess: tauri::State<'_, SharedSession>) -> Result<(), String> {
+    let mut s = sess.lock().map_err(|_| "session poisoned")?;
+    s.doc
+        .as_mut()
+        .ok_or("no document open")?
+        .clear_redo()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn history_depths(sess: tauri::State<'_, SharedSession>) -> Result<(usize, usize), String> {
+    let s = sess.lock().map_err(|_| "session poisoned")?;
+    Ok(s.doc.as_ref().ok_or("no document open")?.history_depths())
+}
+
 // ---- FIND / REPLACE (typed Intent lane; same op-bus core as the MCP `find_text`/`replace_text`) ----
 
 /// One search hit crossing the Tauri boundary (mirror of `hwp_mcp::FindMatch`). `node`/`start`/`len`
@@ -2514,6 +2537,9 @@ pub fn run() {
             apply_insert_image,
             undo,
             redo,
+            history_step,
+            clear_redo,
+            history_depths,
             find_text,
             replace_text,
             hit_test,

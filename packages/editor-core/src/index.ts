@@ -136,6 +136,7 @@ export type {
   HwpxExportOptions,
   PageUsage,
   UndoStats,
+  HistoryDepths,
   AgentEvent,
   AiRequestOptions,
   Anchor,

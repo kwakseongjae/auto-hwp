@@ -403,6 +403,12 @@ export class HwpDoc {
   undoStats() {
     return this.#call((r) => JSON.parse(r.undoStats()));
   }
+  historyDepths() {
+    return this.#call((r) => JSON.parse(r.historyDepths()));
+  }
+  clearRedo() {
+    return this.#call((r) => r.clearRedo());
+  }
   undo() {
     return this.#call((r) => r.undo());
   }

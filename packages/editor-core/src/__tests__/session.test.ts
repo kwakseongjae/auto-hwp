@@ -5,6 +5,48 @@ import type { Intent, OpenResult } from "../types";
 import { MockAdapter } from "./mockAdapter";
 
 describe("DocSession — lifecycle / undo / font (issue 026)", () => {
+  it("keeps history when the adapter refuses a step and clears redo after undo", async () => {
+    class HistoryAdapter extends MockAdapter {
+      undoCount = 0;
+      redoCount = 0;
+      refuse = false;
+      override async applyIntent(intent: Intent) {
+        const result = await super.applyIntent(intent);
+        this.undoCount++;
+        this.redoCount = 0;
+        return result;
+      }
+      override async undo() {
+        if (this.refuse || !this.undoCount) return false;
+        this.undoCount--;
+        this.redoCount++;
+        return true;
+      }
+      override async redo() {
+        if (this.refuse || !this.redoCount) return false;
+        this.redoCount--;
+        this.undoCount++;
+        return true;
+      }
+      async clearRedo() { this.redoCount = 0; }
+      async historyDepths() { return { undo: this.undoCount, redo: this.redoCount }; }
+    }
+    const adapter = new HistoryAdapter({ pages: 1 });
+    const session = new DocSession(adapter);
+    await session.open(new Uint8Array([1]), "test.hwpx");
+    await session.applyBatch([{ intent: "SetParagraphText", section: 0, block: 0, text: "a" }]);
+    adapter.refuse = true;
+    expect(await session.undo()).toBe(false);
+    expect(await session.historyDepths()).toEqual({ undoBatches: 1, redoBatches: 0, engine: { undo: 1, redo: 0 } });
+    adapter.refuse = false;
+    expect(await session.undo()).toBe(true);
+    adapter.refuse = true;
+    expect(await session.redo()).toBe(false);
+    adapter.refuse = false;
+    expect(await session.clearRedo()).toBe(true);
+    expect(await session.redo()).toBe(false);
+    expect(await session.historyDepths()).toEqual({ undoBatches: 0, redoBatches: 0, engine: { undo: 0, redo: 0 } });
+  });
   it("open sets meta, resets stacks, and emits docChange + layoutInvalidated", async () => {
     const s = new DocSession(new MockAdapter({ pages: 3 }));
     const seen: (OpenResult | null)[] = [];

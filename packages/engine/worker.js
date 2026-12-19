@@ -64,6 +64,8 @@ const METHODS = new Set([
   'applyIntents',
   'setUndoLimits',
   'undoStats',
+  'historyDepths',
+  'clearRedo',
   'undo',
   'redo',
   'registerFont',

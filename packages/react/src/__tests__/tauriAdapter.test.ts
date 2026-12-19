@@ -257,11 +257,11 @@ describe("TauriAdapter — run reads + edit intents (issue 043)", () => {
   });
 
   it("undo / redo resolve true and call the undo/redo commands", async () => {
-    const { invoke, calls } = mockInvoke({ undo: 8, redo: 9 });
+    const { invoke, calls } = mockInvoke({ history_step: true });
     const a = new TauriAdapter({ invoke });
     expect(await a.undo()).toBe(true);
     expect(await a.redo()).toBe(true);
-    expect(calls.map((c) => c.cmd)).toEqual(["undo", "redo"]);
+    expect(calls.filter((c) => c.cmd === "history_step").map((c) => c.args)).toEqual([{ redo: false }, { redo: true }]);
   });
 });
 
