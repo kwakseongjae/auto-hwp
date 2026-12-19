@@ -38,6 +38,14 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ## [Unreleased]
 
+---
+
+## [0.0.30] — 2026-12-19
+
+4패키지(`@auto-hwp/engine` · `editor-core` · `ai-protocol` · `react`) lockstep. **파괴 변경으로 기록할 것 없음** — 더하기 둘(#661 · #662)과
+고침 하나(#667). 그리기 IR 스키마(3)는 그대로다. 편집 명령은 기본 허용 19종과 `precondition` 생략 시 동작이 그대로이고,
+`@auto-hwp/ai-protocol` 의 응답 검증기가 Rust 생성본으로 바뀌어 잘못된 필드를 `onDrop` 으로 알린다.
+
 ### 추가
 
 - **Intent v0 (#662)** — 편집마다 `precondition`으로 revision·대상 ID·현재 값을 검사할 수 있다.
@@ -49,6 +57,15 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
   *(EN — Optional edit preconditions, typed cell merge/split and Rust-generated AI signatures and validation. The presets allow 19 or 28 edits. Hosts can select from all 37 edits.)*
 
 - #661 읽기 전용 `HwpDoc.formIR()`로 병합·중첩 표와 칸별 서식을 JSON 또는 HTML로 읽을 수 있다. / Read merged and nested tables with cell styles as HwpFormIR v1 JSON or derived HTML.
+
+### 고침 (Fixed)
+
+- **큰 음수 자간 + 장평 축소 런의 글자 간격을 한컴대로 (#667).** 장평 100% 미만과 큰 음수 자간(예: 15pt · 80% · −31%)이 함께인 런은
+  자간을 글자 크기가 아니라 장평을 적용한 글자 폭 기준으로 줄여 글리프가 겹치지 않는다(한컴 PDF 표본 다섯과 일치). 비례 폭 글자는
+  그 글자의 스크립트 슬롯 장평 × (1 + 자간) ≤ 0.75 일 때만이고, ㎡(U+33A1)는 전각으로 본다. 오른쪽 정렬 문단은 끝 공백 · 마지막 음수
+  간격을 정렬 폭에서 빼고, 본문 캐럿 · 히트는 정렬을 타지 않는 실제 전진 폭을 쓴다. 조판 오라클 82문서 단위 후퇴 0.
+  *(EN — Fixed: runs with condensed width and large negative letter spacing now tighten by the scaled glyph width, matching Hancom and
+  removing glyph overlap; right-aligned body carets and hit-testing use the true advance. No document-level regression on the 82-document oracle.)*
 
 ---
 
