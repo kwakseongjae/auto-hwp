@@ -1,0 +1,11 @@
+{
+  "name": "table-mastery-v1",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@auto-hwp/ai-protocol": "0.0.30",
+    "@auto-hwp/engine": "0.0.30",
+    "@xmldom/xmldom": "^0.9.8",
+    "fflate": "0.8.2"
+  }
+}
