@@ -372,13 +372,24 @@ fn para_min_line_height(p: &Paragraph, doc: &SemanticDoc) -> i32 {
 
 /// Visual flow order and host-anchor relationships for a section's blocks.
 ///
-/// HWPX emits `<hp:tbl>` blocks before their enclosing host `<hp:p>`. When a host paragraph owns
-/// BOTH inline content (an inline `treatAsChar="1"` table or visible text) AND an anchored
-/// `TOP_AND_BOTTOM` `vertRelTo="PARA"` table whose positive `vertOffset` clears the inline line,
-/// Hancom lays the inline content first at `para_top` and starts the anchored table below it at
-/// `para_top + vertOffset`. `SectionFlowPlan` provides that visual order without mutating
-/// `Section.blocks` (preserving `src_span`, serialization, `FormIR`, and block indices), shared
-/// across all six pagination walks and [`section_page_breaks`] (LOCKSTEP).
+/// HWPX emits `<hp:tbl>` blocks before their enclosing host `<hp:p>`. When a section-level host
+/// paragraph owns BOTH an inline `treatAsChar="1"` table AND an anchored `TOP_AND_BOTTOM`
+/// `vertRelTo="PARA"` table with `vertOffset > 0`, Hancom lays the inline content first at
+/// `para_top` and starts the anchored table below it at `para_top + vertOffset`. `SectionFlowPlan`
+/// provides that visual order without mutating `Section.blocks` (preserving `src_span`,
+/// serialization, `FormIR`, and block indices), shared across all six pagination walks,
+/// [`section_page_breaks`], and HTML export ([`section_flow_order`]).
+///
+/// **Intentional rule split (section body vs table cell)**:
+/// - At **section level** (`SectionFlowPlan`), a text-only host paragraph (visible text + anchored
+///   table with `vertOffset > 0`, but NO inline `treatAsChar="1"` table) intentionally keeps the
+///   legacy `table → text` order. Deferring text-only hosts at section level shifts a public
+///   oracle corpus table down by 2,495 HU and exposes missing mid-row cell splitting (5→6 pages),
+///   regressing the locked `oracle-sweep` page-count baseline; section-level text-only deferral
+///   will land together with mid-row cell splitting.
+/// - Inside **table cells** ([`cell_layout_steps`] / [`cell_flow_order`]), both inline-table hosts
+///   and text-only hosts (`vertOffset >= para_min_line_height`) defer the anchored table (`text →
+///   table`) safely without affecting section-level pagination.
 #[derive(Clone, Debug)]
 pub(crate) struct SectionFlowPlan {
     order: Vec<usize>,
@@ -511,6 +522,13 @@ impl SectionFlowPlan {
     pub(crate) fn flow_pos(&self, blk: usize) -> usize {
         self.flow_pos.get(blk).copied().unwrap_or(blk)
     }
+}
+
+/// Visual block order for a section's top-level `blocks`, matching [`NaiveLayout`] and
+/// [`place_doc`] (`SectionFlowPlan`). Used by non-paginating consumers such as HTML export so they
+/// emit blocks in the same visual order without mutating `Section.blocks`.
+pub fn section_flow_order(sec: &Section) -> Vec<usize> {
+    SectionFlowPlan::of(sec).order().to_vec()
 }
 
 /// Host paragraph anchor origin tracked across all six pagination walks so a deferred
@@ -1823,6 +1841,114 @@ pub(crate) struct CellBlockPlacement {
     pub table_bottom_margin: f64,
 }
 
+struct CellHostPartition {
+    host: usize,
+    before: Vec<usize>,
+    after: Vec<(usize, i32)>,
+    has_text: bool,
+}
+
+/// Partition a contiguous `[i..h)` HWPX table run before host paragraph `blocks[h]` inside a table
+/// cell. Returns `None` when no table is deferred.
+///
+/// **Intentional rule split vs [`SectionFlowPlan`]**: inside table cells, BOTH inline-table hosts
+/// (`vertOffset > 0`) AND text-only host paragraphs (`vertOffset >= para_min_line_height`) defer
+/// anchored `TOP_AND_BOTTOM` `vertRelTo="PARA"` tables below the host line (`text → table`). At
+/// section level, text-only hosts intentionally remain in legacy `table → text` order until
+/// mid-row cell splitting lands (preserving the locked public oracle page-count baseline).
+fn partition_cell_host_tables(
+    blocks: &[Block],
+    i: usize,
+    doc: &SemanticDoc,
+) -> Option<CellHostPartition> {
+    if !matches!(&blocks[i], Block::Table(t) if t.src_span.is_some()) {
+        return None;
+    }
+    let n = blocks.len();
+    let mut h = i;
+    while h < n && matches!(&blocks[h], Block::Table(t) if t.src_span.is_some()) {
+        h += 1;
+    }
+    if h >= n {
+        return None;
+    }
+    let Block::Paragraph(host) = &blocks[h] else {
+        return None;
+    };
+    let has_text = !host.is_table_anchor;
+    let has_inline_table = (i..h).any(|k| {
+        matches!(
+            &blocks[k],
+            Block::Table(t)
+                if !table_floats_over_text(t)
+                    && t.para_anchor_vert_offset.is_none()
+        )
+    });
+    let text_min = para_min_line_height(host, doc);
+    let mut before = Vec::new();
+    let mut after: Vec<(usize, i32)> = Vec::new();
+    for (k, blk) in blocks.iter().enumerate().take(h).skip(i) {
+        let defer = match blk {
+            Block::Table(t) if !table_floats_over_text(t) => {
+                t.para_anchor_vert_offset.filter(|&v| {
+                    if has_inline_table {
+                        v > 0
+                    } else if has_text {
+                        v >= text_min
+                    } else {
+                        false
+                    }
+                })
+            }
+            _ => None,
+        };
+        if let Some(voff) = defer {
+            after.push((k, voff));
+        } else {
+            before.push(k);
+        }
+    }
+    if after.is_empty() {
+        return None;
+    }
+    after.sort_by_key(|&(_, voff)| voff);
+    Some(CellHostPartition {
+        host: h,
+        before,
+        after,
+        has_text,
+    })
+}
+
+/// Visual block order for a table cell's `blocks`, sharing the exact deferral rule of
+/// [`cell_layout_steps`]. Used by non-paginating consumers such as HTML export.
+pub fn cell_flow_order(blocks: &[Block], doc: &SemanticDoc) -> Vec<usize> {
+    let any_offset = blocks.iter().any(|b| {
+        matches!(
+            b,
+            Block::Table(t) if t.para_anchor_vert_offset.is_some_and(|v| v > 0)
+        )
+    });
+    let n = blocks.len();
+    if !any_offset {
+        return (0..n).collect();
+    }
+    let mut order = Vec::with_capacity(n);
+    let mut i = 0;
+    while i < n {
+        if let Some(part) = partition_cell_host_tables(blocks, i, doc) {
+            order.extend(part.before);
+            order.push(part.host);
+            order.extend(part.after.into_iter().map(|(k, _)| k));
+            i = part.host + 1;
+            continue;
+        }
+        order.push(i);
+        i += 1;
+    }
+    order
+}
+
 /// Visual layout steps + total content height for a cell's `blocks`.
 pub(crate) fn cell_layout_steps(
     blocks: &[Block],
@@ -1860,100 +1986,70 @@ pub(crate) fn cell_layout_steps(
     let mut i = 0;
     while i < n {
         // An HWPX cell paragraph emits its nested tables immediately before itself: `[Table..., Para]`.
-        if matches!(&blocks[i], Block::Table(t) if t.src_span.is_some()) {
-            let mut h = i;
-            while h < n && matches!(&blocks[h], Block::Table(t) if t.src_span.is_some()) {
-                h += 1;
+        if let Some(CellHostPartition {
+            host: h,
+            before,
+            after,
+            has_text,
+        }) = partition_cell_host_tables(blocks, i, doc)
+        {
+            let para_top = vy;
+            for &k in &before {
+                let adv = cell_block_advance(blocks, k, doc, width, fonts);
+                let (tm, bm) = cell_table_host_margins(blocks, k);
+                steps.push(CellBlockPlacement {
+                    index: k,
+                    anchored_y: None,
+                    advance: adv,
+                    table_top_margin: tm,
+                    table_bottom_margin: bm,
+                });
+                vy += adv;
             }
-            if h < n {
-                if let Block::Paragraph(host) = &blocks[h] {
-                    let has_text = !host.is_table_anchor;
-                    let has_inline_table = (i..h).any(|k| {
-                        matches!(
-                            &blocks[k],
-                            Block::Table(t)
-                                if !table_floats_over_text(t)
-                                    && t.para_anchor_vert_offset.is_none()
-                        )
-                    });
-                    let text_min = para_min_line_height(host, doc);
-                    let mut before = Vec::new();
-                    let mut after: Vec<(usize, i32)> = Vec::new();
-                    for (k, blk) in blocks.iter().enumerate().take(h).skip(i) {
-                        let defer = match blk {
-                            Block::Table(t) if !table_floats_over_text(t) => {
-                                t.para_anchor_vert_offset.filter(|&v| {
-                                    if has_inline_table {
-                                        v > 0
-                                    } else if has_text {
-                                        v >= text_min
-                                    } else {
-                                        false
-                                    }
-                                })
-                            }
-                            _ => None,
-                        };
-                        if let Some(voff) = defer {
-                            after.push((k, voff));
-                        } else {
-                            before.push(k);
-                        }
-                    }
-                    if !after.is_empty() {
-                        after.sort_by_key(|&(_, voff)| voff);
-                        let para_top = vy;
-                        for &k in &before {
-                            let adv = cell_block_advance(blocks, k, doc, width, fonts);
-                            let (tm, bm) = cell_table_host_margins(blocks, k);
-                            steps.push(CellBlockPlacement {
-                                index: k,
-                                anchored_y: None,
-                                advance: adv,
-                                table_top_margin: tm,
-                                table_bottom_margin: bm,
-                            });
-                            vy += adv;
-                        }
-                        let host_adv = cell_block_advance(blocks, h, doc, width, fonts);
-                        let host_box_bottom = if has_text {
-                            let (h_part, _) = cell_paragraph_height_parts(host, doc, width, fonts);
-                            vy + h_part
-                        } else {
-                            vy
-                        };
-                        steps.push(CellBlockPlacement {
-                            index: h,
-                            anchored_y: None,
-                            advance: host_adv,
-                            table_top_margin: 0.0,
-                            table_bottom_margin: 0.0,
-                        });
-                        let mut inline_bottom = host_box_bottom;
-                        vy += host_adv;
-                        for &(k, voff) in &after {
-                            let Block::Table(t) = &blocks[k] else {
-                                continue;
-                            };
-                            let tm = t.outer_margin_top.max(0) as f64;
-                            let bm = t.outer_margin_bottom.max(0) as f64;
-                            let tbl_adv = table_height(t, width, doc, fonts) + tm + bm;
-                            let outer_top = (para_top + voff as f64).max(inline_bottom);
-                            steps.push(CellBlockPlacement {
-                                index: k,
-                                anchored_y: Some(outer_top),
-                                advance: tbl_adv,
-                                table_top_margin: tm,
-                                table_bottom_margin: bm,
-                            });
-                            inline_bottom = outer_top + tbl_adv;
-                            vy = vy.max(inline_bottom);
-                        }
-                        i = h + 1;
-                        continue;
-                    }
-                }
+            let host_adv = cell_block_advance(blocks, h, doc, width, fonts);
+            let host_box_bottom = if has_text {
+                let (h_part, _) = cell_paragraph_height_parts(
+                    match &blocks[h] {
+                        Block::Paragraph(p) => p,
+                        _ => unreachable!("partition_cell_host_tables guarantees Paragraph"),
+                    },
+                    doc,
+                    width,
+                    fonts,
+                );
+                vy + h_part
+            } else {
+                vy
+            };
+            steps.push(CellBlockPlacement {
+                index: h,
+                anchored_y: None,
+                advance: host_adv,
+                table_top_margin: 0.0,
+                table_bottom_margin: 0.0,
+            });
+            let mut inline_bottom = host_box_bottom;
+            vy += host_adv;
+            for &(k, voff) in &after {
+                let Block::Table(t) = &blocks[k] else {
+                    continue;
+                };
+                let tm = t.outer_margin_top.max(0) as f64;
+                let bm = t.outer_margin_bottom.max(0) as f64;
+                let tbl_adv = table_height(t, width, doc, fonts) + tm + bm;
+                let outer_top = (para_top + voff as f64).max(inline_bottom);
+                steps.push(CellBlockPlacement {
+                    index: k,
+                    anchored_y: Some(outer_top),
+                    advance: tbl_adv,
+                    table_top_margin: tm,
+                    table_bottom_margin: bm,
+                });
+                inline_bottom = outer_top + tbl_adv;
+                vy = vy.max(inline_bottom);
             }
+            i = h + 1;
+            continue;
         }
         let adv = cell_block_advance(blocks, i, doc, width, fonts);
         let (tm, bm) = cell_table_host_margins(blocks, i);

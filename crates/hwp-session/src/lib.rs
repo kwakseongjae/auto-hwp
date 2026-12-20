@@ -2646,9 +2646,66 @@ pub fn block_style_path(doc: &SemanticDoc, section: usize, path: &[CellAddrDto])
 /// Project the LIVE document to a self-contained HTML string via the JSX(content)/CSS(design) path:
 /// `hwp_jsx::emit` → `hwp_export::emit_html`. Byte-identical to the CLI `export-html` and the in-app
 /// HTML preview. `title` = the browser/document title (e.g. the file stem), or `None`.
+///
+/// When a section or table cell contains a `TOP_AND_BOTTOM` `vertRelTo="PARA"` (`vertOffset > 0`)
+/// anchored table that `hwp-typeset` (`section_flow_order` / `cell_flow_order`) visually orders
+/// after inline host content, blocks are projected in that visual flow order on a temporary copy
+/// without mutating the live `SemanticDoc` (preserving `Section.blocks` / `Cell.blocks` indices
+/// and `hwp-jsx` round-trip invariants).
 pub fn emit_html(doc: &SemanticDoc, title: Option<String>) -> String {
-    let proj = hwp_jsx::emit(doc);
+    let proj = if doc_has_para_anchor_offset(doc) {
+        let mut ordered = doc.clone();
+        for sec in &mut ordered.sections {
+            let order = hwp_typeset::section_flow_order(sec);
+            reorder_blocks_for_html(&mut sec.blocks, order, doc);
+        }
+        hwp_jsx::emit(&ordered)
+    } else {
+        hwp_jsx::emit(doc)
+    };
     hwp_export::emit_html(&proj, &hwp_export::HtmlOptions { title })
+}
+
+fn blocks_have_para_anchor_offset(blocks: &[hwp_model::document::Block]) -> bool {
+    blocks.iter().any(|b| match b {
+        hwp_model::document::Block::Table(t) => {
+            t.para_anchor_vert_offset.is_some_and(|v| v > 0)
+                || t.cells
+                    .iter()
+                    .any(|c| blocks_have_para_anchor_offset(&c.blocks))
+        }
+        hwp_model::document::Block::Paragraph(_) => false,
+    })
+}
+
+fn doc_has_para_anchor_offset(doc: &SemanticDoc) -> bool {
+    doc.sections
+        .iter()
+        .any(|s| blocks_have_para_anchor_offset(&s.blocks))
+}
+
+fn reorder_blocks_for_html(
+    blocks: &mut Vec<hwp_model::document::Block>,
+    order: Vec<usize>,
+    doc: &SemanticDoc,
+) {
+    if order.len() == blocks.len() && order.iter().enumerate().any(|(pos, &idx)| pos != idx) {
+        let mut slots: Vec<Option<hwp_model::document::Block>> =
+            blocks.drain(..).map(Some).collect();
+        for idx in order {
+            if let Some(b) = slots[idx].take() {
+                blocks.push(b);
+            }
+        }
+    }
+    for b in blocks.iter_mut() {
+        if let hwp_model::document::Block::Table(t) = b {
+            for c in &mut t.cells {
+                let cell_order = hwp_typeset::cell_flow_order(&c.blocks, doc);
+                reorder_blocks_for_html(&mut c.blocks, cell_order, doc);
+            }
+        }
+    }
 }
 
 /// Export the LIVE document to PDF bytes through OUR OWN engine (`place_doc` → PageLayerTree →
@@ -4865,5 +4922,112 @@ mod tests {
                 "범위 끝(문단 끝) 캐럿은 마지막 글자의 논리 x 오른쪽"
             );
         }
+    }
+
+    #[test]
+    fn emit_html_follows_para_anchored_table_visual_order() {
+        use hwp_model::prelude::*;
+        let mk_para = |text: &str, is_anchor: bool, span: Option<(usize, usize)>| {
+            Block::Paragraph(Paragraph {
+                para_shape: 0,
+                is_table_anchor: is_anchor,
+                runs: if text.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![Run {
+                        char_shape: 0,
+                        char_ref: None,
+                        content: vec![Inline::Text(text.into())],
+                    }]
+                },
+                source: span.map(|s| ParaSource {
+                    span: s,
+                    para_pr: None,
+                    style: None,
+                    id: None,
+                    simple: false,
+                    shape_edit_runs: None,
+                    text_zone: None,
+                }),
+                ..Paragraph::default()
+            })
+        };
+        let mk_tbl = |label: &str, span: (usize, usize), in_host_line: bool, voff: Option<i32>| {
+            let cell = Cell {
+                row: 0,
+                col: 0,
+                blocks: vec![mk_para(label, false, None)],
+                ..Cell::default()
+            };
+            Block::Table(Table {
+                rows: 1,
+                cols: 1,
+                cells: vec![cell],
+                in_host_line,
+                para_anchor_vert_offset: voff,
+                src_span: Some(span),
+                ..Table::default()
+            })
+        };
+
+        // 1. Section-level mixed host: XML order [big(voff=7306), hdr(inline), host] → HTML puts hdr before big.
+        // 2. Nested cell: XML order [nested(voff=1630), caption_para("셀캡션")] → HTML puts caption before nested.
+        let nested_tbl = mk_tbl("중첩내부", (100, 110), false, Some(1_630));
+        let outer_tbl = Block::Table(Table {
+            rows: 1,
+            cols: 1,
+            cells: vec![Cell {
+                row: 0,
+                col: 0,
+                blocks: vec![nested_tbl, mk_para("셀캡션", false, Some((90, 120)))],
+                ..Cell::default()
+            }],
+            in_host_line: true,
+            src_span: Some((20, 30)),
+            ..Table::default()
+        });
+        // 3. Section-level text-only host: XML order [text_only_tbl(voff=2500), "본문글"] → stays table before text.
+        let doc = SemanticDoc {
+            char_shapes: vec![CharShape::default()],
+            para_shapes: vec![ParaShape::default()],
+            sections: vec![Section {
+                blocks: vec![
+                    mk_tbl("큰본표", (10, 20), false, Some(7_306)),
+                    outer_tbl,
+                    mk_para("", true, Some((0, 40))),
+                    mk_tbl("단독표", (210, 220), false, Some(2_500)),
+                    mk_para("본문글", false, Some((200, 230))),
+                ],
+                ..Section::default()
+            }],
+            ..SemanticDoc::default()
+        };
+
+        let html = emit_html(&doc, None);
+        let pos_cap = html.find("셀캡션").expect("cell caption in html");
+        let pos_nested = html.find("중첩내부").expect("nested table in html");
+        let pos_big = html.find("큰본표").expect("big anchored table in html");
+        let pos_solo_tbl = html
+            .find("단독표")
+            .expect("text-only anchored table in html");
+        let pos_body_txt = html.find("본문글").expect("text-only host text in html");
+
+        assert!(
+            pos_cap < pos_nested,
+            "nested cell caption ({pos_cap}) must precede nested anchored table ({pos_nested})"
+        );
+        assert!(
+            pos_nested < pos_big,
+            "inline outer table ({pos_nested}) must precede deferred big table ({pos_big})"
+        );
+        assert!(
+            pos_solo_tbl < pos_body_txt,
+            "section text-only host keeps legacy table ({pos_solo_tbl}) before text ({pos_body_txt})"
+        );
+        // Live document block order must remain unmutated (XML order).
+        assert!(matches!(
+            &doc.sections[0].blocks[0],
+            Block::Table(t) if t.para_anchor_vert_offset == Some(7_306)
+        ));
     }
 }
