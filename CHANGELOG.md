@@ -40,6 +40,49 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ---
 
+## [0.0.32] — 2026-12-21
+
+4패키지(`@auto-hwp/engine` · `editor-core` · `ai-protocol` · `react`) lockstep. 고침 둘(#479 · #683). JS 표면과 그리기 IR 스키마(3)는 그대로다.
+파괴 변경은 Rust 크레이트를 구조체 리터럴로 쓰는 코드에만 있다(필드 둘).
+
+### 파괴 변경 (Breaking)
+
+- **`Cell.content_edited: bool` (#479) · `Table.para_anchor_vert_offset: Option<HwpUnit>` (#683) 필드가 늘었다.** 앞의 것은 편집 상태
+  표시, 뒤의 것은 그리기 전용(직렬화 안 함)이라 저장 파일 · JS 표면은 그대로다. 마이그레이션: `Cell` · `Table` 을 구조체 리터럴로
+  만드는 Rust 코드는 `content_edited: false` · `para_anchor_vert_offset: None` 을 적거나 `..Default::default()` 를 쓴다. Rust 크레이트 전용.
+  *(EN — Breaking: new fields `Cell.content_edited` (edit state) and `Table.para_anchor_vert_offset` (render-only, never serialized);
+  struct-literal constructors add `content_edited: false` / `para_anchor_vert_offset: None` or use `..Default::default()`. Rust only.)*
+
+### 추가 (Added)
+
+- Rust: `hwp_typeset::section_flow_order` · `cell_flow_order`(구역 · 칸 블록을 조판이 놓는 순서) · `Cell::any_dirty` · `own_dirty` ·
+  `content_dirty`(칸 편집 상태 판정)를 공개했다. / Rust: public layout-order helpers and cell edit-state predicates.
+
+### 고침 (Fixed)
+
+- **칸 안에 든 표(중첩 표)의 편집 · 지우기가 HWPX 저장에 남는다 (#479).** 중첩 표의 칸을 고친 뒤 같은 바깥 표의 다른 칸을 고치면
+  `toHwpx()` 로 저장한 파일에서 중첩 표 편집이 사라졌고, `DeleteNestedBlock` 으로 지운 중첩 표는 다시 열면 되살아났다. 이제 바뀐
+  중첩 표만 제자리에서 다시 쓰고(고치지 않은 칸 · 이웃 중첩 표 · 그 표를 품은 칸의 채움은 원본 바이트 그대로), 지운 중첩 블록은 저장 뒤에도
+  지워진 채로 남는다. 그 표를 품은 칸의 테두리 · 채움 참조(`borderFillIDRef`)는 바뀌지 않는다. 알려진 한계: 같은 칸의 문단과 중첩 표의
+  칸을 함께 고치면 중첩 표를 통째로 다시 쓴다(내용은 남고 원본 바이트 보존은 안 된다).
+  *(EN — Fixed: edits to cells of a nested table and nested-block deletions now survive `toHwpx()`. Only the changed nested table is
+  rewritten in place; untouched cells, sibling nested tables and the host cell's fill stay byte-identical.)*
+
+- **문단 기준 세로 위치가 있는 HWPX 표를 한컴처럼 호스트 문단의 다른 내용 뒤에 놓는다 (#683).** 위아래 배치(`textWrap="TOP_AND_BOTTOM"`) ·
+  `vertRelTo="PARA"` · 양수 `vertOffset` 인 표는 XML 에서 같은 문단의 다른 내용보다 앞에 적혀 있어도 한컴이 세로 위치대로 그 아래에
+  놓는다. 지금까지는 XML 순서대로 놓아, 본문에서는 여러 쪽짜리 표가 같은 문단의 글자처럼 취급한 머리 표보다 먼저 와 머리 표를 표 끝까지
+  밀어냈고, 칸 안에서는 표가 칸 제목 글 위에 그려지고 캐럿 · 클릭도 그 순서를 따랐다. 이제 본문은 같은 호스트 문단에 글자처럼 취급한 표가
+  함께 있을 때, 칸 안은 세로 위치가 문단의 줄 높이 이상일 때 앞 내용을 먼저 놓고 표를 `문단 위 + vertOffset` 과 앞 내용 끝 가운데 더
+  아래에서 시작한다. 쪽 나눔 · 다단 · 칸 높이 · 캐럿과 클릭 · `exportHtml` 이 같은 순서를 쓰고, 저장 순서와 블록 주소는 그대로다.
+  본문에서 글만 든 호스트 문단은 예전 순서를 지킨다 — 한 쪽보다 짧은 행을 쪽 끝에서 나누는 조판이 아직 없어 바꾸면 쪽 수가 늘기 때문이며,
+  그 작업과 함께 맞춘다. 조판 오라클 82문서 후퇴 0.
+  *(EN — Fixed: HWPX tables anchored to their paragraph with a positive vertical offset now lay out after the host paragraph's inline table
+  (body) or text (inside cells), as Hancom does. Pagination, columns, cell height, caret/hit-testing and `exportHtml` share the order;
+  saved order and block addresses are unchanged. Text-only host paragraphs in the body keep the old order for now. No regression on the
+  82-document typeset oracle.)*
+
+---
+
 ## [0.0.31] — 2026-12-19
 
 4패키지(`@auto-hwp/engine` · `editor-core` · `ai-protocol` · `react`) lockstep. **파괴 변경으로 기록할 것 없음** — 더하기 하나(#675).
