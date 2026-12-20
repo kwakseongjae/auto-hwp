@@ -1050,7 +1050,7 @@ pub fn cell_content_dirty(blocks: &[Block]) -> bool {
             t.dirty.is_dirty()
                 || t.cells
                     .iter()
-                    .any(|c| c.dirty.is_dirty() || cell_content_dirty(&c.blocks))
+                    .any(|c| c.dirty.is_dirty() || c.content_dirty())
         }
     })
 }
@@ -1123,15 +1123,48 @@ fn drop_in_target(t: &mut Table) {
         return;
     }
     for cell in &mut t.cells {
-        if !cell_content_dirty(&cell.blocks) {
+        if !cell.any_dirty() {
             continue;
         }
-        for b in &mut cell.blocks {
-            match b {
-                Block::Paragraph(p) => p.stored_lines.clear(),
-                Block::Table(nt) => {
-                    if table_any_dirty(nt) {
-                        clear_table_stored_lines(nt);
+        if cell.own_dirty() {
+            if !cell.content_dirty() {
+                continue;
+            }
+            for b in &mut cell.blocks {
+                match b {
+                    Block::Paragraph(p) => p.stored_lines.clear(),
+                    Block::Table(nt) => {
+                        if table_any_dirty(nt) {
+                            clear_table_stored_lines(nt);
+                        }
+                    }
+                }
+            }
+        } else {
+            // Only nested table(s) inside this clean cell were edited: when every dirty nested
+            // table carries a source span, the HWPX writer patches each nested table in place,
+            // leaving this cell's own paragraphs and untouched nested cells verbatim (#479).
+            let all_spanned = cell.blocks.iter().all(|b| match b {
+                Block::Table(nt) if table_any_dirty(nt) => nt.src_span.is_some(),
+                _ => true,
+            });
+            if all_spanned {
+                for b in &mut cell.blocks {
+                    if let Block::Table(nt) = b {
+                        if table_any_dirty(nt) {
+                            drop_in_target(nt);
+                        }
+                    }
+                }
+            } else {
+                for b in &mut cell.blocks {
+                    match b {
+                        Block::Paragraph(p) => p.stored_lines.clear(),
+                        Block::Table(nt) => {
+                            if table_any_dirty(nt) {
+                                clear_table_stored_lines(nt);
+                            }
+                        }
                     }
                 }
             }
@@ -1264,14 +1297,7 @@ impl Table {
     /// The HWPX writer patches THIS table itself (not only a nested one) when an op edited it directly:
     /// structure, geometry, any of its own cells, or any paragraph directly inside one of its cells.
     pub fn own_edit_dirty(&self) -> bool {
-        self.structure_edited
-            || self.geometry_edited
-            || self.cells.iter().any(|c| {
-                c.dirty.is_dirty()
-                    || c.blocks
-                        .iter()
-                        .any(|b| matches!(b, Block::Paragraph(p) if p.dirty.is_dirty()))
-            })
+        self.structure_edited || self.geometry_edited || self.cells.iter().any(Cell::own_dirty)
     }
 
     /// The single nested table inside a 1×1 table's only cell — structurally, with no judgement on the
@@ -1301,23 +1327,16 @@ impl Table {
             return self;
         }
         match self.sole_nested_table() {
-            Some(inner)
-                if inner.src_span.is_some()
-                    && (inner.dirty.is_dirty()
-                        || inner.cells.iter().any(|c| c.dirty.is_dirty())) =>
-            {
-                inner
-            }
+            Some(inner) if inner.src_span.is_some() && table_any_dirty(inner) => inner,
             _ => self,
         }
     }
 
     /// The HWPX writer re-emits this edited table whole (every cell rebuilt from the model, no stored
-    /// lines): not a row/column structure edit, and either its geometry was edited or no cell of its own
-    /// is marked edited (the per-cell lane needs at least one).
+    /// lines): not a row/column structure edit, and either its geometry was edited or no cell (direct
+    /// or nested) is dirty (the per-cell / nested surgical lane needs at least one).
     pub fn rewrites_whole(&self) -> bool {
-        !self.structure_edited
-            && (self.geometry_edited || !self.cells.iter().any(|c| c.dirty.is_dirty()))
+        !self.structure_edited && (self.geometry_edited || !self.cells.iter().any(Cell::any_dirty))
     }
 
     /// #537 — whether cell `i`'s stored lines no longer describe it: the cell or anything in it
@@ -1325,11 +1344,7 @@ impl Table {
     /// changed ([`Table::col_widths_edited`] — lines wrap at the column width). A row-height edit
     /// alone leaves them valid.
     pub fn cell_lines_stale(&self, i: usize) -> bool {
-        self.col_widths_edited
-            || self
-                .cells
-                .get(i)
-                .is_some_and(|c| c.dirty.is_dirty() || c.blocks.iter().any(Block::any_dirty))
+        self.col_widths_edited || self.cells.get(i).is_some_and(Cell::any_dirty)
     }
 
     /// #537 — the height an UNEDITED cell's stored lines need: [`Cell::stored_line_extent`] plus its vertical
@@ -1514,6 +1529,10 @@ pub struct Cell {
     /// shrunk by deleted rows. The structural re-emit writes the cell's `<hp:cellSz height>` as its
     /// ORIGINAL height + this delta.
     pub height_delta: i64,
+    /// Edit-state flag (#479): true when an op mutated this cell's own block list (e.g.
+    /// `DeleteNestedBlock` removed a block), even if every surviving block in `self.blocks` is clean
+    /// or `self.blocks` is empty. Distinguishes a content edit from a shade-only edit.
+    pub content_edited: bool,
     pub dirty: Dirty,
 }
 
@@ -1606,8 +1625,28 @@ impl ColumnLayout {
 }
 
 impl Cell {
-    fn any_dirty(&self) -> bool {
-        self.dirty.is_dirty() || self.blocks.iter().any(Block::any_dirty)
+    /// True if this cell or anything inside it (recursively — own paragraphs, removed blocks,
+    /// nested tables) was edited.
+    pub fn any_dirty(&self) -> bool {
+        self.dirty.is_dirty() || self.content_edited || self.blocks.iter().any(Block::any_dirty)
+    }
+
+    /// True if this cell itself was directly edited (cell-level flag, own block list modified, or
+    /// any direct paragraph inside it is dirty) — distinct from a clean cell holding only a dirty
+    /// nested table.
+    pub fn own_dirty(&self) -> bool {
+        self.dirty.is_dirty()
+            || self.content_edited
+            || self
+                .blocks
+                .iter()
+                .any(|b| matches!(b, Block::Paragraph(p) if p.dirty.is_dirty()))
+    }
+
+    /// True if this cell's `<hp:subList>` body must be rebuilt (own block list modified or any
+    /// descendant block is dirty); false for a shade-only cell edit whose body stays verbatim.
+    pub fn content_dirty(&self) -> bool {
+        self.content_edited || cell_content_dirty(&self.blocks)
     }
 
     /// True if ANY of the four edges carries a per-edge style (lifted from the real borderFill).
@@ -1638,6 +1677,7 @@ impl Default for Cell {
             stored_line_extent: None,
             template_span: None,
             height_delta: 0,
+            content_edited: false,
             dirty: Dirty::default(),
         }
     }

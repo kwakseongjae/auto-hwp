@@ -1252,7 +1252,14 @@ fn delete_nested_block(
         )));
     }
     cell.blocks.remove(index);
+    cell.content_edited = true;
     cell.dirty.mark();
+    if let Some(sec) = doc.sections.get_mut(section) {
+        sec.dirty.mark();
+        if let Some(Block::Table(t)) = sec.blocks.get_mut(path[0].block) {
+            t.dirty.mark();
+        }
+    }
     Ok(())
 }
 
