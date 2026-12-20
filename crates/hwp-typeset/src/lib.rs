@@ -187,6 +187,11 @@ impl ColumnFlow {
         self.max_vert = self.max_vert.max(self.vert);
     }
 
+    pub(crate) fn set_vert(&mut self, value: f64) {
+        self.vert = value;
+        self.max_vert = self.max_vert.max(self.vert);
+    }
+
     pub(crate) fn available_height(&self, body_h: f64) -> f64 {
         (body_h - self.zone_top).max(1.0)
     }
@@ -294,6 +299,7 @@ pub fn section_last_drawing_block(sec: &Section) -> Option<usize> {
 }
 
 pub fn section_page_breaks(sec: &Section, doc: &SemanticDoc) -> Vec<bool> {
+    let flow = SectionFlowPlan::of(sec);
     let mut out = vec![false; sec.blocks.len()];
     for (i, b) in sec.blocks.iter().enumerate() {
         let Block::Paragraph(p) = b else { continue };
@@ -303,15 +309,25 @@ pub fn section_page_breaks(sec: &Section, doc: &SemanticDoc) -> Vec<bool> {
         if !(p.page_break_before || ps.map(|s| s.page_break_before).unwrap_or(false)) {
             continue;
         }
-        out[hoist_to_owned_table(sec, i, p)] = true;
+        out[hoist_to_owned_table_in_flow(sec, i, p, &flow)] = true;
     }
     out
 }
 
-/// [`section_page_breaks`] 의 보정 한 줄: 표만 품은 앵커 문단이면 **자기 표들의 첫 블록** 인덱스를,
-/// 아니면 자기 인덱스를 돌려준다. 앵커 자체에서는 같은 break 를 다시 실행하지 않는다(끌어올린
-/// 자리에만 표시된다).
+/// [`section_page_breaks`] 의 보정 한 줄: 표만 품은 앵커 문단이면 **자기 표들의 흐름상 첫 블록**
+/// 인덱스를, 아니면 자기 인덱스를 돌려준다. 앵커 자체에서는 같은 break 를 다시 실행하지 않는다
+/// (끌어올린 자리에만 표시된다).
 pub(crate) fn hoist_to_owned_table(sec: &Section, i: usize, p: &Paragraph) -> usize {
+    let flow = SectionFlowPlan::of(sec);
+    hoist_to_owned_table_in_flow(sec, i, p, &flow)
+}
+
+fn hoist_to_owned_table_in_flow(
+    sec: &Section,
+    i: usize,
+    p: &Paragraph,
+    flow: &SectionFlowPlan,
+) -> usize {
     if !p.is_table_anchor {
         return i;
     }
@@ -330,7 +346,294 @@ pub(crate) fn hoist_to_owned_table(sec: &Section, i: usize, p: &Paragraph) -> us
             _ => break,
         }
     }
-    first
+    if first == i {
+        return i;
+    }
+    (first..i)
+        .min_by_key(|&k| flow.flow_pos(k))
+        .unwrap_or(first)
+}
+
+/// Minimum line height (HWPUNIT) of paragraph `p` from its runs' char shapes (fallback 1000 = 10pt).
+fn para_min_line_height(p: &Paragraph, doc: &SemanticDoc) -> i32 {
+    let h = p
+        .runs
+        .iter()
+        .filter_map(|r| doc.char_shapes.get(r.char_shape))
+        .map(|c| c.height)
+        .max()
+        .unwrap_or(0);
+    if h > 0 {
+        h
+    } else {
+        1_000
+    }
+}
+
+/// Visual flow order and host-anchor relationships for a section's blocks.
+///
+/// HWPX emits `<hp:tbl>` blocks before their enclosing host `<hp:p>`. When a section-level host
+/// paragraph owns BOTH an inline `treatAsChar="1"` table AND an anchored `TOP_AND_BOTTOM`
+/// `vertRelTo="PARA"` table with `vertOffset > 0`, Hancom lays the inline content first at
+/// `para_top` and starts the anchored table below it at `para_top + vertOffset`. `SectionFlowPlan`
+/// provides that visual order without mutating `Section.blocks` (preserving `src_span`,
+/// serialization, `FormIR`, and block indices), shared across all six pagination walks,
+/// [`section_page_breaks`], and HTML export ([`section_flow_order`]).
+///
+/// **Intentional rule split (section body vs table cell)**:
+/// - At **section level** (`SectionFlowPlan`), a text-only host paragraph (visible text + anchored
+///   table with `vertOffset > 0`, but NO inline `treatAsChar="1"` table) intentionally keeps the
+///   legacy `table → text` order. Deferring text-only hosts at section level shifts a public
+///   oracle corpus table down by 2,495 HU and exposes missing mid-row cell splitting (5→6 pages),
+///   regressing the locked `oracle-sweep` page-count baseline; section-level text-only deferral
+///   will land together with mid-row cell splitting.
+/// - Inside **table cells** ([`cell_layout_steps`] / [`cell_flow_order`]), both inline-table hosts
+///   and text-only hosts (`vertOffset >= para_min_line_height`) defer the anchored table (`text →
+///   table`) safely without affecting section-level pagination.
+#[derive(Clone, Debug)]
+pub(crate) struct SectionFlowPlan {
+    order: Vec<usize>,
+    deferred: Vec<Option<(usize, i32)>>,
+    inline_host: Vec<Option<usize>>,
+    has_deferred: Vec<bool>,
+    flow_pos: Vec<usize>,
+}
+
+impl SectionFlowPlan {
+    pub(crate) fn of(sec: &Section) -> Self {
+        let n = sec.blocks.len();
+        let any_offset = sec.blocks.iter().any(|b| {
+            matches!(
+                b,
+                Block::Table(t) if t.para_anchor_vert_offset.is_some_and(|v| v > 0)
+            )
+        });
+        if !any_offset {
+            return Self {
+                order: (0..n).collect(),
+                deferred: vec![None; n],
+                inline_host: vec![None; n],
+                has_deferred: vec![false; n],
+                flow_pos: (0..n).collect(),
+            };
+        }
+        let host_of: Vec<Option<usize>> = (0..n).map(|i| table_host(sec, i)).collect();
+        let mut order = Vec::with_capacity(n);
+        let mut deferred = vec![None; n];
+        let mut inline_host = vec![None; n];
+        let mut has_deferred = vec![false; n];
+        let mut i = 0;
+        while i < n {
+            if let Some(h) = host_of[i].filter(|&h| h > i && h < n) {
+                let contiguous = (i..h).all(|k| host_of[k] == Some(h));
+                if contiguous {
+                    if let Block::Paragraph(host) = &sec.blocks[h] {
+                        let has_inline_table = (i..h).any(|k| {
+                            matches!(
+                                &sec.blocks[k],
+                                Block::Table(t) if t.in_host_line && !table_floats_over_text(t)
+                            )
+                        });
+                        // Defer section-level `TOP_AND_BOTTOM` `vertRelTo="PARA"` (`vertOffset > 0`)
+                        // tables only when the same host paragraph also carries an inline table
+                        // (`treatAsChar="1"`). Extending this to text-only host paragraphs at
+                        // section level shifts `corpus/hwpxlib_corpus/error/20230818/test.hwpx`'s
+                        // 37-row table down by 2,495 HU (putting its heading on page 1 instead of
+                        // page 5, which is right) but exposes missing mid-row splitting (5→6 pages)
+                        // and breaks the locked oracle-sweep baseline until S5 lands. Cell stacks
+                        // (`cell_layout_steps`) already defer text-only host paragraphs safely.
+                        let has_text = !host.is_table_anchor;
+                        let mut before = Vec::new();
+                        let mut after: Vec<(usize, i32)> = Vec::new();
+                        for k in i..h {
+                            let defer = match &sec.blocks[k] {
+                                Block::Table(t)
+                                    if has_inline_table
+                                        && !table_floats_over_text(t)
+                                        && !t.in_host_line =>
+                                {
+                                    t.para_anchor_vert_offset.filter(|&v| v > 0)
+                                }
+                                _ => None,
+                            };
+                            if let Some(voff) = defer {
+                                after.push((k, voff));
+                            } else {
+                                before.push(k);
+                            }
+                        }
+                        if !after.is_empty() {
+                            after.sort_by_key(|&(_, voff)| voff);
+                            for &k in &before {
+                                if matches!(
+                                    &sec.blocks[k],
+                                    Block::Table(t) if t.in_host_line && !table_floats_over_text(t)
+                                ) {
+                                    inline_host[k] = Some(h);
+                                }
+                                order.push(k);
+                            }
+                            if has_text {
+                                has_deferred[h] = true;
+                            }
+                            order.push(h);
+                            for &(k, voff) in &after {
+                                deferred[k] = Some((h, voff));
+                                order.push(k);
+                            }
+                            i = h + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+            order.push(i);
+            i += 1;
+        }
+        let mut flow_pos = vec![0; n];
+        for (pos, &blk) in order.iter().enumerate() {
+            flow_pos[blk] = pos;
+        }
+        Self {
+            order,
+            deferred,
+            inline_host,
+            has_deferred,
+            flow_pos,
+        }
+    }
+
+    pub(crate) fn order(&self) -> &[usize] {
+        &self.order
+    }
+
+    pub(crate) fn deferred(&self, blk: usize) -> Option<(usize, i32)> {
+        self.deferred.get(blk).copied().flatten()
+    }
+
+    pub(crate) fn inline_host(&self, blk: usize) -> Option<usize> {
+        self.inline_host.get(blk).copied().flatten()
+    }
+
+    pub(crate) fn has_deferred_for(&self, host: usize) -> bool {
+        self.has_deferred.get(host).copied().unwrap_or(false)
+    }
+
+    pub(crate) fn flow_pos(&self, blk: usize) -> usize {
+        self.flow_pos.get(blk).copied().unwrap_or(blk)
+    }
+}
+
+/// Visual block order for a section's top-level `blocks`, matching [`NaiveLayout`] and
+/// [`place_doc`] (`SectionFlowPlan`). Used by non-paginating consumers such as HTML export so they
+/// emit blocks in the same visual order without mutating `Section.blocks`.
+pub fn section_flow_order(sec: &Section) -> Vec<usize> {
+    SectionFlowPlan::of(sec).order().to_vec()
+}
+
+/// Host paragraph anchor origin tracked across all six pagination walks so a deferred
+/// `TOP_AND_BOTTOM` `vertRelTo="PARA"` table starts at `max(para_top + vertOffset, inline_bottom)`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AnchorOrigin {
+    host: usize,
+    page: usize,
+    col: usize,
+    para_top: f64,
+    inline_bottom: f64,
+}
+
+impl AnchorOrigin {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_paragraph(
+        slot: &mut Option<Self>,
+        host: usize,
+        anchor_page: usize,
+        anchor_col: usize,
+        para_top: f64,
+        end_page: usize,
+        end_col: usize,
+        inline_bottom: f64,
+    ) {
+        if (anchor_page, anchor_col) == (end_page, end_col) {
+            *slot = Some(Self {
+                host,
+                page: anchor_page,
+                col: anchor_col,
+                para_top,
+                inline_bottom: inline_bottom.max(para_top),
+            });
+        } else {
+            *slot = None;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_inline_table(
+        slot: &mut Option<Self>,
+        host: usize,
+        entry_page: usize,
+        entry_col: usize,
+        entry_vert: f64,
+        first_page: usize,
+        first_col: usize,
+        end_page: usize,
+        end_col: usize,
+        inline_bottom: f64,
+    ) {
+        if (first_page, first_col) != (end_page, end_col) {
+            *slot = None;
+            return;
+        }
+        let para_top = if (first_page, first_col) == (entry_page, entry_col) {
+            entry_vert
+        } else {
+            0.0
+        };
+        match slot {
+            Some(prev) if prev.host == host && prev.page == end_page && prev.col == end_col => {
+                prev.inline_bottom = prev.inline_bottom.max(inline_bottom);
+            }
+            _ => {
+                *slot = Some(Self {
+                    host,
+                    page: end_page,
+                    col: end_col,
+                    para_top,
+                    inline_bottom: inline_bottom.max(para_top),
+                });
+            }
+        }
+    }
+
+    pub(crate) fn deferred_vert(
+        slot: Option<Self>,
+        host: usize,
+        page: usize,
+        col: usize,
+        vert_offset: i32,
+        current_vert: f64,
+    ) -> f64 {
+        match slot {
+            Some(o) if o.host == host && o.page == page && o.col == col => {
+                (o.para_top + vert_offset as f64).max(o.inline_bottom)
+            }
+            _ => current_vert,
+        }
+    }
+
+    pub(crate) fn advance_deferred(
+        slot: &mut Option<Self>,
+        host: usize,
+        page: usize,
+        col: usize,
+        vert: f64,
+    ) {
+        if let Some(o) = slot.as_mut() {
+            if o.host == host && o.page == page && o.col == col {
+                o.inline_bottom = o.inline_bottom.max(vert);
+            }
+        }
+    }
 }
 
 /// A plain (no family/style) font key — no host-registered family (`substituted: true`).
@@ -545,6 +848,10 @@ impl LayoutEngine for NaiveLayout {
             let last_draw = crate::section_last_drawing_block(sec);
             // #544 — 글 앞 · 글 뒤 표의 자리. place_doc · block_pages 와 같은 판정(LOCKSTEP).
             let floats = SectionFloatTables::of(sec);
+            // 문단 기준 위아래 표의 시각적 흐름 순서(place_doc · block_pages 와 같은 판정, LOCKSTEP).
+            let flow_plan = SectionFlowPlan::of(sec);
+            let last_draw_flow = last_draw.map(|last| flow_plan.flow_pos(last));
+            let mut anchor_origin: Option<AnchorOrigin> = None;
             // #647 — 한 호스트 줄에 나란히 놓이는 표(place_doc · block_pages 와 같은 판정).
             let mut line_tables = LineTables::of(&sec.blocks, body_w, doc, fonts);
             // #541 — 빈 줄 감추기(place_doc · block_pages 와 같은 판정).
@@ -553,7 +860,8 @@ impl LayoutEngine for NaiveLayout {
                                    // 이슈 307 — 마지막으로 **뭔가 그린** 쪽. 강제 개쪽은 이 쪽에서만 실행된다.
             let mut last_drawn = NOTHING_DRAWN;
 
-            for (blk_idx, block) in sec.blocks.iter().enumerate() {
+            for (flow_pos, &blk_idx) in flow_plan.order().iter().enumerate() {
+                let block = &sec.blocks[blk_idx];
                 match block {
                     Block::Paragraph(p) => {
                         let ps = doc.para_shapes.get(p.para_shape);
@@ -593,8 +901,10 @@ impl LayoutEngine for NaiveLayout {
                         // 문단 위가 놓인 쪽 — 이 문단이 품은 떠 있는 표가 그려지는 쪽(place_paragraph 의
                         // `para_anchor` 와 같은 규칙).
                         let mut anchor_page = band_page;
+                        let mut anchor_para_top = band_top;
                         let first_line_pushed = band.is_some_and(|plan| plan.pushes_line(0));
                         let n_lines = lines.len();
+                        let mut last_line_leading = 0.0f64;
                         for (li, ls) in lines.into_iter().enumerate() {
                             if let Some(FloatBandPlan::Here {
                                 shift_line: Some(at),
@@ -619,7 +929,7 @@ impl LayoutEngine for NaiveLayout {
                                     &ls,
                                     vert,
                                     body_h,
-                                    last_draw.is_some_and(|last| blk_idx > last),
+                                    last_draw_flow.is_some_and(|last| flow_pos > last),
                                 )
                             {
                                 break_page(
@@ -634,9 +944,13 @@ impl LayoutEngine for NaiveLayout {
                                 vert = 0.0;
                                 if li == 0 && !first_line_pushed {
                                     anchor_page = pages.len() - 1;
+                                    anchor_para_top = 0.0;
                                 }
                             }
                             let adv = if hide { 0.0 } else { line_advance(&ls, ratio) };
+                            if !hide {
+                                last_line_leading = trailing_leading(&ls, ratio);
+                            }
                             if ls.horz_size > 0.0 && !hide {
                                 last_drawn = pages.len() - 1; // 이슈 307
                             }
@@ -646,11 +960,14 @@ impl LayoutEngine for NaiveLayout {
                             });
                             vert += adv;
                         }
+                        let mut band_extended = false;
                         match band {
                             Some(FloatBandPlan::Here { end, .. })
                                 if pages.len() - 1 == band_page =>
                             {
-                                vert = vert.max(band_top + end);
+                                let next_v = vert.max(band_top + end);
+                                band_extended = next_v > vert;
+                                vert = next_v;
                                 last_drawn = band_page; // 이슈 307 — 도형이 그 쪽을 차지한다
                             }
                             Some(FloatBandPlan::NextPage { height }) => {
@@ -664,9 +981,29 @@ impl LayoutEngine for NaiveLayout {
                                     body_h - vert,
                                 );
                                 vert = height;
+                                band_extended = true;
                                 last_drawn = pages.len() - 1;
                             }
                             _ => {}
+                        }
+                        if flow_plan.has_deferred_for(blk_idx) {
+                            let inline_bottom = if hidden {
+                                anchor_para_top
+                            } else if band_extended {
+                                vert
+                            } else {
+                                (vert - last_line_leading).max(anchor_para_top)
+                            };
+                            AnchorOrigin::record_paragraph(
+                                &mut anchor_origin,
+                                blk_idx,
+                                anchor_page,
+                                0,
+                                anchor_para_top,
+                                pages.len() - 1,
+                                0,
+                                inline_bottom,
+                            );
                         }
                         // #544 — 이 문단이 품은 떠 있는 표는 문단 위 쪽에 그려진다(흐름은 안 쓴다).
                         if floats.hosted_by(blk_idx).next().is_some() {
@@ -717,6 +1054,16 @@ impl LayoutEngine for NaiveLayout {
                         let unwrapped = unwrap_frame_table(t);
                         let t = unwrapped.as_ref().map(|(it, _)| it).unwrap_or(t);
                         // #647 — 한 호스트 줄의 둘째 표부터는 줄 위로 돌아가 나란히(LOCKSTEP: place_doc · block_pages).
+                        if let Some((host, voff)) = flow_plan.deferred(blk_idx) {
+                            vert = AnchorOrigin::deferred_vert(
+                                anchor_origin,
+                                host,
+                                pages.len() - 1,
+                                0,
+                                voff,
+                                vert,
+                            );
+                        }
                         let entry_page = pages.len() - 1;
                         vert = line_tables.begin(t, blk_idx, entry_page, vert, body_h, |w| {
                             table_page_flow_row_heights(t, w, body_h, doc, fonts)
@@ -781,6 +1128,7 @@ impl LayoutEngine for NaiveLayout {
                         }
                         let repeated_header =
                             repeated_header_height(t, rows.first().copied().unwrap_or(0.0), body_h);
+                        let mut first_frag_page = pages.len() - 1;
                         for row in 0..rows.len() {
                             let fitted = page_end_last_row_height(
                                 t, row, &rows, vert, body_h, body_w, doc, fonts,
@@ -793,6 +1141,9 @@ impl LayoutEngine for NaiveLayout {
                             if let Some(fragments) =
                                 over_tall_cell_fragments(t, row, rh, first_available, continued)
                             {
+                                if row == 0 {
+                                    first_frag_page = pages.len() - 1;
+                                }
                                 for (index, fragment) in fragments.iter().enumerate() {
                                     if index > 0 {
                                         break_page(
@@ -826,6 +1177,9 @@ impl LayoutEngine for NaiveLayout {
                                 );
                                 vert = 0.0;
                             }
+                            if row == 0 {
+                                first_frag_page = pages.len() - 1;
+                            }
                             last_drawn = pages.len() - 1; // 이슈 307 — 표의 행은 그려진다
                             vert += rh;
                         }
@@ -845,6 +1199,22 @@ impl LayoutEngine for NaiveLayout {
                                 page,
                             );
                         }
+                        let table_bottom_page = pages.len() - 1;
+                        let table_bottom = vert;
+                        if let Some(host) = flow_plan.inline_host(blk_idx) {
+                            AnchorOrigin::record_inline_table(
+                                &mut anchor_origin,
+                                host,
+                                entry.0,
+                                0,
+                                entry.1,
+                                first_frag_page,
+                                0,
+                                table_bottom_page,
+                                0,
+                                table_bottom + t.outer_margin_bottom.max(0) as f64,
+                            );
+                        }
                         let after = crate::table_after_advance(
                             t,
                             &sec.blocks,
@@ -853,6 +1223,15 @@ impl LayoutEngine for NaiveLayout {
                             line_tables.stores(),
                         );
                         vert = line_tables.end(t, blk_idx, entry, pages.len() - 1, vert, after);
+                        if let Some((host, _)) = flow_plan.deferred(blk_idx) {
+                            AnchorOrigin::advance_deferred(
+                                &mut anchor_origin,
+                                host,
+                                pages.len() - 1,
+                                0,
+                                vert,
+                            );
+                        }
                     }
                 }
             }
@@ -885,8 +1264,11 @@ fn layout_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> LayoutR
         let breaks = section_page_breaks(section, doc);
         // #544 — 글 앞 · 글 뒤 표(한 단 걸음과 같은 판정).
         let floats = SectionFloatTables::of(section);
+        let flow_plan = SectionFlowPlan::of(section);
+        let mut anchor_origin: Option<AnchorOrigin> = None;
         let mut flow = ColumnFlow::new(body_w);
-        for (block_index, block) in section.blocks.iter().enumerate() {
+        for &block_index in flow_plan.order() {
+            let block = &section.blocks[block_index];
             match block {
                 Block::Paragraph(paragraph) => {
                     let shape = doc.para_shapes.get(paragraph.para_shape);
@@ -923,6 +1305,9 @@ fn layout_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> LayoutR
                         flow.available_height(body_h),
                     );
                     let band_lane = (pages.len(), flow.column_index(), flow.vert());
+                    let mut anchor_lane = (pages.len() - 1, flow.column_index(), flow.vert());
+                    let first_line_pushed = band.is_some_and(|plan| plan.pushes_line(0));
+                    let mut last_line_leading = 0.0f64;
                     for (index, mut line) in lines.into_iter().enumerate() {
                         if let Some(FloatBandPlan::Here {
                             shift_line: Some(at),
@@ -934,33 +1319,62 @@ fn layout_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> LayoutR
                                 flow.add(shift);
                             }
                         }
+                        let lane_before = (pages.len() - 1, flow.column_index());
                         if flow.vert() + line.vert_size > flow.available_height(body_h)
                             && flow.vert() > 0.0
                             && flow.advance_column()
                         {
                             pages.push(new_page(page));
                         }
+                        if index == 0
+                            && !first_line_pushed
+                            && (pages.len() - 1, flow.column_index()) != lane_before
+                        {
+                            anchor_lane = (pages.len() - 1, flow.column_index(), flow.vert());
+                        }
                         line.horz_pos += flow.box_now().x;
                         let advance = line_advance(&line, ratio);
+                        last_line_leading = trailing_leading(&line, ratio);
                         pages.last_mut().expect("page exists").lines.push(LineSeg {
                             vert_pos: flow.y(),
                             ..line
                         });
                         flow.add(advance);
                     }
+                    let mut band_extended = false;
                     match band {
                         Some(FloatBandPlan::Here { end, .. })
                             if (pages.len(), flow.column_index()) == (band_lane.0, band_lane.1) =>
                         {
-                            flow.add((band_lane.2 + end - flow.vert()).max(0.0));
+                            let extra = (band_lane.2 + end - flow.vert()).max(0.0);
+                            band_extended = extra > 0.0;
+                            flow.add(extra);
                         }
                         Some(FloatBandPlan::NextPage { height }) => {
                             if flow.advance_column() {
                                 pages.push(new_page(page));
                             }
                             flow.add(height);
+                            band_extended = true;
                         }
                         _ => {}
+                    }
+                    if flow_plan.has_deferred_for(block_index) {
+                        let inline_bottom = if band_extended {
+                            flow.vert()
+                        } else {
+                            (flow.vert() - last_line_leading).max(anchor_lane.2)
+                        };
+                        AnchorOrigin::record_paragraph(
+                            &mut anchor_origin,
+                            block_index,
+                            anchor_lane.0,
+                            anchor_lane.1,
+                            anchor_lane.2,
+                            pages.len() - 1,
+                            flow.column_index(),
+                            inline_bottom,
+                        );
                     }
                     flow.add(shape.map(|value| value.space_after).unwrap_or(0).max(0) as f64);
                 }
@@ -975,6 +1389,18 @@ fn layout_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> LayoutR
                     }
                     let promoted = unwrap_frame_table(table);
                     let table = promoted.as_ref().map(|(inner, _)| inner).unwrap_or(table);
+                    if let Some((host, voff)) = flow_plan.deferred(block_index) {
+                        let next_v = AnchorOrigin::deferred_vert(
+                            anchor_origin,
+                            host,
+                            pages.len() - 1,
+                            flow.column_index(),
+                            voff,
+                            flow.vert(),
+                        );
+                        flow.set_vert(next_v);
+                    }
+                    let entry_lane = (pages.len() - 1, flow.column_index(), flow.vert());
                     if flow.vert() > 0.0 {
                         flow.add(table.outer_margin_top.max(0) as f64);
                     }
@@ -1016,7 +1442,8 @@ fn layout_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> LayoutR
                         );
                         flow.add(table.caption.as_ref().unwrap().spacing.max(0) as f64);
                     }
-                    for row_height in rows {
+                    let mut first_frag = (pages.len() - 1, flow.column_index());
+                    for (ri, row_height) in rows.into_iter().enumerate() {
                         let available = flow.available_height(body_h);
                         if flow.vert() + row_height > available
                             && flow.vert() > 0.0
@@ -1024,6 +1451,9 @@ fn layout_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> LayoutR
                             && flow.advance_column()
                         {
                             pages.push(new_page(page));
+                        }
+                        if ri == 0 {
+                            first_frag = (pages.len() - 1, flow.column_index());
                         }
                         flow.add(row_height);
                     }
@@ -1043,6 +1473,20 @@ fn layout_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> LayoutR
                             page,
                         );
                     }
+                    if let Some(host) = flow_plan.inline_host(block_index) {
+                        AnchorOrigin::record_inline_table(
+                            &mut anchor_origin,
+                            host,
+                            entry_lane.0,
+                            entry_lane.1,
+                            entry_lane.2,
+                            first_frag.0,
+                            first_frag.1,
+                            pages.len() - 1,
+                            flow.column_index(),
+                            flow.vert() + table.outer_margin_bottom.max(0) as f64,
+                        );
+                    }
                     flow.add(crate::table_flow_advance(
                         flow.vert(),
                         crate::table_after_advance(
@@ -1053,6 +1497,15 @@ fn layout_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> LayoutR
                             stores,
                         ),
                     ));
+                    if let Some((host, _)) = flow_plan.deferred(block_index) {
+                        AnchorOrigin::advance_deferred(
+                            &mut anchor_origin,
+                            host,
+                            pages.len() - 1,
+                            flow.column_index(),
+                            flow.vert(),
+                        );
+                    }
                 }
             }
         }
@@ -1372,15 +1825,255 @@ pub(crate) fn keeps_trailing_leading(blocks: &[Block], i: usize) -> bool {
 /// spacing), while the cell height ends at the last line's box. Trimming every paragraph drew a
 /// two-paragraph 150% cell at 100% pitch. LOCKSTEP: the row reserve, the cell placer and the caret
 /// walk all size a cell through this one function.
+/// One block's visual placement inside a cell's vertical content stack, in visual flow order.
+/// Shared by [`cell_blocks_height`], `place_cell_content`, `walk_cell_lines`, and `cell_hides_ink`
+/// so row sizing, painting, clipping, and caret/click hit-testing stay in LOCKSTEP even when an
+/// anchored nested table (`treatAsChar="0" TOP_AND_BOTTOM vertRelTo="PARA" vertOffset > 0`) sits
+/// below its own host paragraph's inline text.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CellBlockPlacement {
+    pub index: usize,
+    /// When `Some(y)`, this block is a paragraph-anchored table placed after its host; the stack
+    /// cursor moves to `base_y + y` before placing it and ends at `max(prev_vy, base_y + y + advance)`.
+    pub anchored_y: Option<f64>,
+    pub advance: f64,
+    pub table_top_margin: f64,
+    pub table_bottom_margin: f64,
+}
+
+struct CellHostPartition {
+    host: usize,
+    before: Vec<usize>,
+    after: Vec<(usize, i32)>,
+    has_text: bool,
+}
+
+/// Partition a contiguous `[i..h)` HWPX table run before host paragraph `blocks[h]` inside a table
+/// cell. Returns `None` when no table is deferred.
+///
+/// **Intentional rule split vs [`SectionFlowPlan`]**: inside table cells, BOTH inline-table hosts
+/// (`vertOffset > 0`) AND text-only host paragraphs (`vertOffset >= para_min_line_height`) defer
+/// anchored `TOP_AND_BOTTOM` `vertRelTo="PARA"` tables below the host line (`text → table`). At
+/// section level, text-only hosts intentionally remain in legacy `table → text` order until
+/// mid-row cell splitting lands (preserving the locked public oracle page-count baseline).
+fn partition_cell_host_tables(
+    blocks: &[Block],
+    i: usize,
+    doc: &SemanticDoc,
+) -> Option<CellHostPartition> {
+    if !matches!(&blocks[i], Block::Table(t) if t.src_span.is_some()) {
+        return None;
+    }
+    let n = blocks.len();
+    let mut h = i;
+    while h < n && matches!(&blocks[h], Block::Table(t) if t.src_span.is_some()) {
+        h += 1;
+    }
+    if h >= n {
+        return None;
+    }
+    let Block::Paragraph(host) = &blocks[h] else {
+        return None;
+    };
+    let has_text = !host.is_table_anchor;
+    let has_inline_table = (i..h).any(|k| {
+        matches!(
+            &blocks[k],
+            Block::Table(t)
+                if !table_floats_over_text(t)
+                    && t.para_anchor_vert_offset.is_none()
+        )
+    });
+    let text_min = para_min_line_height(host, doc);
+    let mut before = Vec::new();
+    let mut after: Vec<(usize, i32)> = Vec::new();
+    for (k, blk) in blocks.iter().enumerate().take(h).skip(i) {
+        let defer = match blk {
+            Block::Table(t) if !table_floats_over_text(t) => {
+                t.para_anchor_vert_offset.filter(|&v| {
+                    if has_inline_table {
+                        v > 0
+                    } else if has_text {
+                        v >= text_min
+                    } else {
+                        false
+                    }
+                })
+            }
+            _ => None,
+        };
+        if let Some(voff) = defer {
+            after.push((k, voff));
+        } else {
+            before.push(k);
+        }
+    }
+    if after.is_empty() {
+        return None;
+    }
+    after.sort_by_key(|&(_, voff)| voff);
+    Some(CellHostPartition {
+        host: h,
+        before,
+        after,
+        has_text,
+    })
+}
+
+/// Visual block order for a table cell's `blocks`, sharing the exact deferral rule of
+/// [`cell_layout_steps`]. Used by non-paginating consumers such as HTML export.
+pub fn cell_flow_order(blocks: &[Block], doc: &SemanticDoc) -> Vec<usize> {
+    let any_offset = blocks.iter().any(|b| {
+        matches!(
+            b,
+            Block::Table(t) if t.para_anchor_vert_offset.is_some_and(|v| v > 0)
+        )
+    });
+    let n = blocks.len();
+    if !any_offset {
+        return (0..n).collect();
+    }
+    let mut order = Vec::with_capacity(n);
+    let mut i = 0;
+    while i < n {
+        if let Some(part) = partition_cell_host_tables(blocks, i, doc) {
+            order.extend(part.before);
+            order.push(part.host);
+            order.extend(part.after.into_iter().map(|(k, _)| k));
+            i = part.host + 1;
+            continue;
+        }
+        order.push(i);
+        i += 1;
+    }
+    order
+}
+
+/// Visual layout steps + total content height for a cell's `blocks`.
+pub(crate) fn cell_layout_steps(
+    blocks: &[Block],
+    doc: &SemanticDoc,
+    width: f64,
+    fonts: &dyn FontMetricsProvider,
+) -> (Vec<CellBlockPlacement>, f64) {
+    let any_offset = blocks.iter().any(|b| {
+        matches!(
+            b,
+            Block::Table(t) if t.para_anchor_vert_offset.is_some_and(|v| v > 0)
+        )
+    });
+    if !any_offset {
+        let mut steps = Vec::with_capacity(blocks.len());
+        let mut vy = 0.0f64;
+        for bi in 0..blocks.len() {
+            let adv = cell_block_advance(blocks, bi, doc, width, fonts);
+            let (tm, bm) = cell_table_host_margins(blocks, bi);
+            steps.push(CellBlockPlacement {
+                index: bi,
+                anchored_y: None,
+                advance: adv,
+                table_top_margin: tm,
+                table_bottom_margin: bm,
+            });
+            vy += adv;
+        }
+        return (steps, vy);
+    }
+
+    let n = blocks.len();
+    let mut steps = Vec::with_capacity(n);
+    let mut vy = 0.0f64;
+    let mut i = 0;
+    while i < n {
+        // An HWPX cell paragraph emits its nested tables immediately before itself: `[Table..., Para]`.
+        if let Some(CellHostPartition {
+            host: h,
+            before,
+            after,
+            has_text,
+        }) = partition_cell_host_tables(blocks, i, doc)
+        {
+            let para_top = vy;
+            for &k in &before {
+                let adv = cell_block_advance(blocks, k, doc, width, fonts);
+                let (tm, bm) = cell_table_host_margins(blocks, k);
+                steps.push(CellBlockPlacement {
+                    index: k,
+                    anchored_y: None,
+                    advance: adv,
+                    table_top_margin: tm,
+                    table_bottom_margin: bm,
+                });
+                vy += adv;
+            }
+            let host_adv = cell_block_advance(blocks, h, doc, width, fonts);
+            let host_box_bottom = if has_text {
+                let (h_part, _) = cell_paragraph_height_parts(
+                    match &blocks[h] {
+                        Block::Paragraph(p) => p,
+                        _ => unreachable!("partition_cell_host_tables guarantees Paragraph"),
+                    },
+                    doc,
+                    width,
+                    fonts,
+                );
+                vy + h_part
+            } else {
+                vy
+            };
+            steps.push(CellBlockPlacement {
+                index: h,
+                anchored_y: None,
+                advance: host_adv,
+                table_top_margin: 0.0,
+                table_bottom_margin: 0.0,
+            });
+            let mut inline_bottom = host_box_bottom;
+            vy += host_adv;
+            for &(k, voff) in &after {
+                let Block::Table(t) = &blocks[k] else {
+                    continue;
+                };
+                let tm = t.outer_margin_top.max(0) as f64;
+                let bm = t.outer_margin_bottom.max(0) as f64;
+                let tbl_adv = table_height(t, width, doc, fonts) + tm + bm;
+                let outer_top = (para_top + voff as f64).max(inline_bottom);
+                steps.push(CellBlockPlacement {
+                    index: k,
+                    anchored_y: Some(outer_top),
+                    advance: tbl_adv,
+                    table_top_margin: tm,
+                    table_bottom_margin: bm,
+                });
+                inline_bottom = outer_top + tbl_adv;
+                vy = vy.max(inline_bottom);
+            }
+            i = h + 1;
+            continue;
+        }
+        let adv = cell_block_advance(blocks, i, doc, width, fonts);
+        let (tm, bm) = cell_table_host_margins(blocks, i);
+        steps.push(CellBlockPlacement {
+            index: i,
+            anchored_y: None,
+            advance: adv,
+            table_top_margin: tm,
+            table_bottom_margin: bm,
+        });
+        vy += adv;
+        i += 1;
+    }
+    (steps, vy)
+}
+
+/// Total vertical content height of a cell's `blocks` (HWPUNIT).
 pub(crate) fn cell_blocks_height(
     blocks: &[Block],
     doc: &SemanticDoc,
     width: f64,
     fonts: &dyn FontMetricsProvider,
 ) -> f64 {
-    (0..blocks.len())
-        .map(|i| cell_block_advance(blocks, i, doc, width, fonts))
-        .sum()
+    cell_layout_steps(blocks, doc, width, fonts).1
 }
 
 /// #613 — whether `blocks[i]` is the empty host paragraph of the table right before it in a cell stack
@@ -2147,23 +2840,24 @@ fn floor_row_heights(
             })
             .collect()
     };
-    let advances: Vec<Vec<f64>> = t
+    let measured: Vec<(Vec<CellBlockPlacement>, f64)> = t
         .cells
         .iter()
         .enumerate()
         .map(|(i, c)| {
             if c.active && c.row < t.rows {
-                crate::place::cell_block_advances(&c.blocks, doc, widths[i], fonts)
+                cell_layout_steps(&c.blocks, doc, widths[i], fonts)
             } else {
-                Vec::new()
+                (Vec::new(), 0.0)
             }
         })
         .collect();
-    let need = |i: usize| advances[i].iter().sum::<f64>() + CELL_PAD;
+    let need = |i: usize| measured[i].1 + CELL_PAD;
     let hides = |i: usize, box_h: f64| {
         crate::place::cell_hides_ink_measured(
             &t.cells[i].blocks,
-            &advances[i],
+            &measured[i].0,
+            measured[i].1,
             doc,
             widths[i],
             fonts,

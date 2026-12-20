@@ -603,6 +603,10 @@ pub fn place_doc(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDo
         let mut marks = PageNumberMarkPages::default();
         // #544 — 글 앞 · 글 뒤 표의 자리. NaiveLayout · block_pages 와 같은 판정(LOCKSTEP).
         let floats = crate::SectionFloatTables::of(sec);
+        // 문단 기준 위아래 표의 시각적 흐름 순서(NaiveLayout · block_pages 와 같은 판정, LOCKSTEP).
+        let flow_plan = crate::SectionFlowPlan::of(sec);
+        let last_draw_flow = last_draw.map(|last| flow_plan.flow_pos(last));
+        let mut anchor_origin: Option<crate::AnchorOrigin> = None;
         // #647 — 한 호스트 줄에 나란히 놓이는 표(NaiveLayout · block_pages 와 같은 판정).
         let mut line_tables = crate::LineTables::of(&sec.blocks, body_w, doc, fonts);
         // #541 — 빈 줄 감추기(NaiveLayout · block_pages 와 같은 판정).
@@ -610,7 +614,8 @@ pub fn place_doc(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDo
         // 쪽 아래를 넘은 떠 있는 표의 나머지 행 — 구역을 다 놓은 뒤 다음 쪽들 맨 위에 그린다.
         let mut float_rest: Vec<FloatTableRest> = Vec::new();
 
-        for (blk_idx, block) in sec.blocks.iter().enumerate() {
+        for (flow_pos, &blk_idx) in flow_plan.order().iter().enumerate() {
+            let block = &sec.blocks[blk_idx];
             match block {
                 Block::Paragraph(p) => {
                     let ps = doc.para_shapes.get(p.para_shape);
@@ -648,10 +653,22 @@ pub fn place_doc(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDo
                         sec_idx,
                         blk_idx,
                         &mut last_drawn,
-                        last_draw.is_some_and(|last| blk_idx > last),
+                        last_draw_flow.is_some_and(|last| flow_pos > last),
                         true,
                         &mut hider,
                     );
+                    if flow_plan.has_deferred_for(blk_idx) {
+                        crate::AnchorOrigin::record_paragraph(
+                            &mut anchor_origin,
+                            blk_idx,
+                            placed_para.anchor_page,
+                            0,
+                            placed_para.frame.para_top - mt,
+                            pages.len() - 1,
+                            0,
+                            placed_para.inline_bottom,
+                        );
+                    }
                     marks.on_page(placed_para.first_line_page, p);
                     // #544 — 이 문단이 품은 글 앞 · 글 뒤 표를 문단 위 자리에 그린다(흐름은 안 쓴다).
                     for t_idx in floats.hosted_by(blk_idx) {
@@ -755,6 +772,16 @@ pub fn place_doc(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDo
                     };
                     // #647 — 한 호스트 줄의 둘째 표부터는 줄 위로 돌아가 나란히 — 제 폭으로, 줄 왼쪽에서 앞 표들 다음 자리에
                     // (LOCKSTEP: NaiveLayout · block_pages).
+                    if let Some((host, voff)) = flow_plan.deferred(blk_idx) {
+                        vert = crate::AnchorOrigin::deferred_vert(
+                            anchor_origin,
+                            host,
+                            pages.len() - 1,
+                            0,
+                            voff,
+                            vert,
+                        );
+                    }
                     let entry_page = pages.len() - 1;
                     vert = line_tables.begin(t, blk_idx, entry_page, vert, body_h, |w| {
                         crate::table_page_flow_row_heights(t, w, body_h, doc, fonts)
@@ -845,6 +872,29 @@ pub fn place_doc(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDo
                         );
                     }
                     let end_page = pages.len() - 1;
+                    if let Some(host) = flow_plan.inline_host(blk_idx) {
+                        let first_frag_page = (entry.0..=end_page)
+                            .find(|&p| {
+                                pages[p].tables.iter().any(|pt| {
+                                    pt.section == sec_idx
+                                        && pt.block == blk_idx
+                                        && pt.ancestors.is_empty()
+                                })
+                            })
+                            .unwrap_or(end_page);
+                        crate::AnchorOrigin::record_inline_table(
+                            &mut anchor_origin,
+                            host,
+                            entry.0,
+                            0,
+                            entry.1,
+                            first_frag_page,
+                            0,
+                            end_page,
+                            0,
+                            vert + t.outer_margin_bottom.max(0) as f64,
+                        );
+                    }
                     marks.on_table(&pages, start_page, end_page, sec_idx, blk_idx, block, t);
                     // Provenance bands for point-to-scope: one band per fragment page from its ACTUAL box,
                     // so own_hit_test resolves the table — and the scope pin hugs it — on EVERY page it
@@ -889,6 +939,15 @@ pub fn place_doc(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDo
                         line_tables.stores(),
                     );
                     vert = line_tables.end(t, blk_idx, entry, pages.len() - 1, vert, after);
+                    if let Some((host, _)) = flow_plan.deferred(blk_idx) {
+                        crate::AnchorOrigin::advance_deferred(
+                            &mut anchor_origin,
+                            host,
+                            pages.len() - 1,
+                            0,
+                            vert,
+                        );
+                    }
                     started = true;
                 }
             }
@@ -932,9 +991,12 @@ fn place_doc_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Plac
         let mut marks = PageNumberMarkPages::default();
         // #544 — 글 앞 · 글 뒤 표(한 단 걸음과 같은 판정).
         let floats = crate::SectionFloatTables::of(section);
+        let flow_plan = crate::SectionFlowPlan::of(section);
+        let mut anchor_origin: Option<crate::AnchorOrigin> = None;
         let mut float_rest: Vec<FloatTableRest> = Vec::new();
 
-        for (block_index, block) in section.blocks.iter().enumerate() {
+        for &block_index in flow_plan.order() {
+            let block = &section.blocks[block_index];
             match block {
                 Block::Paragraph(paragraph) => {
                     let shape = doc.para_shapes.get(paragraph.para_shape);
@@ -976,6 +1038,18 @@ fn place_doc_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Plac
                         None,
                         true,
                     );
+                    if flow_plan.has_deferred_for(block_index) {
+                        crate::AnchorOrigin::record_paragraph(
+                            &mut anchor_origin,
+                            block_index,
+                            placed_para.anchor_page,
+                            placed_para.anchor_col,
+                            placed_para.anchor_vert,
+                            pages.len() - 1,
+                            flow.column_index(),
+                            placed_para.inline_bottom,
+                        );
+                    }
                     marks.on_page(placed_para.first_line_page, paragraph);
                     // #544 — 이 문단이 품은 글 앞 · 글 뒤 표(한 단 걸음과 같다).
                     for t_idx in floats.hosted_by(block_index) {
@@ -1073,6 +1147,18 @@ fn place_doc_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Plac
                         Some((inner, frame)) => (inner, *frame),
                         None => (table, None),
                     };
+                    if let Some((host, voff)) = flow_plan.deferred(block_index) {
+                        let next_v = crate::AnchorOrigin::deferred_vert(
+                            anchor_origin,
+                            host,
+                            pages.len() - 1,
+                            flow.column_index(),
+                            voff,
+                            flow.vert(),
+                        );
+                        flow.set_vert(next_v);
+                    }
+                    let entry_lane = (pages.len() - 1, flow.column_index(), flow.vert());
                     if flow.vert() > 0.0 {
                         flow.add(table.outer_margin_top.max(0) as f64);
                     }
@@ -1127,7 +1213,7 @@ fn place_doc_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Plac
                             UndrawnShape::TableCaption,
                         );
                     }
-                    place_table_columns(
+                    let first_frag = place_table_columns(
                         table,
                         doc,
                         fonts,
@@ -1162,6 +1248,20 @@ fn place_doc_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Plac
                         );
                     }
                     let end_page = pages.len() - 1;
+                    if let Some(host) = flow_plan.inline_host(block_index) {
+                        crate::AnchorOrigin::record_inline_table(
+                            &mut anchor_origin,
+                            host,
+                            entry_lane.0,
+                            entry_lane.1,
+                            entry_lane.2,
+                            first_frag.0,
+                            first_frag.1,
+                            end_page,
+                            flow.column_index(),
+                            flow.vert() + table.outer_margin_bottom.max(0) as f64,
+                        );
+                    }
                     marks.on_table(
                         &pages,
                         start_page,
@@ -1198,6 +1298,15 @@ fn place_doc_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Plac
                             stores,
                         ),
                     ));
+                    if let Some((host, _)) = flow_plan.deferred(block_index) {
+                        crate::AnchorOrigin::advance_deferred(
+                            &mut anchor_origin,
+                            host,
+                            pages.len() - 1,
+                            flow.column_index(),
+                            flow.vert(),
+                        );
+                    }
                     started = true;
                 }
             }
@@ -1317,7 +1426,7 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
             page_idx += 1; // each section starts on a fresh page
         }
         let mut vert = 0.0f64;
-        let mut sec_pages = Vec::with_capacity(sec.blocks.len());
+        let mut sec_pages: Vec<Vec<usize>> = vec![Vec::new(); sec.blocks.len()];
         // "쪽 나누기 앞에서" — NaiveLayout/place_doc 와 공유하는 단일 판정(이슈 080, LOCKSTEP).
         let brk = crate::section_page_breaks(sec, doc);
         // 이슈 314 — 이 뒤의 빈 줄은 쪽을 못 만든다. 구역마다 한 번만 센다.
@@ -1328,11 +1437,15 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
         // 순서)는 호스트를 놓은 뒤 쪽을 고쳐 적고, 앞에 오는 표(.hwp 순서)는 여기 적어 둔 쪽을 쓴다.
         let floats = crate::SectionFloatTables::of(sec);
         let mut float_page: Vec<Option<usize>> = vec![None; sec.blocks.len()];
+        let flow_plan = crate::SectionFlowPlan::of(sec);
+        let last_draw_flow = last_draw.map(|last| flow_plan.flow_pos(last));
+        let mut anchor_origin: Option<crate::AnchorOrigin> = None;
         // #647 — 한 호스트 줄에 나란히 놓이는 표(NaiveLayout · place_doc 과 같은 판정).
         let mut line_tables = crate::LineTables::of(&sec.blocks, body_w, doc, fonts);
         // #541 — 빈 줄 감추기(NaiveLayout · place_doc 과 같은 판정).
         let mut hider = crate::EmptyLineHider::of(sec);
-        for (blk_idx, block) in sec.blocks.iter().enumerate() {
+        for (flow_pos, &blk_idx) in flow_plan.order().iter().enumerate() {
+            let block = &sec.blocks[blk_idx];
             match block {
                 Block::Paragraph(p) => {
                     let ps = doc.para_shapes.get(p.para_shape);
@@ -1345,7 +1458,7 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
                     // stay 1:1) at the current page, then skip. Mirrors NaiveLayout + place_doc.
                     // #544 — an anchor whose tables all float over the text keeps its line.
                     if floats.skips_line(blk_idx, p) {
-                        sec_pages.push(vec![page_idx]);
+                        sec_pages[blk_idx] = vec![page_idx];
                         started = true;
                         continue;
                     }
@@ -1364,7 +1477,9 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
                     let (band_page, band_top) = (page_idx, vert);
                     // 문단 위가 놓인 쪽(place_paragraph 의 `para_anchor` 와 같은 규칙) — 떠 있는 표의 쪽.
                     let mut anchor_page = band_page;
+                    let mut anchor_para_top = band_top;
                     let first_line_pushed = band.is_some_and(|plan| plan.pushes_line(0));
+                    let mut last_line_leading = 0.0f64;
                     for (li, ls) in lines.iter().enumerate() {
                         if let Some(crate::FloatBandPlan::Here {
                             shift_line: Some(at),
@@ -1389,13 +1504,14 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
                                 ls,
                                 vert,
                                 body_h,
-                                last_draw.is_some_and(|last| blk_idx > last),
+                                last_draw_flow.is_some_and(|last| flow_pos > last),
                             )
                         {
                             page_idx += 1;
                             vert = 0.0;
                             if li == 0 && !first_line_pushed {
                                 anchor_page = page_idx;
+                                anchor_para_top = 0.0;
                             }
                         }
                         if ls.horz_size > 0.0 && !hide {
@@ -1403,33 +1519,58 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
                         }
                         line_pages.push(page_idx); // the block starts where its first line lands
                         if !hide {
+                            last_line_leading = crate::trailing_leading(ls, ratio);
                             vert += crate::line_advance(ls, ratio);
                         }
                     }
                     if line_pages.is_empty() {
                         line_pages.push(page_idx);
                     }
+                    let mut band_extended = false;
                     match band {
                         Some(crate::FloatBandPlan::Here { end, .. }) if page_idx == band_page => {
-                            vert = vert.max(band_top + end);
+                            let next_v = vert.max(band_top + end);
+                            band_extended = next_v > vert;
+                            vert = next_v;
                             last_drawn = band_page; // 이슈 307 — 도형이 그 쪽을 차지한다
                         }
                         Some(crate::FloatBandPlan::NextPage { height }) => {
                             page_idx += 1;
                             vert = height;
+                            band_extended = true;
                             last_drawn = page_idx;
                         }
                         _ => {}
                     }
+                    if flow_plan.has_deferred_for(blk_idx) {
+                        let inline_bottom = if hidden {
+                            anchor_para_top
+                        } else if band_extended {
+                            vert
+                        } else {
+                            (vert - last_line_leading).max(anchor_para_top)
+                        };
+                        crate::AnchorOrigin::record_paragraph(
+                            &mut anchor_origin,
+                            blk_idx,
+                            anchor_page,
+                            0,
+                            anchor_para_top,
+                            page_idx,
+                            0,
+                            inline_bottom,
+                        );
+                    }
                     // #544 — 이 문단이 품은 떠 있는 표는 문단 위 쪽에 그려진다.
                     for t_idx in floats.hosted_by(blk_idx) {
                         crate::mark_drawn(&mut last_drawn, anchor_page);
-                        match sec_pages.get_mut(t_idx) {
-                            Some(table_pages) => *table_pages = vec![anchor_page, anchor_page],
-                            None => float_page[t_idx] = Some(anchor_page),
+                        if sec_pages[t_idx].is_empty() {
+                            float_page[t_idx] = Some(anchor_page);
+                        } else {
+                            sec_pages[t_idx] = vec![anchor_page, anchor_page];
                         }
                     }
-                    sec_pages.push(line_pages);
+                    sec_pages[blk_idx] = line_pages;
                     if hidden {
                         vert = para_top;
                     } else {
@@ -1451,7 +1592,7 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
                         if floats.drawn_by(blk_idx).is_none() {
                             crate::mark_drawn(&mut last_drawn, at);
                         }
-                        sec_pages.push(vec![at, at]);
+                        sec_pages[blk_idx] = vec![at, at];
                         started = true;
                         continue;
                     }
@@ -1459,6 +1600,16 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
                     // NaiveLayout so the start pages stay lockstep.
                     let unwrapped = crate::unwrap_frame_table(t);
                     let t = unwrapped.as_ref().map(|(it, _)| it).unwrap_or(t);
+                    if let Some((host, voff)) = flow_plan.deferred(blk_idx) {
+                        vert = crate::AnchorOrigin::deferred_vert(
+                            anchor_origin,
+                            host,
+                            page_idx,
+                            0,
+                            voff,
+                            vert,
+                        );
+                    }
                     // #647 — 한 호스트 줄의 둘째 표부터는 줄 위로 돌아가 나란히(LOCKSTEP: place_doc · NaiveLayout).
                     vert = line_tables.begin(t, blk_idx, page_idx, vert, body_h, |w| {
                         crate::table_page_flow_row_heights(t, w, body_h, doc, fonts)
@@ -1569,6 +1720,20 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
                             &mut vert,
                         );
                     }
+                    if let Some(host) = flow_plan.inline_host(blk_idx) {
+                        crate::AnchorOrigin::record_inline_table(
+                            &mut anchor_origin,
+                            host,
+                            entry.0,
+                            0,
+                            entry.1,
+                            table_start,
+                            0,
+                            page_idx,
+                            0,
+                            vert + t.outer_margin_bottom.max(0) as f64,
+                        );
+                    }
                     let after = crate::table_after_advance(
                         t,
                         &sec.blocks,
@@ -1577,7 +1742,16 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
                         line_tables.stores(),
                     );
                     vert = line_tables.end(t, blk_idx, entry, page_idx, vert, after);
-                    sec_pages.push(vec![table_start, page_idx]);
+                    if let Some((host, _)) = flow_plan.deferred(blk_idx) {
+                        crate::AnchorOrigin::advance_deferred(
+                            &mut anchor_origin,
+                            host,
+                            page_idx,
+                            0,
+                            vert,
+                        );
+                    }
+                    sec_pages[blk_idx] = vec![table_start, page_idx];
                     // No trailing page-slice (matches place_doc/NaiveLayout): a leftover over-tall row /
                     // margin spill is resolved by the next block's reserve, so the recorded start pages
                     // stay aligned with place_doc's fragment pages.
@@ -1700,11 +1874,15 @@ fn block_pages_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Ve
         }
         let breaks = crate::section_page_breaks(section, doc);
         let mut flow = crate::ColumnFlow::new(body_w);
-        let mut section_pages = Vec::with_capacity(section.blocks.len());
+        let mut section_pages = vec![0usize; section.blocks.len()];
         // #544 — 글 앞 · 글 뒤 표(한 단 걸음 `walk_block_pages` 와 같은 규칙).
         let floats = crate::SectionFloatTables::of(section);
         let mut float_page: Vec<Option<usize>> = vec![None; section.blocks.len()];
-        for (block_index, block) in section.blocks.iter().enumerate() {
+        let mut float_recorded: Vec<bool> = vec![false; section.blocks.len()];
+        let flow_plan = crate::SectionFlowPlan::of(section);
+        let mut anchor_origin: Option<crate::AnchorOrigin> = None;
+        for &block_index in flow_plan.order() {
+            let block = &section.blocks[block_index];
             match block {
                 Block::Paragraph(paragraph) => {
                     let shape = doc.para_shapes.get(paragraph.para_shape);
@@ -1720,7 +1898,7 @@ fn block_pages_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Ve
                         page_index += 1;
                     }
                     if floats.skips_line(block_index, paragraph) {
-                        section_pages.push(page_index);
+                        section_pages[block_index] = page_index;
                         started = true;
                         continue;
                     }
@@ -1742,7 +1920,10 @@ fn block_pages_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Ve
                     let band_lane = (page_index, flow.column_index(), flow.vert());
                     // 문단 위가 놓인 쪽(place_paragraph_columns 의 `para_anchor` 와 같은 규칙).
                     let mut anchor_page = page_index;
+                    let mut anchor_col = flow.column_index();
+                    let mut anchor_vert = flow.vert();
                     let first_line_pushed = band.is_some_and(|plan| plan.pushes_line(0));
+                    let mut last_line_leading = 0.0f64;
                     for (index, line) in lines.iter().enumerate() {
                         if let Some(crate::FloatBandPlan::Here {
                             shift_line: Some(at),
@@ -1766,34 +1947,59 @@ fn block_pages_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Ve
                             && (page_index, flow.column_index()) != lane_before
                         {
                             anchor_page = page_index;
+                            anchor_col = flow.column_index();
+                            anchor_vert = flow.vert();
                         }
                         if !recorded {
-                            section_pages.push(page_index);
+                            section_pages[block_index] = page_index;
                             recorded = true;
                         }
+                        last_line_leading = crate::trailing_leading(line, ratio);
                         flow.add(crate::line_advance(line, ratio));
                     }
                     if !recorded {
-                        section_pages.push(page_index);
+                        section_pages[block_index] = page_index;
                     }
+                    let mut band_extended = false;
                     match band {
                         Some(crate::FloatBandPlan::Here { end, .. })
                             if (page_index, flow.column_index()) == (band_lane.0, band_lane.1) =>
                         {
-                            flow.add((band_lane.2 + end - flow.vert()).max(0.0));
+                            let extra = (band_lane.2 + end - flow.vert()).max(0.0);
+                            band_extended = extra > 0.0;
+                            flow.add(extra);
                         }
                         Some(crate::FloatBandPlan::NextPage { height }) => {
                             if flow.advance_column() {
                                 page_index += 1;
                             }
                             flow.add(height);
+                            band_extended = true;
                         }
                         _ => {}
                     }
+                    if flow_plan.has_deferred_for(block_index) {
+                        let inline_bottom = if band_extended {
+                            flow.vert()
+                        } else {
+                            (flow.vert() - last_line_leading).max(anchor_vert)
+                        };
+                        crate::AnchorOrigin::record_paragraph(
+                            &mut anchor_origin,
+                            block_index,
+                            anchor_page,
+                            anchor_col,
+                            anchor_vert,
+                            page_index,
+                            flow.column_index(),
+                            inline_bottom,
+                        );
+                    }
                     for t_idx in floats.hosted_by(block_index) {
-                        match section_pages.get_mut(t_idx) {
-                            Some(table_page) => *table_page = anchor_page,
-                            None => float_page[t_idx] = Some(anchor_page),
+                        if float_recorded[t_idx] {
+                            section_pages[t_idx] = anchor_page;
+                        } else {
+                            float_page[t_idx] = Some(anchor_page);
                         }
                     }
                     flow.add(shape.map(|value| value.space_after).unwrap_or(0).max(0) as f64);
@@ -1806,12 +2012,25 @@ fn block_pages_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Ve
                     }
                     // #544 — 떠 있는 표는 흐름을 쓰지 않고 호스트 문단 위 쪽에 놓인다.
                     if crate::table_floats_over_text(table) {
-                        section_pages.push(float_page[block_index].unwrap_or(page_index));
+                        section_pages[block_index] = float_page[block_index].unwrap_or(page_index);
+                        float_recorded[block_index] = true;
                         started = true;
                         continue;
                     }
                     let promoted = crate::unwrap_frame_table(table);
                     let table = promoted.as_ref().map(|(inner, _)| inner).unwrap_or(table);
+                    if let Some((host, voff)) = flow_plan.deferred(block_index) {
+                        let next_v = crate::AnchorOrigin::deferred_vert(
+                            anchor_origin,
+                            host,
+                            page_index,
+                            flow.column_index(),
+                            voff,
+                            flow.vert(),
+                        );
+                        flow.set_vert(next_v);
+                    }
+                    let entry_lane = (page_index, flow.column_index(), flow.vert());
                     if flow.vert() > 0.0 {
                         flow.add(table.outer_margin_top.max(0) as f64);
                     }
@@ -1861,7 +2080,8 @@ fn block_pages_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Ve
                     {
                         page_index += 1;
                     }
-                    section_pages.push(page_index);
+                    let first_frag = (page_index, flow.column_index());
+                    section_pages[block_index] = page_index;
                     for (row, height) in rows.iter().enumerate() {
                         let available = flow.available_height(body_h);
                         if row > 0
@@ -1889,6 +2109,20 @@ fn block_pages_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Ve
                             &mut page_index,
                         );
                     }
+                    if let Some(host) = flow_plan.inline_host(block_index) {
+                        crate::AnchorOrigin::record_inline_table(
+                            &mut anchor_origin,
+                            host,
+                            entry_lane.0,
+                            entry_lane.1,
+                            entry_lane.2,
+                            first_frag.0,
+                            first_frag.1,
+                            page_index,
+                            flow.column_index(),
+                            flow.vert() + table.outer_margin_bottom.max(0) as f64,
+                        );
+                    }
                     flow.add(crate::table_flow_advance(
                         flow.vert(),
                         crate::table_after_advance(
@@ -1899,6 +2133,15 @@ fn block_pages_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Ve
                             stores,
                         ),
                     ));
+                    if let Some((host, _)) = flow_plan.deferred(block_index) {
+                        crate::AnchorOrigin::advance_deferred(
+                            &mut anchor_origin,
+                            host,
+                            page_index,
+                            flow.column_index(),
+                            flow.vert(),
+                        );
+                    }
                     started = true;
                 }
             }
@@ -1989,6 +2232,7 @@ fn place_paragraph(
     let mut para_anchor = (band_page, band_top);
     let first_line_pushed = band.is_some_and(|plan| plan.pushes_line(0));
     let mut hidden = false;
+    let mut last_line_leading = 0.0f64;
 
     for (li, ls) in lines.iter().enumerate() {
         if let Some(crate::FloatBandPlan::Here {
@@ -2065,13 +2309,17 @@ fn place_paragraph(
         // own surface ever becomes editable.)
 
         if !hide {
+            last_line_leading = crate::trailing_leading(ls, ratio);
             *vert += crate::line_advance(ls, ratio);
         }
     }
     let mut spill = None;
+    let mut band_extended = false;
     match band {
         Some(crate::FloatBandPlan::Here { end, .. }) if pages.len() - 1 == band_page => {
-            *vert = vert.max(band_top + end);
+            let next_v = vert.max(band_top + end);
+            band_extended = next_v > *vert;
+            *vert = next_v;
             *last_drawn = band_page; // 이슈 307 — 도형이 그 쪽을 차지한다
         }
         Some(crate::FloatBandPlan::NextPage { height }) => {
@@ -2083,10 +2331,18 @@ fn place_paragraph(
                 para: (ml + ind.left, ind.wrap_w),
             });
             *vert = height;
+            band_extended = true;
             *last_drawn = pages.len() - 1;
         }
         _ => {}
     }
+    let inline_bottom = if hidden {
+        para_anchor.1
+    } else if band_extended {
+        *vert
+    } else {
+        (*vert - last_line_leading).max(para_anchor.1)
+    };
     let first = first_line_page.unwrap_or(pages.len() - 1);
     let frame = FloatFrame {
         body: (ml, mt, body_w, body_h),
@@ -2108,6 +2364,9 @@ fn place_paragraph(
     ParaPlaced {
         first_line_page: first,
         anchor_page: para_anchor.0,
+        anchor_col: 0,
+        anchor_vert: para_anchor.1,
+        inline_bottom,
         frame,
         hidden,
     }
@@ -2151,9 +2410,16 @@ fn place_paragraph_columns(
     let band = crate::float_band_plan(p, &lines, ratio, flow.vert(), flow.available_height(body_h))
         .filter(|_| float_band);
     let band_lane = (pages.len(), flow.column_index(), flow.vert());
-    // 문단 위(쪽 번호 · 쪽 위 y · 단 상자) — 떠 있는 도형의 문단 · 단 기준 자리.
-    let mut para_anchor = (pages.len() - 1, mt + flow.y(), flow.box_now());
+    // 문단 위(쪽 번호 · 단 번호 · 단 상대 y · 쪽 위 y · 단 상자) — 떠 있는 도형의 문단 · 단 기준 자리.
+    let mut para_anchor = (
+        pages.len() - 1,
+        flow.column_index(),
+        flow.vert(),
+        mt + flow.y(),
+        flow.box_now(),
+    );
     let first_line_pushed = band.is_some_and(|plan| plan.pushes_line(0));
+    let mut last_line_leading = 0.0f64;
 
     for (line_index, line) in lines.iter().enumerate() {
         if let Some(crate::FloatBandPlan::Here {
@@ -2179,7 +2445,13 @@ fn place_paragraph_columns(
             && !first_line_pushed
             && (pages.len(), flow.column_index()) != lane_before
         {
-            para_anchor = (pages.len() - 1, mt + flow.y(), flow.box_now());
+            para_anchor = (
+                pages.len() - 1,
+                flow.column_index(),
+                flow.vert(),
+                mt + flow.y(),
+                flow.box_now(),
+            );
         }
         first_line_page.get_or_insert(pages.len() - 1);
         let column = flow.box_now();
@@ -2224,14 +2496,18 @@ fn place_paragraph_columns(
                 page_out, atom, x, line_top, baseline, doc, fonts, section, block, 1.0,
             );
         }
+        last_line_leading = crate::trailing_leading(line, ratio);
         flow.add(crate::line_advance(line, ratio));
     }
     let mut spill = None;
+    let mut band_extended = false;
     match band {
         Some(crate::FloatBandPlan::Here { end, .. })
             if (pages.len(), flow.column_index()) == (band_lane.0, band_lane.1) =>
         {
-            flow.add((band_lane.2 + end - flow.vert()).max(0.0));
+            let extra = (band_lane.2 + end - flow.vert()).max(0.0);
+            band_extended = extra > 0.0;
+            flow.add(extra);
         }
         Some(crate::FloatBandPlan::NextPage { height }) => {
             if flow.advance_column() {
@@ -2246,12 +2522,18 @@ fn place_paragraph_columns(
                 para: (ml + next.x + ind.left, ind.wrap_w),
             });
             flow.add(height);
+            band_extended = true;
         }
         _ => {}
     }
     let first = first_line_page.unwrap_or(pages.len() - 1);
     let (_, _, body_w, _) = crate::body_box(page);
-    let (anchor_page, para_top, column) = para_anchor;
+    let (anchor_page, anchor_col, anchor_vert, para_top, column) = para_anchor;
+    let inline_bottom = if band_extended {
+        flow.vert()
+    } else {
+        (flow.vert() - last_line_leading).max(anchor_vert)
+    };
     let frame = FloatFrame {
         body: (ml, mt, body_w, body_h),
         column: (ml + column.x, column.width),
@@ -2272,6 +2554,9 @@ fn place_paragraph_columns(
     ParaPlaced {
         first_line_page: first,
         anchor_page,
+        anchor_col,
+        anchor_vert,
+        inline_bottom,
         frame,
         hidden: false, // 다단 흐름은 빈 줄 감추기를 쓰지 않는다(#541 — 단이 하나인 구역만)
     }
@@ -2376,9 +2661,11 @@ fn place_caption_columns(
                 );
                 flow.add(shape.map(|value| value.space_after).unwrap_or(0).max(0) as f64);
             }
-            Block::Table(table) => place_table_columns(
-                table, doc, fonts, ml, mt, body_h, flow, pages, page, section, block, None,
-            ),
+            Block::Table(table) => {
+                let _ = place_table_columns(
+                    table, doc, fonts, ml, mt, body_h, flow, pages, page, section, block, None,
+                );
+            }
         }
     }
     // #543 — 캡션 블록의 마지막 줄은 줄 간격을 쓰지 않는다(`caption_trailing_leading`).
@@ -2624,9 +2911,9 @@ fn place_table_columns(
     section: usize,
     block: usize,
     frame: Option<CellEdge>,
-) {
+) -> (usize, usize) {
     if t.rows == 0 || t.cols == 0 {
-        return;
+        return (pages.len() - 1, flow.column_index());
     }
     let table_width = flow.min_width();
     let col_x = column_offsets(t, table_width);
@@ -2646,6 +2933,7 @@ fn place_table_columns(
     {
         new_page(pages, page);
     }
+    let first_frag = (pages.len() - 1, flow.column_index());
 
     let mut fragment_first = 0usize;
     let mut fragment_x = ml + flow.box_now().x;
@@ -2692,6 +2980,7 @@ fn place_table_columns(
         block,
         frame,
     );
+    first_frag
 }
 
 /// Draw ONE page fragment of a table: rows `[first, last)` anchored at `frag_top` on the LAST page, as a
@@ -3159,8 +3448,8 @@ pub(crate) fn cell_hides_ink(
     fonts: &dyn FontMetricsProvider,
     box_h: f64,
 ) -> bool {
-    let advances = cell_block_advances(blocks, doc, textw, fonts);
-    cell_hides_ink_measured(blocks, &advances, doc, textw, fonts, box_h)
+    let (steps, content_h) = crate::cell_layout_steps(blocks, doc, textw, fonts);
+    cell_hides_ink_measured(blocks, &steps, content_h, doc, textw, fonts, box_h)
 }
 
 /// Stricter #659 page-foot predicate: shortening a row must retain the WHOLE painting line box
@@ -3173,42 +3462,31 @@ pub(crate) fn cell_hides_page_end_ink(
     fonts: &dyn FontMetricsProvider,
     box_h: f64,
 ) -> bool {
-    let advances = cell_block_advances(blocks, doc, textw, fonts);
-    cell_hides_ink_measured_with_policy(blocks, &advances, doc, textw, fonts, box_h, true)
+    let (steps, content_h) = crate::cell_layout_steps(blocks, doc, textw, fonts);
+    cell_hides_ink_measured_with_policy(blocks, &steps, content_h, doc, textw, fonts, box_h, true)
 }
 
-/// How far each block of a cell stack moves the cursor ([`crate::cell_block_advance`]) — one typeset of
-/// every nested table, shared by the row need and [`cell_hides_ink_measured`].
-pub(crate) fn cell_block_advances(
-    blocks: &[Block],
-    doc: &SemanticDoc,
-    textw: f64,
-    fonts: &dyn FontMetricsProvider,
-) -> Vec<f64> {
-    (0..blocks.len())
-        .map(|bi| crate::cell_block_advance(blocks, bi, doc, textw, fonts))
-        .collect()
-}
-
-/// [`cell_hides_ink`] over the block advances [`cell_block_advances`] already measured. The stack starts
-/// where [`place_cell_content`] starts it (vertically centered when it is shorter than the box — a line
-/// under tight spacing can still reach past the box), and ink is a painting text line's baseline or the
-/// bottom of an object / rectangle line or of a nested table.
+/// [`cell_hides_ink`] over the visual steps [`crate::cell_layout_steps`] already measured. The stack
+/// starts where [`place_cell_content`] starts it (vertically centered when it is shorter than the box
+/// — a line under tight spacing can still reach past the box), and ink is a painting text line's
+/// baseline or the bottom of an object / rectangle line or of a nested table.
 pub(crate) fn cell_hides_ink_measured(
     blocks: &[Block],
-    advances: &[f64],
+    steps: &[crate::CellBlockPlacement],
+    content_h: f64,
     doc: &SemanticDoc,
     textw: f64,
     fonts: &dyn FontMetricsProvider,
     box_h: f64,
 ) -> bool {
-    cell_hides_ink_measured_with_policy(blocks, advances, doc, textw, fonts, box_h, false)
+    cell_hides_ink_measured_with_policy(blocks, steps, content_h, doc, textw, fonts, box_h, false)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn cell_hides_ink_measured_with_policy(
     blocks: &[Block],
-    advances: &[f64],
+    steps: &[crate::CellBlockPlacement],
+    content_h: f64,
     doc: &SemanticDoc,
     textw: f64,
     fonts: &dyn FontMetricsProvider,
@@ -3216,21 +3494,26 @@ fn cell_hides_ink_measured_with_policy(
     preserve_text_line_box: bool,
 ) -> bool {
     let clip_y = box_h + 0.5;
-    let content_h: f64 = advances.iter().sum();
-    let mut vy = ((box_h - content_h) / 2.0).max(0.0);
-    for (bi, b) in blocks.iter().enumerate() {
-        let advance = advances.get(bi).copied().unwrap_or(0.0);
+    let base_y = ((box_h - content_h) / 2.0).max(0.0);
+    let mut vy = base_y;
+    for step in steps {
+        let bi = step.index;
+        let b = &blocks[bi];
         let Block::Paragraph(p) = b else {
             // A nested table below the box is not drawn; one that runs past it paints over the next row.
-            let (_, host_bottom) = crate::cell_table_host_margins(blocks, bi);
-            if vy + advance - host_bottom > clip_y {
+            let tbl_y = step.anchored_y.map(|y| base_y + y).unwrap_or(vy);
+            if tbl_y + step.advance - step.table_bottom_margin > clip_y {
                 return true;
             }
-            vy += advance;
+            vy = if step.anchored_y.is_some() {
+                vy.max(tbl_y + step.advance)
+            } else {
+                tbl_y + step.advance
+            };
             continue;
         };
         if crate::cell_table_host(blocks, bi) {
-            vy += advance;
+            vy += step.advance;
             continue;
         }
         let atoms = paragraph_atoms(p, doc, fonts);
@@ -3306,15 +3589,19 @@ fn place_cell_content(
     let clip_y = if clip { cy + ch + 0.5 } else { f64::INFINITY };
     let (mut hidden_lines, mut hidden_tables) = (0usize, 0usize);
     // Total content height → start offset for vertical centering within the cell box.
-    let content_h = crate::cell_blocks_height(blocks, doc, textw, fonts);
-    let mut vy = cy + ((ch - content_h) / 2.0).max(0.0);
-    for (bi, b) in blocks.iter().enumerate() {
+    let (steps, content_h) = crate::cell_layout_steps(blocks, doc, textw, fonts);
+    let base_y = cy + ((ch - content_h) / 2.0).max(0.0);
+    let mut vy = base_y;
+    for step in &steps {
+        let bi = step.index;
+        let b = &blocks[bi];
         let Block::Paragraph(p) = b else {
             // A NESTED table (a table inside this cell): DRAW it at the current cursor — its height is
-            // already reserved in `content_h` (`crate::cell_block_advance`'s Table arm), so the cursor advances
+            // already reserved in `content_h` (`crate::cell_layout_steps`), so the cursor advances
             // by the SAME amount and the pagination math is untouched. Before this, the nested table's
             // glyphs/borders were skipped entirely → the cell (e.g. the 자가진단표 wrapped in a 1×1 table)
             // rendered BLANK. Other block kinds just advance the cursor as before.
+            let tbl_y = step.anchored_y.map(|y| base_y + y).unwrap_or(vy);
             if let Block::Table(nt) = b {
                 // The nested table's descent: its ancestors = this cell's full CellPath; its own
                 // block-within-parent = `bi` (this `Block::Table`'s index in the cell's blocks). The walk
@@ -3326,13 +3613,12 @@ fn place_cell_content(
                     self_block: bi,
                 };
                 // #613: a table on its host line sits below the line's outer top margin.
-                let (host_top, _) = crate::cell_table_host_margins(blocks, bi);
-                if vy < clip_y {
+                if tbl_y < clip_y {
                     place_nested_table(
                         pg,
                         nt,
                         cx + pad_left,
-                        vy + host_top,
+                        tbl_y + step.table_top_margin,
                         textw,
                         doc,
                         fonts,
@@ -3342,13 +3628,17 @@ fn place_cell_content(
                     hidden_tables += 1;
                 }
             }
-            vy += crate::cell_block_advance(blocks, bi, doc, textw, fonts);
+            vy = if step.anchored_y.is_some() {
+                vy.max(tbl_y + step.advance)
+            } else {
+                tbl_y + step.advance
+            };
             continue;
         };
         // #613: a table's empty host paragraph hangs no line of its own — the table took it. Only its
         // leading (when a paragraph follows) and paragraph spacing move the cursor, as the reserve does.
         if crate::cell_table_host(blocks, bi) {
-            vy += crate::cell_block_advance(blocks, bi, doc, textw, fonts);
+            vy += step.advance;
             continue;
         }
         let atoms = paragraph_atoms(p, doc, fonts);
@@ -3541,18 +3831,25 @@ fn walk_cell_lines(
     on_line: &mut dyn FnMut(&CellLineGeom) -> bool,
 ) {
     let textw = (cw - pad_left - pad_right).max(1.0);
-    let content_h = crate::cell_blocks_height(blocks, doc, textw, fonts);
-    let mut vy = cy + ((ch - content_h) / 2.0).max(0.0);
+    let (steps, content_h) = crate::cell_layout_steps(blocks, doc, textw, fonts);
+    let base_y = cy + ((ch - content_h) / 2.0).max(0.0);
+    let mut vy = base_y;
     let mut seg_base = 0usize; // cell-global ordinal of this model paragraph's FIRST "\n"-segment
-    for (bi, b) in blocks.iter().enumerate() {
+    for step in &steps {
+        let bi = step.index;
+        let b = &blocks[bi];
         let Block::Paragraph(p) = b else {
-            vy += crate::cell_block_advance(blocks, bi, doc, textw, fonts);
+            let tbl_y = step.anchored_y.map(|y| base_y + y).unwrap_or(vy);
+            vy = if step.anchored_y.is_some() {
+                vy.max(tbl_y + step.advance)
+            } else {
+                tbl_y + step.advance
+            };
             continue;
         };
         // #613 — a table's empty host paragraph (`crate::cell_table_host`) draws no line; its caret sits
         // where the next line would start and the cursor moves exactly as `place_cell_content` moves it.
-        let host_advance = crate::cell_table_host(blocks, bi)
-            .then(|| crate::cell_block_advance(blocks, bi, doc, textw, fonts));
+        let host_advance = crate::cell_table_host(blocks, bi).then_some(step.advance);
         let atoms = paragraph_atoms(p, doc, fonts);
         let glyphs: Vec<&GlyphInfo> = atoms
             .iter()
@@ -4767,6 +5064,14 @@ struct ParaPlaced {
     first_line_page: usize,
     /// The page its top (anchor) is on — where its floating objects go (#542 도형 · #544 표).
     anchor_page: usize,
+    /// The column index its top (anchor) is on (0 for single-column sections).
+    anchor_col: usize,
+    /// Column/page-relative vertical cursor at the paragraph's top (anchor).
+    anchor_vert: f64,
+    /// Column/page-relative vertical cursor at the bottom of the paragraph's inline content
+    /// (last line's box bottom, without trailing leading — where a `TOP_AND_BOTTOM` `vertRelTo="PARA"`
+    /// table anchored to this paragraph clears the inline text).
+    inline_bottom: f64,
     /// The boxes those objects are placed against there.
     frame: FloatFrame,
     /// #541 — its one empty line was hidden at the page bottom (the caller rewinds the paragraph's spacing).

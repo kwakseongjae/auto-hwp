@@ -1467,6 +1467,11 @@ pub(crate) fn parse_section(
                             });
                             // 리프트와 같다 — 통째로 다시 쓸 때 `treatAsChar="0"` 으로 남는다.
                             f.table.treat_as_char = Some(false);
+                        } else if attr_usize(&e, b"treatAsChar") == Some(0)
+                            && f.text_wrap == "TOP_AND_BOTTOM"
+                            && attr_str(&e, b"vertRelTo").as_deref() == Some("PARA")
+                        {
+                            f.table.para_anchor_vert_offset = Some(attr_offset(&e, b"vertOffset"));
                         }
                     }
                     mark_not_simple(&mut paras);
@@ -4565,6 +4570,49 @@ pub(crate) mod tests {
             let t = first_table(&blocks);
             assert_eq!(t.float_placement, None, "{wrap} tac={tac}");
             assert_eq!(t.treat_as_char, None, "{wrap} tac={tac}");
+            if wrap == "TOP_AND_BOTTOM" && tac == 0 {
+                assert_eq!(t.para_anchor_vert_offset, Some(-150));
+            } else {
+                assert_eq!(t.para_anchor_vert_offset, None, "{wrap} tac={tac}");
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_host_paragraph_captures_para_anchor_offset_and_inline_spacing() {
+        let anchored = r#"<hp:tbl id="1" zOrder="0" textWrap="TOP_AND_BOTTOM" rowCnt="1" colCnt="1"><hp:sz width="48000" height="5000"/><hp:pos treatAsChar="0" vertRelTo="PARA" horzRelTo="PARA" vertAlign="TOP" horzAlign="LEFT" vertOffset="7306" horzOffset="0"/><hp:tr><hp:tc><hp:subList><hp:p><hp:run><hp:t>A</hp:t></hp:run></hp:p></hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="48000" height="5000"/></hp:tc></hp:tr></hp:tbl>"#;
+        let inline = r#"<hp:tbl id="2" zOrder="1" textWrap="TOP_AND_BOTTOM" rowCnt="1" colCnt="1"><hp:sz width="48000" height="3000"/><hp:pos treatAsChar="1" vertRelTo="PARA" horzRelTo="PARA" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/><hp:tr><hp:tc><hp:subList><hp:p><hp:run><hp:t>B</hp:t></hp:run></hp:p></hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="48000" height="3000"/></hp:tc></hp:tr></hp:tbl>"#;
+        for (order, first_is_anchored) in [
+            (format!("{anchored}{inline}"), true),
+            (format!("{inline}{anchored}"), false),
+        ] {
+            let xml = format!(
+                r#"<hs:sec xmlns:hs="s" xmlns:hp="p"><hp:p id="1" paraPrIDRef="0"><hp:run charPrIDRef="0">{order}<hp:t/></hp:run><hp:linesegarray><hp:lineseg textpos="0" vertpos="0" vertsize="3000" spacing="900" horzpos="0" horzsize="48000"/></hp:linesegarray></hp:p></hs:sec>"#
+            );
+            let mut blocks = Vec::new();
+            parse_section(&xml, &mut blocks, &mut Vec::new(), &Default::default()).unwrap();
+            let tables: Vec<&Table> = blocks
+                .iter()
+                .filter_map(|b| match b {
+                    Block::Table(t) => Some(t),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(tables.len(), 2);
+            let (a, i) = if first_is_anchored {
+                (tables[0], tables[1])
+            } else {
+                (tables[1], tables[0])
+            };
+            assert_eq!(a.para_anchor_vert_offset, Some(7306));
+            assert!(!a.in_host_line);
+            assert_eq!(a.source_anchor_spacing_after, 0);
+            assert_eq!(i.para_anchor_vert_offset, None);
+            assert!(i.in_host_line);
+            if first_is_anchored {
+                assert!(i.host_line_stored);
+                assert_eq!(i.source_anchor_spacing_after, 900);
+            }
         }
     }
 

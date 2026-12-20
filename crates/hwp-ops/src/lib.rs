@@ -2345,6 +2345,92 @@ fn flag_tables_reflowed(blocks: &mut [Block]) {
     }
 }
 
+/// Predict the `Table::para_anchor_vert_offset` that `hwp-hwpx` will parse after `toHwpx` saves
+/// this table with `treatAsChar="0"`.
+///
+/// Matches `hwp-hwpx::serialize::apply_table_props` (parsed tables keep their original `textWrap`,
+/// `vertRelTo`, and `vertOffset` attributes verbatim), `emit_table` (synthesized non-floating
+/// tables emit `textWrap="TOP_AND_BOTTOM" vertRelTo="PARA" vertOffset="0"`), and
+/// `hwp-hwpx::parse` (`para_anchor_vert_offset` is captured iff `treatAsChar="0"` +
+/// `textWrap="TOP_AND_BOTTOM"` + `vertRelTo="PARA"` and not an overlay float).
+fn saved_para_anchor_vert_offset(
+    raw: Option<&[u8]>,
+    src_span: Option<(usize, usize)>,
+    has_float_placement: bool,
+) -> Option<HwpUnit> {
+    if has_float_placement {
+        return None;
+    }
+    let Some((s0, e0)) = src_span else {
+        return Some(0);
+    };
+    let original = raw.and_then(|b| std::str::from_utf8(b).ok())?;
+    if e0 > original.len()
+        || s0 >= e0
+        || !original.is_char_boundary(s0)
+        || !original.is_char_boundary(e0)
+        || !original[s0..].starts_with("<hp:tbl")
+    {
+        return None;
+    }
+    let open_end = original[s0..e0].find('>').map(|i| s0 + i + 1)?;
+    let open_tag = &original[s0..open_end];
+    if xml_attr(open_tag, "textWrap") != Some("TOP_AND_BOTTOM") {
+        return None;
+    }
+    let first_tr = original[open_end..e0]
+        .find("<hp:tr")
+        .map_or(e0, |i| open_end + i);
+    let between = &original[open_end..first_tr];
+    let pos_start = find_xml_tag(between, "<hp:pos")?;
+    let pos_end = pos_start + between[pos_start..].find('>')? + 1;
+    let pos_tag = &between[pos_start..pos_end];
+    if xml_attr(pos_tag, "vertRelTo") != Some("PARA") {
+        return None;
+    }
+    let voff = xml_attr(pos_tag, "vertOffset")
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .map(|v| v as i32)
+        .unwrap_or(0);
+    Some(voff)
+}
+
+fn find_xml_tag(haystack: &str, prefix: &str) -> Option<usize> {
+    let bytes = haystack.as_bytes();
+    let mut pos = 0;
+    while pos + prefix.len() <= bytes.len() {
+        let rel = haystack[pos..].find(prefix)?;
+        let start = pos + rel;
+        let next = bytes.get(start + prefix.len()).copied();
+        if matches!(next, Some(b' ' | b'\t' | b'\n' | b'\r' | b'/' | b'>')) {
+            return Some(start);
+        }
+        pos = start + prefix.len();
+    }
+    None
+}
+
+fn xml_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let bytes = tag.as_bytes();
+    let name_b = name.as_bytes();
+    let mut pos = 0;
+    while pos + name_b.len() + 2 < bytes.len() {
+        let rel = tag[pos..].find(name)?;
+        let start = pos + rel;
+        let after = start + name_b.len();
+        if start > 0 && bytes[start - 1].is_ascii_whitespace() && bytes.get(after) == Some(&b'=') {
+            let quote = *bytes.get(after + 1)?;
+            if quote == b'"' || quote == b'\'' {
+                let val_start = after + 2;
+                let val_end = val_start + tag[val_start..].find(quote as char)?;
+                return Some(&tag[val_start..val_end]);
+            }
+        }
+        pos = after;
+    }
+    None
+}
+
 fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
     match op {
         Op::AppendParagraph { section, text } => {
@@ -2612,7 +2698,7 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
                 ));
             }
             let path = path.as_deref().unwrap_or(&[]);
-            {
+            let table_meta = {
                 let t = table_at_mut(doc, *section, path, *index, "SetTableProps")?;
                 t.props_override = t.props_override.overlay(props);
                 // #643 — the host-line gap is Hangul's for a table in its line; reopened as a floating
@@ -2624,7 +2710,26 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
                     t.host_line_stored = false;
                     t.shares_host_line = false;
                     t.host_line_lead.clear();
+                } else if props.treat_as_char == Some(true) {
+                    // 글자처럼 취급(`treatAsChar="1"`)으로 바꾸면 다시 열 때 `para_anchor_vert_offset`이
+                    // 비므로 메모리에서도 즉시 비운다(본문 · 중첩 표 공통).
+                    t.para_anchor_vert_offset = None;
                 }
+                (t.src_span, t.float_placement.is_some())
+            };
+            // `treatAsChar="0"`으로 바꾸면 저장될 HWPX를 다시 열었을 때의 `para_anchor_vert_offset` 규칙과
+            // 같은 값으로 맞춘다(원본 XML이 `TOP_AND_BOTTOM` + `vertRelTo="PARA"`이면 원래 `vertOffset`,
+            // 합성 표는 writer 기본값 `0`, 떠 있는 표나 다른 wrap/relTo이면 `None`).
+            if props.treat_as_char == Some(false) {
+                let restored = saved_para_anchor_vert_offset(
+                    doc.sections
+                        .get(*section)
+                        .and_then(|s| s.provenance.raw.as_deref()),
+                    table_meta.0,
+                    table_meta.1,
+                );
+                let t = table_at_mut(doc, *section, path, *index, "SetTableProps")?;
+                t.para_anchor_vert_offset = restored;
             }
             // 글자처럼 취급을 켜면 다시 열 때 파서가 이 표를 호스트 줄에 실린 표(저장 줄 없음)로 읽는다 — 메모리도 같게.
             if props.treat_as_char == Some(true) && path.is_empty() {
