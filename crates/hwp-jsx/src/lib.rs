@@ -1325,6 +1325,7 @@ fn parse_cell(el: &JsxElement) -> Result<Cell> {
         stored_line_extent: None,
         template_span: None,
         height_delta: 0,
+        content_edited: false,
         dirty: Dirty(el.attrs.contains_key("data-dirty")),
     })
 }

@@ -1952,7 +1952,7 @@ fn build_table_patch(
     let same_cols =
         first_attr(open_tag, "colCnt").and_then(|v| v.trim().parse::<usize>().ok()) == Some(t.cols);
     let geometry_untouched = !t.geometry_edited;
-    let dirty_cells: Vec<&Cell> = t.cells.iter().filter(|c| c.dirty.is_dirty()).collect();
+    let dirty_cells: Vec<&Cell> = t.cells.iter().filter(|c| c.any_dirty()).collect();
     let cell_spans_ok = !dirty_cells.is_empty()
         && dirty_cells.iter().all(|c| {
             c.src_span.is_some_and(|(cs, ce)| {
@@ -1974,6 +1974,7 @@ fn build_table_patch(
             (s0, e0),
             open_end,
             t,
+            table_ref,
             plan,
             bf,
             sec_para_ref,
@@ -1988,6 +1989,25 @@ fn build_table_patch(
         let mut ok = true;
         for cell in &dirty_cells {
             let (cs, ce) = cell.src_span.expect("checked by cell_spans_ok");
+            // #479 — when this cell itself was not edited and only nested table(s) inside it are
+            // dirty, patch those nested tables surgically in place: keeps this cell's own tags,
+            // sibling paragraphs, stored lines, and untouched nested cells byte-verbatim, and
+            // coexists with edits to any sibling outer cell.
+            if !cell.own_dirty() {
+                if let Some(nested) = patch_nested_tables_in_cell(
+                    original,
+                    (cs, ce),
+                    cell,
+                    table_ref,
+                    plan,
+                    sec_para_ref,
+                    sec_plain_ref,
+                    next_id,
+                ) {
+                    cell_edits.extend(nested);
+                    continue;
+                }
+            }
             match patch_cell_xml(
                 &original[cs..ce],
                 cs,
@@ -1997,7 +2017,7 @@ fn build_table_patch(
                 sec_para_ref,
                 sec_plain_ref,
                 next_id,
-                true,
+                cell.dirty.is_dirty(),
             ) {
                 Some(xml) => cell_edits.push((cs, ce, xml)),
                 None => {
@@ -2124,6 +2144,57 @@ fn first_row_offset(body: &str) -> Option<usize> {
     body[from..].find("<hp:tr").map(|k| from + k)
 }
 
+/// #479 — surgically patch every dirty nested `<hp:tbl>` inside a clean host cell (`!cell.own_dirty()`).
+/// Each dirty nested table must carry a valid `<hp:tbl>…</hp:tbl>` span inside `(cs, ce)` and is
+/// delegated to [`build_table_patch`], keeping the host cell's `<hp:tc>` tags, sibling paragraphs,
+/// stored lines, and untouched nested cells byte-verbatim. Returns `None` when no nested table is
+/// dirty or any dirty nested table lacks a valid span inside the cell (caller falls back to
+/// `patch_cell_xml`).
+#[allow(clippy::too_many_arguments)]
+fn patch_nested_tables_in_cell(
+    original: &str,
+    (cs, ce): (usize, usize),
+    cell: &Cell,
+    table_ref: Option<&str>,
+    plan: &SynthPlan,
+    sec_para_ref: &str,
+    sec_plain_ref: &str,
+    next_id: &mut u64,
+) -> Option<Vec<(usize, usize, String)>> {
+    let mut dirty_nested = Vec::new();
+    for b in &cell.blocks {
+        if let Block::Table(nt) = b {
+            if b.any_dirty() {
+                let (ns, ne) = nt.src_span?;
+                if ns < cs || ne > ce || !valid_tbl_span(original, (ns, ne)) {
+                    return None;
+                }
+                dirty_nested.push((nt, (ns, ne)));
+            }
+        }
+    }
+    if dirty_nested.is_empty() {
+        return None;
+    }
+    let mut out = Vec::new();
+    for (nt, span) in dirty_nested {
+        match build_table_patch(
+            original,
+            span,
+            nt,
+            table_ref,
+            plan,
+            sec_para_ref,
+            sec_plain_ref,
+            next_id,
+        ) {
+            TablePatch::Cells(edits) => out.extend(edits),
+            TablePatch::Whole(a, b, xml) => out.push((a, b, xml)),
+        }
+    }
+    Some(out)
+}
+
 /// #442 — re-emit a table whose ROW/COLUMN STRUCTURE an op changed (`Table::structure_edited`) from
 /// its ORIGINAL XML: the `<hp:tbl>` open tag (rowCnt/colCnt patched), every table-level child before
 /// its own first `<hp:tr>` ([`first_row_offset`] — sz height/width patched, pos/margins/caption verbatim), then fresh `<hp:tr>`
@@ -2141,6 +2212,7 @@ fn structural_table_xml(
     (s0, e0): (usize, usize),
     open_end: usize,
     t: &Table,
+    table_ref: Option<&str>,
     plan: &SynthPlan,
     bf: &str,
     sec_para_ref: &str,
@@ -2246,21 +2318,21 @@ fn structural_table_xml(
             // merge it extended) keeps its `<hp:tc>` byte-verbatim. Running it through the patch would
             // re-point a parsed shade at a synthesized fill (the parser fills `shade_color` from the
             // original borderFill) and lose what that fill alone carries (dotted edges, ids).
-            let mut tc =
-                if own.is_some() && !cell.dirty.is_dirty() && !cell_content_dirty(&cell.blocks) {
-                    original[cs..ce].to_string()
-                } else {
-                    // A cloned row's cell keeps its template's fill unless an op changed the shade.
-                    // An own cell rebuilt only for dirty nested content (cell.dirty == false) also
-                    // keeps its original borderFill verbatim (parsed shade_color must not re-point).
-                    let repoint = (own.is_some() && cell.dirty.is_dirty())
-                        || (own.is_none()
-                            && (cell.template_span.is_none()
-                                || t.cells
-                                    .iter()
-                                    .find(|c| c.src_span == cell.template_span)
-                                    .is_none_or(|tpl| tpl.shade_color != cell.shade_color)));
-                    patch_cell_xml(
+            let mut tc = if own.is_some() && !cell.any_dirty() {
+                original[cs..ce].to_string()
+            } else if own.is_some() && !cell.own_dirty() {
+                match patch_nested_tables_in_cell(
+                    original,
+                    (cs, ce),
+                    cell,
+                    table_ref,
+                    plan,
+                    sec_para_ref,
+                    sec_plain_ref,
+                    next_id,
+                ) {
+                    Some(nested) => splice_cells(original, (cs, ce), &nested),
+                    None => patch_cell_xml(
                         &original[cs..ce],
                         cs,
                         cell,
@@ -2269,9 +2341,32 @@ fn structural_table_xml(
                         sec_para_ref,
                         sec_plain_ref,
                         next_id,
-                        repoint,
-                    )?
-                };
+                        false,
+                    )?,
+                }
+            } else {
+                // A cloned row's cell keeps its template's fill unless an op changed the shade.
+                // An own cell rebuilt only for dirty nested content (cell.dirty == false) also
+                // keeps its original borderFill verbatim (parsed shade_color must not re-point).
+                let repoint = (own.is_some() && cell.dirty.is_dirty())
+                    || (own.is_none()
+                        && (cell.template_span.is_none()
+                            || t.cells
+                                .iter()
+                                .find(|c| c.src_span == cell.template_span)
+                                .is_none_or(|tpl| tpl.shade_color != cell.shade_color)));
+                patch_cell_xml(
+                    &original[cs..ce],
+                    cs,
+                    cell,
+                    plan,
+                    bf,
+                    sec_para_ref,
+                    sec_plain_ref,
+                    next_id,
+                    repoint,
+                )?
+            };
             if own.is_none() {
                 let tc_open_end = tc.find('>')? + 1;
                 let opened = synth::set_attr(&tc[..tc_open_end], "name", "");
@@ -2364,7 +2459,7 @@ fn patch_cell_xml(
     }
 
     let mut out;
-    if cell_content_dirty(&cell.blocks) {
+    if cell.content_dirty() {
         // Content edit (SetTableCellRuns): rebuild the subList children from the edited AST.
         // Cell-local fallback refs: keep the cell's original paragraph/char refs when present (a
         // centered gov-doc cell stays centered), else the section-level fallback.
