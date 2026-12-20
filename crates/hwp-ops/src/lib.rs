@@ -1252,7 +1252,15 @@ fn delete_nested_block(
         )));
     }
     cell.blocks.remove(index);
-    cell.dirty.mark();
+    // Mark only `content_edited` (not `cell.dirty`) so `patch_cell_xml` rebuilds the subList
+    // without repointing a shaded host cell's original `borderFillIDRef` to a synthesized fill.
+    cell.content_edited = true;
+    if let Some(sec) = doc.sections.get_mut(section) {
+        sec.dirty.mark();
+        if let Some(Block::Table(t)) = sec.blocks.get_mut(path[0].block) {
+            t.dirty.mark();
+        }
+    }
     Ok(())
 }
 
