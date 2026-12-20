@@ -887,6 +887,11 @@ pub struct Table {
     /// RENDER-IR ONLY (#647, never serialized): this table sits in its TOP-LEVEL host paragraph's line
     /// (`<hp:pos treatAsChar="1"`, not floating). Hangul's line box for it is `표 높이 + 바깥 위 · 아래 여백`.
     pub in_host_line: bool,
+    /// RENDER-IR ONLY (never serialized): `<hp:pos vertOffset>` (HWPUNIT) when this table is an
+    /// anchored `TOP_AND_BOTTOM` flow object (`treatAsChar="0"`, `textWrap="TOP_AND_BOTTOM"`,
+    /// `vertRelTo="PARA"`). `None` for inline (`treatAsChar="1"`), overlay-floating
+    /// (`float_placement`), or non-PARA tables.
+    pub para_anchor_vert_offset: Option<HwpUnit>,
     /// RENDER-IR ONLY (#647, never serialized): Hangul stored the host line of this table
     /// (`<hp:linesegarray>` on the host paragraph) — [`Table::source_anchor_spacing_after`] is that line's
     /// spacing (even when 0). `false` with [`Table::in_host_line`] = the host paragraph carries no stored line
