@@ -2144,17 +2144,12 @@ fn first_row_offset(body: &str) -> Option<usize> {
     body[from..].find("<hp:tr").map(|k| from + k)
 }
 
-/// #442 — re-emit a table whose ROW/COLUMN STRUCTURE an op changed (`Table::structure_edited`) from
-/// its ORIGINAL XML: the `<hp:tbl>` open tag (rowCnt/colCnt patched), every table-level child before
-/// its own first `<hp:tr>` ([`first_row_offset`] — sz height/width patched, pos/margins/caption verbatim), then fresh `<hp:tr>`
-/// rows whose `<hp:tc>`s are each cell's original XML (body byte-verbatim unless its content was
-/// edited) with `cellAddr`/`cellSpan`/`cellSz` re-written. A NEW cell copies a template `<hp:tc>`
-/// (look + fallback shape refs), body rebuilt from its own content and `name` cleared: a cloned row's
-/// cell (#457 row append/insert) its `Cell::template_span` — the template row's cell, height and
-/// borders included — else (an inserted column) the nearest same-row cell. Heights: a cell whose rows
-/// changed writes its ORIGINAL height ± `Cell::height_delta`, the table's `<hp:sz height>` its
-/// original ± `Table::height_delta` (#457 — re-summing derived floors moved untouched heights).
-/// `None` (→ whole-table re-emit) when the XML doesn't match expectations.
+/// #479 — surgically patch every dirty nested `<hp:tbl>` inside a clean host cell (`!cell.own_dirty()`).
+/// Each dirty nested table must carry a valid `<hp:tbl>…</hp:tbl>` span inside `(cs, ce)` and is
+/// delegated to [`build_table_patch`], keeping the host cell's `<hp:tc>` tags, sibling paragraphs,
+/// stored lines, and untouched nested cells byte-verbatim. Returns `None` when no nested table is
+/// dirty or any dirty nested table lacks a valid span inside the cell (caller falls back to
+/// `patch_cell_xml`).
 #[allow(clippy::too_many_arguments)]
 fn patch_nested_tables_in_cell(
     original: &str,
@@ -2200,6 +2195,17 @@ fn patch_nested_tables_in_cell(
     Some(out)
 }
 
+/// #442 — re-emit a table whose ROW/COLUMN STRUCTURE an op changed (`Table::structure_edited`) from
+/// its ORIGINAL XML: the `<hp:tbl>` open tag (rowCnt/colCnt patched), every table-level child before
+/// its own first `<hp:tr>` ([`first_row_offset`] — sz height/width patched, pos/margins/caption verbatim), then fresh `<hp:tr>`
+/// rows whose `<hp:tc>`s are each cell's original XML (body byte-verbatim unless its content was
+/// edited) with `cellAddr`/`cellSpan`/`cellSz` re-written. A NEW cell copies a template `<hp:tc>`
+/// (look + fallback shape refs), body rebuilt from its own content and `name` cleared: a cloned row's
+/// cell (#457 row append/insert) its `Cell::template_span` — the template row's cell, height and
+/// borders included — else (an inserted column) the nearest same-row cell. Heights: a cell whose rows
+/// changed writes its ORIGINAL height ± `Cell::height_delta`, the table's `<hp:sz height>` its
+/// original ± `Table::height_delta` (#457 — re-summing derived floors moved untouched heights).
+/// `None` (→ whole-table re-emit) when the XML doesn't match expectations.
 #[allow(clippy::too_many_arguments)]
 fn structural_table_xml(
     original: &str,

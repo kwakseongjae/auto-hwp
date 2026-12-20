@@ -24,27 +24,41 @@ fn section0_xml(bytes: &[u8]) -> String {
     String::from_utf8(pkg.read_part("Contents/section0.xml").expect("section0")).expect("utf8")
 }
 
-fn repackage_section0(base: &[u8], new_sec0: &str) -> Vec<u8> {
+fn header_xml(bytes: &[u8]) -> String {
+    let pkg = Package::open(bytes).expect("open hwpx package");
+    String::from_utf8(pkg.read_part("Contents/header.xml").expect("header")).expect("utf8")
+}
+
+fn repackage_parts(base: &[u8], new_header: Option<&str>, new_sec0: Option<&str>) -> Vec<u8> {
     let mut zin = zip::ZipArchive::new(Cursor::new(base.to_vec())).expect("zip open");
     let names: Vec<String> = (0..zin.len())
         .map(|i| zin.by_index(i).expect("entry").name().to_string())
         .collect();
     let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
     for (i, name) in names.iter().enumerate() {
-        if name == "Contents/section0.xml" {
-            out.start_file(
-                name,
-                zip::write::SimpleFileOptions::default()
-                    .compression_method(zip::CompressionMethod::Deflated),
-            )
-            .expect("start section0");
-            out.write_all(new_sec0.as_bytes()).expect("write section0");
-        } else {
-            let raw = zin.by_index_raw(i).expect("raw entry");
-            out.raw_copy_file(raw).expect("raw copy");
+        if name == "Contents/header.xml" {
+            if let Some(h) = new_header {
+                out.start_file(name, opts).expect("start header");
+                out.write_all(h.as_bytes()).expect("write header");
+                continue;
+            }
+        } else if name == "Contents/section0.xml" {
+            if let Some(s) = new_sec0 {
+                out.start_file(name, opts).expect("start section0");
+                out.write_all(s.as_bytes()).expect("write section0");
+                continue;
+            }
         }
+        let raw = zin.by_index_raw(i).expect("raw entry");
+        out.raw_copy_file(raw).expect("raw copy");
     }
     out.finish().expect("finish zip").into_inner()
+}
+
+fn repackage_section0(base: &[u8], new_sec0: &str) -> Vec<u8> {
+    repackage_parts(base, None, Some(new_sec0))
 }
 
 fn inject_into_skeleton(body_xml: &str) -> Vec<u8> {
@@ -90,7 +104,12 @@ fn holder_para(id: u64, tbl: &str) -> String {
 }
 
 /// 2×2 바깥 표의 (1,1) 칸에 글 문단 + 2×2 중첩 표를 넣은 합성 HWPX.
-fn nested_1level_fixture(with_lineseg: bool, host_has_para: bool) -> Vec<u8> {
+/// `host_bf` 로 호스트 칸의 `borderFillIDRef` 를 지정한다.
+fn nested_1level_fixture_with_host_bf(
+    with_lineseg: bool,
+    host_has_para: bool,
+    host_bf: &str,
+) -> Vec<u8> {
     let inner_trs = format!(
         "<hp:tr>{}{}</hp:tr><hp:tr>{}{}</hp:tr>",
         cell_xml(
@@ -162,10 +181,37 @@ fn nested_1level_fixture(with_lineseg: bool, host_has_para: bool) -> Vec<u8> {
             "1",
             &para_xml(212, "OUTER-10", with_lineseg, 10000)
         ),
-        cell_xml(1, 1, 10000, 3500, "2", &host_sublist),
+        cell_xml(1, 1, 10000, 3500, host_bf, &host_sublist),
     );
     let outer_tbl = table_xml(200, 2, 2, 20000, 5000, &outer_trs);
     inject_into_skeleton(&holder_para(199, &outer_tbl))
+}
+
+/// 2×2 바깥 표의 (1,1) 칸에 글 문단 + 2×2 중첩 표를 넣은 합성 HWPX.
+fn nested_1level_fixture(with_lineseg: bool, host_has_para: bool) -> Vec<u8> {
+    nested_1level_fixture_with_host_bf(with_lineseg, host_has_para, "2")
+}
+
+/// 음영(`faceColor="#D9E8FF"`, `id="3"`)이 있는 호스트 칸 픽스처.
+/// `breakCellSeparateLine="1"` 과 `hatchColor="#999999"` 를 함께 두어 합성 borderFill 과
+/// 구분되도록 한다(재포인팅이 일어나면 `borderFillIDRef` 가 `"3"` 에서 새 ID 로 바뀐다).
+fn nested_1level_shaded_host_fixture(with_lineseg: bool, host_has_para: bool) -> Vec<u8> {
+    let base = nested_1level_fixture_with_host_bf(with_lineseg, host_has_para, "3");
+    let h0 = header_xml(&base);
+    let shaded_bf = r##"<hh:borderFill id="3" threeD="0" shadow="0" centerLine="NONE" breakCellSeparateLine="1"><hh:slash type="NONE" Crooked="0" isCounter="0"/><hh:backSlash type="NONE" Crooked="0" isCounter="0"/><hh:leftBorder type="SOLID" width="0.12 mm" color="#000000"/><hh:rightBorder type="SOLID" width="0.12 mm" color="#000000"/><hh:topBorder type="SOLID" width="0.12 mm" color="#000000"/><hh:bottomBorder type="SOLID" width="0.12 mm" color="#000000"/><hh:diagonal type="SOLID" width="0.1 mm" color="#000000"/><hc:fillBrush><hc:winBrush faceColor="#D9E8FF" hatchColor="#999999" alpha="0"/></hc:fillBrush></hh:borderFill>"##;
+    let h1 = h0
+        .replacen(
+            r#"<hh:borderFills itemCnt="2">"#,
+            r#"<hh:borderFills itemCnt="3">"#,
+            1,
+        )
+        .replacen(
+            "</hh:borderFills>",
+            &format!("{shaded_bf}</hh:borderFills>"),
+            1,
+        );
+    assert_ne!(h0, h1, "header.xml must include injected shaded borderFill");
+    repackage_parts(&base, Some(&h1), None)
 }
 
 /// 2단 중첩 합성 HWPX: 바깥 2×2 → (1,1) → 중간 2×2 → (1,1) → 안쪽 2×2.
@@ -841,9 +887,48 @@ fn outer_host_cell_borderfill_stays_verbatim_when_only_nested_cell_edited() {
 #[test]
 fn nested_cell_edit_and_outer_row_insert_both_survive_export() {
     let src = nested_1level_fixture(false, true);
+    let orig_xml = section0_xml(&src);
     let mut s = open(&src);
     let bi = outer_block(&s);
     let nbi = find_nested_table_idx(&s, &[step(bi, 1, 1)]);
+
+    // Snapshot original bytes of the host paragraph and every untouched nested cell before edits.
+    let (host_para_xml, untouched_nested_cells) = {
+        let doc = s.doc.as_ref().unwrap().doc();
+        let Block::Table(t) = &doc.sections[0].blocks[bi] else {
+            unreachable!()
+        };
+        let host = t
+            .cells
+            .iter()
+            .find(|c| c.active && c.row == 1 && c.col == 1)
+            .expect("host cell");
+        let (ha, hb) = host.src_span.expect("host cell span");
+        let host_xml = &orig_xml[ha..hb];
+        let p_start = host_xml
+            .find(r#"<hp:p id="250""#)
+            .expect("host paragraph open tag");
+        let p_end = p_start
+            + host_xml[p_start..]
+                .find("</hp:p>")
+                .expect("host para close")
+            + "</hp:p>".len();
+        let Block::Table(nt) = &host.blocks[nbi] else {
+            unreachable!()
+        };
+        let untouched: Vec<((usize, usize), String)> = nt
+            .cells
+            .iter()
+            .filter(|c| c.active && !(c.row == 0 && c.col == 0))
+            .map(|c| {
+                let (a, b) = c.src_span.expect("nested cell span");
+                ((c.row, c.col), orig_xml[a..b].to_string())
+            })
+            .collect();
+        (host_xml[p_start..p_end].to_string(), untouched)
+    };
+    assert!(host_para_xml.contains("HOST-PARA"));
+    assert_eq!(untouched_nested_cells.len(), 3);
 
     set_cell(&mut s, &[step(bi, 1, 1), step(nbi, 0, 0)], "NESTED-STRUCT");
     apply_intent(
@@ -859,6 +944,7 @@ fn nested_cell_edit_and_outer_row_insert_both_survive_export() {
     .expect("TableInsertRows applies");
 
     let (out, s2) = reopen(&s);
+    let out_xml = section0_xml(&out);
     // Row 0 inserted before old row 0, so the old (1,1) host cell moved to (2,1).
     let nbi2 = find_nested_table_idx(&s2, &[step(bi, 2, 1)]);
     assert_eq!(
@@ -867,7 +953,17 @@ fn nested_cell_edit_and_outer_row_insert_both_survive_export() {
         "nested edit survives structural outer row insert"
     );
     assert_eq!(runs_text(&s2, &[step(bi, 1, 0)]), "OUTER-00");
-    assert_eq!(section0_xml(&out).matches("<hp:tbl ").count(), 2);
+    assert_eq!(out_xml.matches("<hp:tbl ").count(), 2);
+    let host_para_kept = out_xml.contains(&host_para_xml);
+    let altered_nested: Vec<(usize, usize)> = untouched_nested_cells
+        .iter()
+        .filter(|(_, xml)| !out_xml.contains(xml))
+        .map(|(coord, _)| *coord)
+        .collect();
+    assert!(
+        host_para_kept && altered_nested.is_empty(),
+        "expected host paragraph and untouched nested cells byte-verbatim across outer row insert + nested edit (host_para_kept={host_para_kept}, altered_nested={altered_nested:?})"
+    );
 }
 
 #[test]
@@ -975,4 +1071,125 @@ fn delete_one_of_two_nested_tables_keeps_sibling_nested_table_verbatim() {
         "untouched sibling nested table stays byte-verbatim"
     );
     assert_eq!(runs_text(&s2, &[step(bi, 0, 0)]), "LEFT-EDITED");
+}
+
+#[test]
+fn shaded_host_cell_borderfill_stays_verbatim_when_only_nested_cell_edited() {
+    let src = nested_1level_shaded_host_fixture(false, true);
+    let orig_xml = section0_xml(&src);
+
+    for with_outer_sibling in [false, true] {
+        let mut s = open(&src);
+        let bi = outer_block(&s);
+        let nbi = find_nested_table_idx(&s, &[step(bi, 1, 1)]);
+
+        // Precondition: parser lifted faceColor="#D9E8FF" into `shade_color` on host cell (1,1).
+        let host_open_tag = {
+            let doc = s.doc.as_ref().unwrap().doc();
+            let Block::Table(t) = &doc.sections[0].blocks[bi] else {
+                unreachable!()
+            };
+            let host = t
+                .cells
+                .iter()
+                .find(|c| c.active && c.row == 1 && c.col == 1)
+                .expect("host cell");
+            assert_eq!(
+                host.shade_color,
+                Color::from_hex("#D9E8FF"),
+                "fixture host cell must carry a parsed non-none shade_color"
+            );
+            let (a, b) = host.src_span.expect("host cell span");
+            let slice = &orig_xml[a..b];
+            let end = slice.find('>').unwrap() + 1;
+            slice[..end].to_string()
+        };
+        assert!(host_open_tag.contains(r#"borderFillIDRef="3""#));
+
+        set_cell(&mut s, &[step(bi, 1, 1), step(nbi, 0, 0)], "NESTED-SHADED");
+        if with_outer_sibling {
+            set_cell(&mut s, &[step(bi, 0, 1)], "OUTER-SIBLING");
+        }
+
+        let (out, s2) = reopen(&s);
+        let out_xml = section0_xml(&out);
+        assert_eq!(
+            runs_text(&s2, &[step(bi, 1, 1), step(nbi, 0, 0)]),
+            "NESTED-SHADED"
+        );
+        if with_outer_sibling {
+            assert_eq!(runs_text(&s2, &[step(bi, 0, 1)]), "OUTER-SIBLING");
+        }
+        assert!(
+            out_xml.contains(&host_open_tag),
+            "with_outer_sibling={with_outer_sibling}: shaded host cell must keep its original borderFillIDRef=\"3\" verbatim when only nested cell is edited"
+        );
+        let after = parse_semantic(&out).expect("reparse");
+        let Block::Table(t) = &after.sections[0].blocks[bi] else {
+            unreachable!()
+        };
+        let host_after = t
+            .cells
+            .iter()
+            .find(|c| c.active && c.row == 1 && c.col == 1)
+            .expect("host cell after reopen");
+        assert_eq!(host_after.shade_color, Color::from_hex("#D9E8FF"));
+    }
+}
+
+#[test]
+fn delete_nested_block_in_shaded_host_cell_keeps_borderfill_id_ref() {
+    let src = nested_1level_shaded_host_fixture(false, true);
+    let orig_xml = section0_xml(&src);
+    let mut s = open(&src);
+    let bi = outer_block(&s);
+    let nbi = find_nested_table_idx(&s, &[step(bi, 1, 1)]);
+
+    let host_open_tag = {
+        let doc = s.doc.as_ref().unwrap().doc();
+        let Block::Table(t) = &doc.sections[0].blocks[bi] else {
+            unreachable!()
+        };
+        let host = t
+            .cells
+            .iter()
+            .find(|c| c.active && c.row == 1 && c.col == 1)
+            .expect("host cell");
+        assert_eq!(
+            host.shade_color,
+            Color::from_hex("#D9E8FF"),
+            "fixture host cell must carry a parsed non-none shade_color"
+        );
+        let (a, b) = host.src_span.expect("host cell span");
+        let slice = &orig_xml[a..b];
+        let end = slice.find('>').unwrap() + 1;
+        slice[..end].to_string()
+    };
+    assert!(host_open_tag.contains(r#"borderFillIDRef="3""#));
+
+    delete_nested(&mut s, &[step(bi, 1, 1)], nbi);
+
+    let (out, s2) = reopen(&s);
+    let out_xml = section0_xml(&out);
+    assert_eq!(
+        out_xml.matches("<hp:tbl ").count(),
+        1,
+        "deleted nested table stays gone"
+    );
+    assert!(!out_xml.contains("IN-00"));
+    assert_eq!(runs_text(&s2, &[step(bi, 1, 1)]).trim(), "HOST-PARA");
+    assert!(
+        out_xml.contains(&host_open_tag),
+        "DeleteNestedBlock on a shaded host cell must keep original borderFillIDRef=\"3\" (not repoint to synthesized fill)"
+    );
+    let after = parse_semantic(&out).expect("reparse");
+    let Block::Table(t) = &after.sections[0].blocks[bi] else {
+        unreachable!()
+    };
+    let host_after = t
+        .cells
+        .iter()
+        .find(|c| c.active && c.row == 1 && c.col == 1)
+        .expect("host cell after reopen");
+    assert_eq!(host_after.shade_color, Color::from_hex("#D9E8FF"));
 }
