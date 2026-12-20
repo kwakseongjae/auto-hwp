@@ -1,5 +1,7 @@
 # CURRENT STATE — 단일 복원 지점
 
+- 2026-12-20 · **#461 전체 검증 의존성 설치 보완** (`codex/461-full-dependencies`). hwp-lab 잠금 파일은 npm ci 통과로 정합을 확인했다. 전체 검증이 앱과 데모 프록시를 설치하고 시험한다. `verify-local.sh --full` 통과, 다음은 PR 필수 CI 확인이다.
+
 - 2026-12-19 · **#675 WorkspaceHandle 글자 입력** (`feat/675-handle-text`).
   · 기존 CaretRouter에 insertText·pasteText·splitParagraph를 위임하고 문서 교체 중 이전 캐럿이 남는 구간을 차단했다. splitParagraph는 본문 전용, 한 줄 셀은 호스트가 개행을 공백으로 바꿔 붙인다.
   · React 520건(신규 17건)·editor-core 310건·빌드·공개 타입 사용 검사·i18n 통과. React typecheck는 기존 테스트 5개 파일 오류 16건 그대로다. 전체 릴리스 검증은 미실행. 다음은 리드 검토와 커밋이다.

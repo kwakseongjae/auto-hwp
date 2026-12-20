@@ -199,7 +199,7 @@ if [ "$MODE" = "--full" ]; then
   # react 가 보는 dist 가 굳는다. 커밋된 lockfile 과 CI(`npm ci`)가 정본이고, npm 은 `file:` 을
   # **심볼릭 링크**로 걸어 이 문제가 구조적으로 없다. 그러니 없을 때 npm 으로 채운다.
   echo "═══ JS 의존성 (npm — 커밋된 package-lock.json 이 정본) ═══"
-  for pkg in packages/ai-protocol packages/editor-core packages/platform packages/react; do
+  for pkg in packages/ai-protocol packages/editor-core packages/platform packages/react apps/hwp-lab services/demo-ai-proxy; do
     if [ -d "$pkg/node_modules" ]; then
       echo "  $pkg — 설치됨"
     elif [ -f "$pkg/package-lock.json" ]; then
@@ -232,13 +232,8 @@ if [ "$MODE" = "--full" ]; then
   (cd packages/platform && npx vitest run)
   (cd packages/react && npx vitest run)
   (cd apps/hwp-lab && npx vitest run)
-  # 데모 AI 워커도 게이트에 편입(2026-08-05 — 다중 셀 절단 수리가 무성 회귀하지 않게).
-  # node_modules 부재(fresh clone)면 점수를 꾸며내지 않고 skip을 명시한다.
-  if [ -d services/demo-ai-proxy/node_modules ]; then
-    (cd services/demo-ai-proxy && npm test --silent)
-  else
-    echo "⚠️  demo-ai-proxy vitest skipped(node_modules 부재 — services에서 npm ci 후 재실행)"
-  fi
+  # 데모 AI 워커도 전체 검증에 포함한다.
+  (cd services/demo-ai-proxy && npm test --silent)
   echo "═══ e2e (playwright) ═══"
   (cd apps/hwp-lab && npx playwright test)
 
