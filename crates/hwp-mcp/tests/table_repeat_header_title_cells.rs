@@ -175,3 +175,73 @@ fn deleting_the_title_row_moves_the_repeat_with_the_cells() {
         "the next row is a title row too — it repeats"
     );
 }
+
+/// Active cells' `(row, col, 제목 셀)`, row-major.
+fn headers(t: &Table) -> Vec<(usize, usize, bool)> {
+    let mut v: Vec<_> = t
+        .cells
+        .iter()
+        .filter(|c| c.active)
+        .map(|c| (c.row, c.col, c.header))
+        .collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn inserted_rows_take_the_title_flag_of_the_row_they_copy() {
+    // `TableInsertRows` lends each new cell the look of the template row (the row above; row 0 at the
+    // top) and the structural re-emit writes the template's `<hp:tc>` — its `header` too. The live
+    // flags must be the same, or the screen and the saved file disagree until reopen.
+    let insert = |rows: [[&str; 2]; 3], at: usize| {
+        let mut s = open(&table_doc("1", rows));
+        let index = table_index(doc(&s));
+        apply_intent(
+            &mut s,
+            Intent::TableInsertRows {
+                section: 0,
+                index,
+                at,
+                count: 1,
+                cols: 2,
+            },
+        )
+        .expect("insert row");
+        let live = table(doc(&s));
+        let (flags, repeat) = (headers(live), live.repeats_first_row());
+        let saved = parse_semantic(&export_bytes(&s).expect("export")).unwrap();
+        assert_eq!(headers(table(&saved)), flags, "saved = live (at {at})");
+        assert_eq!(table(&saved).repeats_first_row(), repeat, "at {at}");
+        (flags, repeat)
+    };
+    let row_flags = |flags: &[(usize, usize, bool)], r: usize| {
+        flags
+            .iter()
+            .filter(|(row, _, _)| *row == r)
+            .map(|(_, _, h)| *h)
+            .collect::<Vec<_>>()
+    };
+    // On top of the title row: the new first row copies it — still a title row, still repeats.
+    let (flags, repeat) = insert([["1", "1"], ["0", "0"], ["0", "0"]], 0);
+    assert!(repeat);
+    assert_eq!(row_flags(&flags, 0), [true, true]);
+    assert_eq!(
+        row_flags(&flags, 1),
+        [true, true],
+        "the old title row moved down"
+    );
+    // Between two title rows: the copy of the title row above is a title row.
+    let (flags, repeat) = insert([["1", "1"], ["1", "1"], ["0", "0"]], 1);
+    assert!(repeat);
+    assert_eq!(row_flags(&flags, 1), [true, true]);
+    // Under the title row of a one-title-row table: the copy is a title row as well (the row above).
+    let (flags, _) = insert([["1", "1"], ["0", "0"], ["0", "0"]], 1);
+    assert_eq!(row_flags(&flags, 1), [true, true]);
+    // Below a body row: a body row.
+    let (flags, _) = insert([["1", "1"], ["0", "0"], ["0", "0"]], 2);
+    assert_eq!(row_flags(&flags, 2), [false, false]);
+    // A plain first row stays plain — nothing repeats.
+    let (flags, repeat) = insert([["0", "0"], ["0", "0"], ["0", "0"]], 0);
+    assert!(!repeat);
+    assert_eq!(row_flags(&flags, 0), [false, false]);
+}
