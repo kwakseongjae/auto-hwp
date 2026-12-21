@@ -479,6 +479,11 @@ struct TblFrame {
     /// new page; retained only as a render-cache lower bound for clean HWPX input.
     cur_cell_last_vert: Option<i32>,
     cur_cell_page_segments: usize,
+    /// The in-progress cell's `<hp:tc header="1">` (OWPML 제목 셀) — reset at each `</hp:tc>`.
+    cur_cell_header: bool,
+    /// A 제목 셀 anchored in row 0 was seen. `repeatHeader="1"` repeats the title row only when the
+    /// first row holds one ([`Table::repeat_first_row`] is resolved at `</hp:tbl>`).
+    row0_header: bool,
     /// #544 — `<hp:tbl textWrap zOrder>`, read into [`Table::float_placement`] at the table's own `<hp:pos>`.
     text_wrap: String,
     z_order: i32,
@@ -511,6 +516,8 @@ impl TblFrame {
             cur_cell_margin: None,
             cur_cell_last_vert: None,
             cur_cell_page_segments: 0,
+            cur_cell_header: false,
+            row0_header: false,
             text_wrap: String::new(),
             z_order: 0,
             pos_seen: false,
@@ -1201,6 +1208,7 @@ pub(crate) fn parse_section(
                             // `<hp:cellMargin>` is the cell's OWN padding only when hasMargin="1").
                             f.cur_cell_border = attr_u64(&e, b"borderFillIDRef");
                             f.cur_cell_has_margin = attr_usize(&e, b"hasMargin") == Some(1);
+                            f.cur_cell_header = attr_usize(&e, b"header") == Some(1);
                             f.cur_cell_sz = None;
                             f.cur_cell_margin = None;
                             f.cur_cell_last_vert = None;
@@ -1822,6 +1830,9 @@ pub(crate) fn parse_section(
                             // 줄바꿈돼 행 높이가 부푼다.
                             c.width = (w > 0).then_some(w);
                             c.source_page_segments = f.cur_cell_page_segments;
+                            if f.cur_cell_header && c.row == 0 {
+                                f.row0_header = true;
+                            }
                             f.geoms.push(CellGeom {
                                 row: c.row,
                                 col: c.col,
@@ -1838,10 +1849,16 @@ pub(crate) fn parse_section(
                         f.cur_cell_margin = None;
                         f.cur_cell_last_vert = None;
                         f.cur_cell_page_segments = 0;
+                        f.cur_cell_header = false;
                     }
                 }
                 b"tbl" => {
                     if let Some(mut f) = tbls.pop() {
+                        // OWPML: `repeatHeader` repeats the table's 제목 행 — the rows whose cells are
+                        // 제목 셀 (`<hp:tc header="1">`). A table that asks for it but has no title cell in
+                        // its first row repeats nothing (Hangul; rhwp's `has_header_cells` rule). Only the
+                        // first row is modeled, so a title cell must sit in row 0.
+                        f.table.repeat_first_row &= f.row0_header;
                         // Batch C: real column widths + row-height floors from the captured cell
                         // geometry (equal-split was the wrong-proportion + mis-pagination culprit).
                         if f.table.cols > 0 {
@@ -3437,7 +3454,7 @@ pub(crate) mod tests {
 
     #[test]
     fn table_cell_page_break_is_captured_for_render_flow_only() {
-        let xml = r#"<hs:sec xmlns:hs="s" xmlns:hp="p"><hp:p><hp:run><hp:tbl rowCnt="1" colCnt="1" pageBreak="CELL" repeatHeader="1" noAdjust="0"><hp:tr><hp:tc><hp:subList><hp:p><hp:run><hp:t>A</hp:t></hp:run><hp:linesegarray><hp:lineseg vertpos="100"/><hp:lineseg vertpos="0"/></hp:linesegarray></hp:p></hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="1000" height="500"/></hp:tc></hp:tr></hp:tbl></hp:run></hp:p></hs:sec>"#;
+        let xml = r#"<hs:sec xmlns:hs="s" xmlns:hp="p"><hp:p><hp:run><hp:tbl rowCnt="1" colCnt="1" pageBreak="CELL" repeatHeader="1" noAdjust="0"><hp:tr><hp:tc header="1"><hp:subList><hp:p><hp:run><hp:t>A</hp:t></hp:run><hp:linesegarray><hp:lineseg vertpos="100"/><hp:lineseg vertpos="0"/></hp:linesegarray></hp:p></hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="1000" height="500"/></hp:tc></hp:tr></hp:tbl></hp:run></hp:p></hs:sec>"#;
         let mut blocks = Vec::new();
         parse_section(xml, &mut blocks, &mut Vec::new(), &Default::default()).unwrap();
         let table = blocks
@@ -3465,6 +3482,37 @@ pub(crate) mod tests {
         assert!(
             table.repeat_first_row,
             "repeat header is independent of split mode"
+        );
+    }
+
+    /// OWPML `repeatHeader="1"` repeats the 제목 행 — rows of 제목 셀 (`<hp:tc header="1">`). A table that
+    /// asks for it while its first row has no title cell repeats nothing (Hangul), so the first row must
+    /// not be redrawn on a continuation page.
+    #[test]
+    fn repeat_header_needs_a_title_cell_in_the_first_row() {
+        let table_of = |row0: &str, row1: &str| {
+            let xml = format!(
+                r#"<hs:sec xmlns:hs="s" xmlns:hp="p"><hp:p><hp:run><hp:tbl rowCnt="2" colCnt="1" pageBreak="CELL" repeatHeader="1" noAdjust="0"><hp:tr><hp:tc{row0}><hp:subList><hp:p><hp:run><hp:t>A</hp:t></hp:run></hp:p></hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="1000" height="500"/></hp:tc></hp:tr><hp:tr><hp:tc{row1}><hp:subList><hp:p><hp:run><hp:t>B</hp:t></hp:run></hp:p></hp:subList><hp:cellAddr colAddr="0" rowAddr="1"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="1000" height="500"/></hp:tc></hp:tr></hp:tbl></hp:run></hp:p></hs:sec>"#
+            );
+            let mut blocks = Vec::new();
+            parse_section(&xml, &mut blocks, &mut Vec::new(), &Default::default()).unwrap();
+            blocks
+                .into_iter()
+                .find_map(|block| match block {
+                    Block::Table(table) => Some(table),
+                    _ => None,
+                })
+                .expect("table")
+        };
+        assert!(table_of(r#" header="1""#, r#" header="0""#).repeat_first_row);
+        assert!(!table_of(r#" header="0""#, r#" header="0""#).repeat_first_row);
+        assert!(
+            !table_of("", "").repeat_first_row,
+            "header absent = not a title cell"
+        );
+        assert!(
+            !table_of(r#" header="0""#, r#" header="1""#).repeat_first_row,
+            "a title cell below the first row does not make the first row repeat"
         );
     }
 

@@ -540,9 +540,11 @@ impl Projection<'_> {
                         }
                         .into()
                     }),
-                repeat_header: props
-                    .repeat_header
-                    .unwrap_or(t.repeat_first_row && !t.repeat_header_off),
+                // The property as written (`repeatHeader`) — a parsed table without a title cell in
+                // its first row keeps `repeatHeader="1"` but renders no repeat (`repeat_first_row`).
+                repeat_header: props.repeat_header.unwrap_or(
+                    attrs.repeat_header.unwrap_or(t.repeat_first_row) && !t.repeat_header_off,
+                ),
                 treat_as_char: props
                     .treat_as_char
                     .or(t.treat_as_char)

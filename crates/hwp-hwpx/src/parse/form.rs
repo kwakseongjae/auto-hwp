@@ -10,6 +10,9 @@ pub struct TableAttrs {
     pub spacing: Option<i32>,
     pub page_break: Option<String>,
     pub treat_as_char: Option<bool>,
+    /// `<hp:tbl repeatHeader>` as written — the table property, independent of whether a title cell
+    /// makes it repeat anything ([`Table::repeat_first_row`] is the render reading).
+    pub repeat_header: Option<bool>,
 }
 
 #[derive(Default)]
@@ -56,6 +59,7 @@ pub fn table_attrs(section: &Section, table: &Table) -> TableAttrs {
                     a.border_fill = attr_u64(e, b"borderFillIDRef");
                     a.spacing = attr_i32(e, b"cellSpacing");
                     a.page_break = attr_str(e, b"pageBreak");
+                    a.repeat_header = attr_i32(e, b"repeatHeader").map(|n| n != 0);
                 }
                 (1, b"pos") => {
                     a.treat_as_char = attr_i32(e, b"treatAsChar").map(|n| n != 0);
