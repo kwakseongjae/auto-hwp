@@ -280,6 +280,28 @@ fn each_element(s: &str, open: &str, close: &str, mut f: impl FnMut(&str)) {
     }
 }
 
+/// Whether a `<hh:strikeout shape>` names a line (the OWPML line kinds). Hangul writes a placeholder for text
+/// WITHOUT a strikeout — `3D`, next to `NONE` — as it stores a shape id past the line kinds in a `.hwp`; an
+/// unknown value is no strikeout either (#700).
+fn is_strikeout_line(shape: &str) -> bool {
+    matches!(
+        shape,
+        "SOLID"
+            | "DASH"
+            | "DOT"
+            | "DASH_DOT"
+            | "DASH_DOT_DOT"
+            | "LONG_DASH"
+            | "CIRCLE"
+            | "DOUBLE_SLIM"
+            | "SLIM_THICK"
+            | "THICK_SLIM"
+            | "SLIM_THICK_SLIM"
+            | "WAVE"
+            | "DOUBLE_WAVE"
+    )
+}
+
 /// Inverse of [`synthesize_char_pr`]: read a `<hh:charPr>` element into a `CharShape`.
 pub fn parse_char_pr(elem: &str) -> CharShape {
     let mut cs = CharShape::default();
@@ -302,7 +324,7 @@ pub fn parse_char_pr(elem: &str) -> CharShape {
         cs.underline = first_attr(&elem[u..], "type").is_some_and(|t| t != "NONE");
     }
     if let Some(s) = elem.find("<hh:strikeout") {
-        cs.strikeout = first_attr(&elem[s..], "shape").is_some_and(|sh| sh != "NONE");
+        cs.strikeout = first_attr(&elem[s..], "shape").is_some_and(is_strikeout_line);
     }
     // 장평/자간 — the READ half of the codec (the writer above has always re-emitted these).
     // Measured on benchmark1.hwpx: 213 of 214 `<hh:charPr>` carry `<hh:ratio>`; dropping it made
@@ -1559,6 +1581,19 @@ mod tests {
             out.contains("<hh:bold/><hh:underline"),
             "bold precedes underline"
         );
+    }
+
+    #[test]
+    fn only_a_line_shape_is_a_strikeout() {
+        let read = |shape: &str| {
+            parse_char_pr(&format!(
+                r##"<hh:charPr id="1" height="1000"><hh:strikeout shape="{shape}" color="#000000"/></hh:charPr>"##
+            ))
+            .strikeout
+        };
+        assert!(read("SOLID") && read("DOUBLE_SLIM"));
+        // Hangul's placeholder for text that is not struck out, and a value nobody knows.
+        assert!(!read("NONE") && !read("3D") && !read("LATER"));
     }
 
     #[test]

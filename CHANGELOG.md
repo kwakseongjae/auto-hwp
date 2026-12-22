@@ -95,6 +95,8 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ### 고침 (Fixed)
 
+- **취소선이 화면과 PDF 에 그려진다 (#700).** 전에는 문서에만 들어가고 그려지지 않았다. HWPX 의 `<hh:strikeout shape="3D">` 는 한/글이 취소선이 없는 글자에 적는
+  자리표시 값이라 취소선으로 읽지 않는다. / Strikeouts are drawn; Hangul's `3D` placeholder is no longer read as one.
 - **커서를 두지 않고 글을 바로 끌어도 골라진다 (#699).** 커서가 없거나 다른 문단 · 다른 셀에 있어도, 고칠 수 있는 글 위에서 끌면 누른 자리부터 고른다. 누르기만 한
   동안은 커서가 그대로고, 여백에서 시작한 끌기는 지금처럼 상자 고르기다. `core.caret.beginDragAt` 은 이제 캐럿이 없어도 `true` 를 돌려줄 수 있고, 캐럿은 첫
   `dragTo` 에 옮긴다. / Dragging over text selects it right away, without placing the caret first.

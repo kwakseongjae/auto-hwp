@@ -959,6 +959,31 @@ mod tests {
     }
 
     #[test]
+    fn strikeout_draws_one_line_through_the_glyphs() {
+        // #700: with an underline too — each is one continuous rule, spaces included.
+        for underline in [false, true] {
+            let mut doc = doc_with(vec![Block::Paragraph(para("가나 다"))]);
+            doc.char_shapes[0] = CharShape {
+                strikeout: true,
+                underline,
+                ..Default::default()
+            };
+            let svg = render_doc_svg(&doc, &ApproxFontMetrics);
+            let (texts, lines) = texts_and_lines(&svg[0]);
+            assert_eq!(lines.len(), 1 + usize::from(underline));
+            let (x, baseline) = texts[0];
+            let through: Vec<_> = lines.iter().filter(|l| l.1 < baseline).collect();
+            assert_eq!(through.len(), 1, "{lines:?}");
+            let (x1, y1, x2) = *through[0];
+            assert!(
+                y1 > baseline - 10.0 && y1 < baseline - 2.0,
+                "{y1} vs {baseline}"
+            );
+            assert!((x1 - x).abs() < 0.01 && x2 > texts[2].0 + 1.0);
+        }
+    }
+
+    #[test]
     fn underline_stops_where_the_underlined_run_stops() {
         let mut doc = doc_with(vec![Block::Paragraph(Paragraph {
             runs: vec![
