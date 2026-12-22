@@ -95,6 +95,9 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ### 고침 (Fixed)
 
+- **표 셀을 고친 직후의 행 높이 · 쪽 나눔이 저장 → 다시 연 화면과 같다 (#694).** 높이가 고정된 표에서 고친 셀의 행을 내용 높이까지 무조건 키우지 않고, 다시 열
+  때처럼 글이 넘칠 때만 키운다. 표를 고쳤다고 다른 셀의 저장된 쪽 나눔 정보를 버리지 않는다. 셀 글을 지우거나 줄여도 안쪽 표는 담는 문단을
+  지킨다. / After a cell edit, row heights and page splits match the reopened file.
 - **새 표 · 그림 · 행을 넣은 직후의 화면이 저장 → 다시 연 화면과 같다 (#696).** 전에는 행 높이 · 셀 여백 · 테두리 · 그림 문단의 모양을 비워 두고
   그렸다가 저장할 때 기본값을 채워서, 다시 열면 쪽 나눔이 달라지기도 했다. 이제 넣는 순간 정한다. 저장한 새 그림의 문단은 구역 마지막 문단의
   모양 대신 새 표의 호스트 문단과 같은 모양을 쓴다. `TableInsertRows` 의 새 행은 위 행의 테두리 · 채움 · 글자 모양을 화면에서도 따른다. / Right after

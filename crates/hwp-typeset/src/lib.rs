@@ -2892,7 +2892,6 @@ fn floor_row_heights(
             row_h[end - 1] += want - sum;
         }
     }
-    grow_fixed_rows(&mut row_h, t, need);
     row_h
 }
 
@@ -2912,24 +2911,16 @@ fn grow_fixed_rows(row_h: &mut [f64], t: &Table, need: impl Fn(usize) -> f64) {
     t.grow_fixed_rows(row_h, CELL_PAD, need);
 }
 
-/// Whether #659 may trust this table's stored HWPX layout evidence.
+/// Whether #659's page-foot rules (the trim and the single tail row) apply to this table: one the HWPX parser
+/// read, or a new one the writer will save as HWPX.
 ///
-/// The page-foot trim and single-tail-row rule are both reconstructions of an untouched source
-/// layout, not general pagination policies. Keep their provenance/edit/caption gate in one place so
-/// a new edit flag cannot make one path accept evidence that the other path rejects.
-fn is_clean_hwpx_table(table: &Table) -> bool {
-    table.src_span.is_some()
-        && table.provenance.source == Some(SourceFormat::Hwpx)
-        && table.caption.is_none()
-        && !table.geometry_edited
-        && !table.structure_edited
-        && !table.row_heights_edited
-        && !table.widths_reflowed()
-        && !table.dirty.is_dirty()
-        && table
-            .cells
-            .iter()
-            .all(|cell| !cell.dirty.is_dirty() && !cell.blocks.iter().any(Block::any_dirty))
+/// An edit does not take the table out (#694): the saved file still holds it, so the rules would be back as
+/// soon as it is reopened. What an edit makes stale — the stored lines of the edited cells — is cleared by
+/// [`hwp_model::document::drop_stale_stored_lines`], and a cell without them counts as no evidence.
+fn flows_as_hwpx_table(table: &Table) -> bool {
+    let parsed = table.src_span.is_some() && table.provenance.source == Some(SourceFormat::Hwpx);
+    let new = table.src_span.is_none() && table.holder_para_shape.is_some();
+    (parsed || new) && table.caption.is_none()
 }
 
 fn cell_participates_in_row(cell: &Cell, row: usize, rows: usize) -> bool {
@@ -3041,7 +3032,7 @@ pub(crate) fn keep_table_on_fresh_lane(
     if !table.split_over_tall_cells
         || !table.repeats_first_row()
         || table.fixed_row_heights
-        || !is_clean_hwpx_table(table)
+        || !flows_as_hwpx_table(table)
         || row_heights.len() < 3
     {
         return false;
@@ -3082,7 +3073,7 @@ pub(crate) fn page_end_last_row_height(
     if row + 1 != table.rows
         || row == 0
         || !table.split_over_tall_cells
-        || !is_clean_hwpx_table(table)
+        || !flows_as_hwpx_table(table)
         || vert <= 0.0
         || original <= 0.0
         || original > available
@@ -3212,16 +3203,12 @@ pub(crate) fn over_tall_cell_fragments(
     if remaining > 0.0 {
         fragments.push(remaining);
     }
-    let source_minimum = if table.geometry_edited || table.dirty.is_dirty() {
-        0
-    } else {
-        participating
-            .iter()
-            .filter(|cell| !cell.dirty.is_dirty())
-            .map(|cell| cell.source_page_segments)
-            .max()
-            .unwrap_or(0)
-    };
+    // (An edited cell has none — `drop_stale_stored_lines` clears it with the lines it was read from.)
+    let source_minimum = participating
+        .iter()
+        .map(|cell| cell.source_page_segments)
+        .max()
+        .unwrap_or(0);
     if source_minimum > fragments.len()
         && source_minimum > 1
         && source_minimum <= MAX_SOURCE_CELL_PAGE_SEGMENTS

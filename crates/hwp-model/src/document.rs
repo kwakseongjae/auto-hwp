@@ -1220,6 +1220,7 @@ fn drop_in_target(t: &mut Table) {
                     }
                 }
             }
+            cell.source_page_segments = 0;
         } else {
             // Only nested table(s) inside this clean cell were edited: when every dirty nested
             // table carries a source span, the HWPX writer patches each nested table in place,
@@ -1247,14 +1248,17 @@ fn drop_in_target(t: &mut Table) {
                         }
                     }
                 }
+                cell.source_page_segments = 0;
             }
         }
     }
 }
 
-/// Clear every [`Paragraph::stored_lines`] in a table (nested tables included).
+/// Clear every [`Paragraph::stored_lines`] in a table (nested tables included), and the page count
+/// ([`Cell::source_page_segments`]) that was read off them.
 pub fn clear_table_stored_lines(t: &mut Table) {
     for cell in &mut t.cells {
+        cell.source_page_segments = 0;
         for b in &mut cell.blocks {
             match b {
                 Block::Paragraph(p) => p.stored_lines.clear(),

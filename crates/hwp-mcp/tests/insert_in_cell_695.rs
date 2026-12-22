@@ -267,11 +267,7 @@ fn a_cell_paragraph_takes_its_own_line_spacing() {
                 let rest: Vec<_> = (0..*n).filter(|&o| o != k).map(|o| own(s, o)).collect();
                 assert_eq!(rest, others, "{file} {path:?}: its neighbours");
             }
-            // (Two rows of the other document grow a little less once reopened, after any edit: #694.)
-            assert!(
-                file != PLAIN || pages(&s) == pages(&again),
-                "{file} {path:?}"
-            );
+            assert!(pages(&s) == pages(&again), "{file} {path:?}");
         }
     }
 }

@@ -8904,15 +8904,23 @@ mod tests {
             5,
             "clean HWPX lineseg resets preserve a content-free minimum fragment count"
         );
-        table.geometry_edited = true;
+        table.cells[0].dirty.mark();
         assert_eq!(
             crate::over_tall_cell_fragments(&table, 1, 12_000.0, 4_000.0, 5_000.0)
-                .expect("edited geometry falls back to measured continuation")
+                .expect("an edit in another cell")
+                .len(),
+            5,
+            "an edited cell leaves the evidence of the others, as the saved file does (#694)"
+        );
+        table.cells[1].source_page_segments = 0;
+        assert_eq!(
+            crate::over_tall_cell_fragments(&table, 1, 12_000.0, 4_000.0, 5_000.0)
+                .expect("measured continuation")
                 .len(),
             3,
-            "stale source segment caches cannot constrain an edited table"
+            "an edited cell has no source segments left (`drop_stale_stored_lines`)"
         );
-        table.geometry_edited = false;
+        table.cells[0].dirty = Default::default();
         table.cells[1].source_page_segments = 257;
         assert_eq!(
             crate::over_tall_cell_fragments(&table, 1, 12_000.0, 4_000.0, 5_000.0)
@@ -9292,8 +9300,9 @@ mod tests {
         let mut table = clean;
         table.lines_reflowed = true;
         edited.push(("widths reflowed", table));
+        // The reopened file is trimmed, so the edited document is too (#694).
         for (reason, table) in edited {
-            assert_eq!(height(&table, 14_100.0, 15_900.0), 2_000.0, "{reason}");
+            assert_eq!(height(&table, 14_100.0, 15_900.0), 1_800.0, "{reason}");
         }
     }
 
@@ -9551,9 +9560,10 @@ mod tests {
         assert!(!crate::keep_table_on_fresh_lane(
             &captioned, &rows, 3_500.0, 10_000.0,
         ));
+        // An edit does not lift the rule: the saved file would bring it back (#694).
         let mut edited = clean.clone();
         edited.cells[0].dirty.mark();
-        assert!(!crate::keep_table_on_fresh_lane(
+        assert!(crate::keep_table_on_fresh_lane(
             &edited, &rows, 3_500.0, 10_000.0,
         ));
         let mut synthesized = clean;

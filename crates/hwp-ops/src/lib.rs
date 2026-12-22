@@ -2059,6 +2059,12 @@ fn set_cell_runs_by_path(
             let mut new_blocks: Vec<Block> = Vec::with_capacity(cell.blocks.len());
             for b in std::mem::take(&mut cell.blocks) {
                 match b {
+                    Block::Paragraph(old) if cell_text::is_table_host(&old) => {
+                        new_blocks.push(Block::Paragraph(old));
+                        new_blocks.extend(rebuilt.next().filter(|b| {
+                            matches!(b, Block::Paragraph(p) if p.runs.iter().any(|r| !run_text(r).is_empty()))
+                        }));
+                    }
                     Block::Paragraph(old) => match rebuilt.next() {
                         // The slot keeps its place in the source XML (its open tag, its tab widths, a
                         // nested table in the middle of its text).
@@ -2075,6 +2081,7 @@ fn set_cell_runs_by_path(
             new_blocks
         }
     };
+    host_new_tables(&mut cell.blocks);
     cell.dirty.mark();
     // Mark the section + top-level table dirty (layout/cache invalidation) — the leaf walk consumed the
     // intermediate handles.
@@ -4194,6 +4201,8 @@ fn inserted_table(
         table.para_anchor_vert_offset = saved_para_anchor_vert_offset(None, None, false);
     }
     table.holder_char_shape = body.map(|(plain, _)| plain);
+    // The writer says `pageBreak="CELL"` for a new table: a row taller than a page splits.
+    table.split_over_tall_cells = true;
     if let Some(ratios) = &opts.col_widths {
         table.col_widths = scale_col_widths(ratios, table.cols, text_w)?;
     }
@@ -4473,6 +4482,21 @@ fn insert_in_cell(
         }
     }
     Ok(())
+}
+
+/// Give back the holder of every new table in a cell that a rewrite of the cell's lines passed over.
+fn host_new_tables(blocks: &mut Vec<Block>) {
+    for i in (0..blocks.len()).rev() {
+        let Block::Table(t) = &blocks[i] else {
+            continue;
+        };
+        let held =
+            matches!(blocks.get(i + 1), Some(Block::Paragraph(p)) if cell_text::is_table_host(p));
+        if t.src_span.is_none() && t.holder_para_shape.is_some() && !held {
+            let host = new_table_host(t);
+            blocks.insert(i + 1, host);
+        }
+    }
 }
 
 /// The empty paragraph that holds a new table inside a cell, listed after the table as in a reopened file —

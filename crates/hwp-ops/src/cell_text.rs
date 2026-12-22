@@ -352,19 +352,24 @@ pub(crate) fn rewritten(old: &Paragraph, runs: Vec<Run>, elements: Vec<CellEleme
     }
 }
 
-/// A blank paragraph that is only there to hold a nested table.
-fn is_table_host(p: &Paragraph) -> bool {
+/// A blank paragraph that is only there to hold a nested table — a parsed one, or a new table's
+/// (`new_table_host`), which has no place in the source.
+pub(crate) fn is_table_host(p: &Paragraph) -> bool {
     p.runs.iter().all(|r| run_text(r).trim().is_empty())
-        && p.cell_source.as_ref().is_some_and(|s| {
-            !s.elements.is_empty() && s.elements.iter().all(|e| e.role == CellElementRole::Table)
-        })
+        && match &p.cell_source {
+            Some(s) => {
+                !s.elements.is_empty()
+                    && s.elements.iter().all(|e| e.role == CellElementRole::Table)
+            }
+            None => p.is_table_anchor && p.provenance.source == Some(SourceFormat::Hwpx),
+        }
 }
 
-/// The plain slot rewrite: `old` with the text `new` was built from. Text given to a blank paragraph that
-/// hosts a nested table becomes a paragraph of its own (written after the table, as it always was) — in the
-/// host's own line 한/글 would set it beside the table.
+/// The plain slot rewrite: `old` with the text `new` was built from. (Text given to a blank paragraph that
+/// hosts a nested table becomes a paragraph of its own after it — in the host's own line 한/글 would set it
+/// beside the table. The host stays: the table still stands in it.)
 pub(crate) fn rewrite_slot(old: &Paragraph, new: Paragraph) -> Paragraph {
-    if old.cell_source.is_none() || is_table_host(old) {
+    if old.cell_source.is_none() {
         return new;
     }
     let (was, is) = (chars_of(old), chars_of(&new));
@@ -619,9 +624,12 @@ pub(crate) fn rewrite_cell(
             blocks.push(Block::Paragraph(paras[k].clone()));
             continue;
         }
-        if len > 0 && is_table_host(paras[k]) {
+        if is_table_host(paras[k]) && (len > 0 || paras[k].cell_source.is_none()) {
             // See `rewrite_slot`.
             blocks.push(Block::Paragraph(paras[k].clone()));
+            if len == 0 {
+                continue;
+            }
             blocks.push(Block::Paragraph(Paragraph {
                 runs,
                 para_shape: slot.unwrap_or(paras[k].para_shape),
