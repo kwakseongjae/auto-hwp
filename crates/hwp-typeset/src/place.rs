@@ -3795,6 +3795,10 @@ struct CellLineGeom<'a> {
     x0: f64,
     top: f64,
     height: f64,
+    /// Where a click means this line, top to bottom: its box — but for the empty paragraph that holds a
+    /// table, the line that table stands in. Its caret is drawn below the table, over the next line's text
+    /// (#698).
+    band: (f64, f64),
     advances: &'a [f64],
     chars: &'a [char],
     para_len: usize,
@@ -3835,6 +3839,7 @@ fn walk_cell_lines(
     let base_y = cy + ((ch - content_h) / 2.0).max(0.0);
     let mut vy = base_y;
     let mut seg_base = 0usize; // cell-global ordinal of this model paragraph's FIRST "\n"-segment
+    let mut tables_top: Option<f64> = None; // of the tables listed since the last paragraph
     for step in &steps {
         let bi = step.index;
         let b = &blocks[bi];
@@ -3845,8 +3850,10 @@ fn walk_cell_lines(
             } else {
                 tbl_y + step.advance
             };
+            tables_top.get_or_insert(tbl_y);
             continue;
         };
+        let held_top = tables_top.take();
         // #613 — a table's empty host paragraph (`crate::cell_table_host`) draws no line; its caret sits
         // where the next line would start and the cursor moves exactly as `place_cell_content` moves it.
         let host_advance = crate::cell_table_host(blocks, bi).then_some(step.advance);
@@ -3932,6 +3939,10 @@ fn walk_cell_lines(
                 x0,
                 top: vy,
                 height: ls.vert_size,
+                band: match held_top.filter(|_| host_advance.is_some()) {
+                    Some(top) => (top, vy),
+                    None => (vy, vy + ls.vert_size),
+                },
                 advances: &advances,
                 chars: &chars,
                 para_len: seg_end(s) - seg_start(s),
@@ -4436,7 +4447,7 @@ pub fn cell_text_hit(
     let (pad_left, pad_right) = crate::cell_horizontal_padding(table, cell);
     let (row, col, cx, cy, cw, chh) = (pc.row, pc.col, pc.x, pc.y, pc.w, pc.h);
     let hit_path = if path.len() > 1 { path } else { Vec::new() };
-    let mut best: Option<(f64, CellTextHit)> = None;
+    let mut best: Option<((f64, f64), CellTextHit)> = None;
     walk_cell_lines(
         &cell.blocks,
         cx,
@@ -4449,14 +4460,16 @@ pub fn cell_text_hit(
         fonts,
         &mut |lg| {
             // Vertical distance from the click to this line's band (0 inside it) — nearest line wins,
-            // first (upper) line on a tie.
-            let vd = if y < lg.top {
-                lg.top - y
-            } else if y > lg.top + lg.height {
-                y - (lg.top + lg.height)
-            } else {
-                0.0
-            };
+            // first (upper) line on a tie. Inside two bands (line spacing under 100 %) the nearer middle does.
+            let (top, bottom) = lg.band;
+            let vd = (
+                (top - y).max(y - bottom).max(0.0),
+                if y >= top && y <= bottom {
+                    (y - (top + bottom) / 2.0).abs()
+                } else {
+                    0.0
+                },
+            );
             if best.as_ref().map(|(d, _)| vd < *d).unwrap_or(true) {
                 // Nearest char boundary: advance while the click is past the glyph's midpoint. A forced
                 // line break ('\n') caps the walk — the caret never lands PAST it (that position IS the

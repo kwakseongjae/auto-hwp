@@ -95,6 +95,9 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ### 고침 (Fixed)
 
+- **셀 안에서 표 바로 아래 줄을 누르면 그 줄에 커서가 간다 (#698).** 표만 담은 빈 문단의 눌리는 띠가 바로 아래 줄을 덮어서 커서가 윗줄로 갔다. 이제 그 띠는 표가 선
+  줄이다. 줄 간격이 100 % 아래라 두 줄이 겹치면 가운데가 가까운 줄을 고른다. 커서가 그려지는 자리는 그대로다. / Clicking the line right under a table inside
+  a cell puts the caret in that line.
 - **표 셀을 고친 직후의 행 높이 · 쪽 나눔이 저장 → 다시 연 화면과 같다 (#694).** 높이가 고정된 표에서 고친 셀의 행을 내용 높이까지 무조건 키우지 않고, 다시 열
   때처럼 글이 넘칠 때만 키운다. 표를 고쳤다고 다른 셀의 저장된 쪽 나눔 정보를 버리지 않는다. 셀 글을 지우거나 줄여도 안쪽 표는 담는 문단을
   지킨다. / After a cell edit, row heights and page splits match the reopened file.
