@@ -48,6 +48,9 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ### 파괴 변경 (Breaking)
 
+- **`CoreMessages.selection` 이 늘었다.** 고른 글을 지우지 못한 까닭의 문장이다. 마이그레이션: `EditorCore.setMessages` 에 전체 카탈로그를 직접 만들어 주는
+  호스트만 `selection` 을 더한다(`coreMessagesKoKR.selection` 을 그대로 써도 된다). `HwpWorkspace` 의 `messages` 는 일부만 덮으므로 고칠 것이 없다.
+  *(EN — Breaking, TypeScript: `CoreMessages` has a new required `selection` group. Only hosts passing a full catalog to `EditorCore.setMessages` add it.)*
 - **표 셀의 글 편집이 이제 거절될 수 있다 (#690).** `SetTableCell` · `SetTableCellRuns` 의 새 글이 그림 · 체크 상자 · 수식 · 각주처럼
   눈에 보이는 요소의 **앞뒤 글을 한꺼번에** 바꾸면 `invalid target: SetTableCell: <요소 이름> …` 으로 거절하고 문서는 그대로 둔다(wasm 코드
   `invalid_target`). 셀 안 글상자 · 그림 캡션의 글을 셀 글로 고치는 것도 같다. 전에는 성공하면서 그 요소를 지웠다. 그 밖의 편집은 요소를
@@ -95,6 +98,10 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ### 추가 (Added)
 
+- **고른 글 읽기 · 지우기, 그리고 ⌘X.** `WorkspaceHandle.readSelection()` 은 고른 글을 평문 · HTML · 서식 있는 조각(표는 행 · 열 · 병합)으로 준다.
+  `deleteSelection()` 은 같은 것을 실행취소 한 번으로 지우고, 지우지 못하면 던지지 않고 까닭(`code` · `reason`)을 준다. 끌어 고른 글자가 표 · 문단
+  선택 표시보다 먼저고, 커서만 있으면 고른 것이 없다. 내장 ⌘X(Ctrl+X)는 클립보드에 쓴 뒤에만 지운다. React 없이는 `editor-core` 의 `readSelection` ·
+  `deleteSelection` 을 쓴다. / Read and delete the selection from the handle (plain text, HTML, styled parts; a refusal is a value), plus ⌘X.
 - **`PageNumbers` — 구역마다 쪽 번호의 꼴과, 화면에 보이는지를 묻는 읽기 명령 (#701).** 보이지 않으면 까닭(`reason`)을 준다. / A read-only command: each section's page
   number and whether our pages show it.
 - **쪽 번호 · 머리말 · 꼬리말을 넣고 바꾸고 지우는 명령 (#701).** `SetPageNumber`(위치 · 모양 · 줄표 · 시작 번호) · `RemovePageNumber` · `SetHeaderFooter` ·
@@ -115,6 +122,9 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ### 고침 (Fixed)
 
+- **⌘C 가 끌어 고른 글만 복사한다.** 전에는 글자를 끌어 골라도 그 자리의 선택 표시(표 전체 · 셀 전체 · 문단 전체)를 복사했다. 서식이 있는 HTML 도 함께
+  쓴다. 중첩 표를 고르고 복사하면 바깥 표의 글이 들어가던 것도 고쳤다(중첩 표를 통째로 복사하는 것은 아직 안 된다). / ⌘C copies the dragged text instead of the
+  whole marked table, cell or paragraph, and puts HTML on the clipboard too.
 - **HWPX 에서 읽은 그림의 크기 바꾸기 · 옮기기가 저장된다 (#697).** 전에는 화면만 바뀌고 파일에는 원래 그림이 남거나(크기) 새 그림으로 바뀌었다(옮기기). 자르기 · 효과 · 배치는
   원본 그대로다. / Resizing and moving a picture of the file is saved, keeping its crop, effects and placement.
 - **`.hwp` 를 HWPX 로 바꿀 때 쪽 번호가 남는다 (#360).** 쪽 번호 위치 · 새 번호 · 쪽 번호 감추기를 쓴다. / Converting `.hwp` to HWPX keeps page numbers.

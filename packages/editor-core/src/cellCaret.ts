@@ -177,6 +177,11 @@ export function spliceRuns(runs: RunSpec[], at: number, del: number, insert: str
   return regroupRuns([...chars.slice(0, start), ...[...insert].map((ch) => ({ ch, style: insStyle })), ...chars.slice(end)]);
 }
 
+/** The runs of `[start, end)` with the style each char carries — what a selected range holds. */
+export function sliceRuns(runs: RunSpec[], start: number, end: number): RunSpec[] {
+  return regroupRuns(explodeRuns(runs).slice(Math.max(0, start), Math.max(0, end)));
+}
+
 /** One char of a paragraph/cell text with the run style it carries — the intermediate form every
  *  run-preserving edit works in (splice / range styling). */
 type Ch = { ch: string; style: RunStyle };
@@ -520,6 +525,27 @@ export class CellCaretController {
    *  지운다. A caret at the very start of the cell with no range is a graceful no-op (resolves false). */
   deleteBack(): Promise<boolean> {
     return this.enqueue(() => this.splice("", 1));
+  }
+
+  /** 고른 범위의 런(서식 포함). 범위가 없으면 null. 읽기 전용. */
+  readRange(): Promise<RunSpec[] | null> {
+    return this.enqueue(async () => {
+      const a = this.state?.anchor;
+      if (!a || !this.supported) return null;
+      const { start, end } = selRange(a.selAnchor, a.offset);
+      const runs = end > start ? await this.readRuns(a) : null;
+      if (!runs) return null;
+      const joined = runsText(runs);
+      return sliceRuns(runs, cellGlobalOffset(joined, a.para, start), cellGlobalOffset(joined, a.para, end));
+    });
+  }
+
+  /** 고른 범위를 지운다(undo 하나). 범위가 없으면 아무것도 지우지 않고 false — Backspace 와 다른 점이다. */
+  deleteRange(): Promise<boolean> {
+    return this.enqueue(async () => {
+      const a = this.state?.anchor;
+      return !!a && a.selAnchor !== a.offset && this.splice("", 0);
+    });
   }
 
   /** ⌘B/⌘I 등 — 선택 **범위에만** 굵게/기울임/밑줄/취소선을 토글한다(범위 전체가 이미 켜져 있으면 끈다).

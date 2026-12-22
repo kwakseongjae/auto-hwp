@@ -151,6 +151,21 @@ the text actually inserted.
 await ws.current?.pasteText(text.replace(/\r\n?|\n/g, " "));
 ```
 
+`readSelection()` and `deleteSelection()` work on the same thing: the dragged text when a caret is alive, else the
+marked paragraphs, tables and cells. A caret without a range selects nothing.
+
+```ts
+const picked = await ws.current?.readSelection(); // { text, html, parts } | null
+if (picked) {
+  // Write picked.text / picked.html to the clipboard first, then delete.
+  const result = await ws.current!.deleteSelection(); // { ok: true } | { ok: false, code, reason }
+}
+```
+
+`deleteSelection` is one undo step and never throws. Marked cells are emptied; marked paragraphs and tables are
+removed. `code` is `no-selection`, `empty`, `not-text`, `read-only`, `busy`, `locked` or `refused`. ⌘C and ⌘X do the
+same out of the box.
+
 Each feature is also an **individually importable** component driving a single
 [editor-core](../editor-core) command — you can compose them WITHOUT `HwpWorkspace`:
 

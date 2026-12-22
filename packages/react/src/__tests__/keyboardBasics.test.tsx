@@ -2,7 +2,6 @@ import { chatSidePanel } from "../chatSlot";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { HwpWorkspace } from "../components/HwpWorkspace";
-import { gridToTsv, joinSelectionText } from "../clipboard";
 import type { CellHit, CellTextHit, Intent, RunSpec, TableBox, TableGrid } from "../types";
 import { MockAdapter } from "./mockAdapter";
 
@@ -44,8 +43,10 @@ const table: TableBox = { section: 0, block: 1, x: 40, y: 60, w: 300, h: 120, ro
 const cell: CellHit = { section: 0, block: 1, row: 1, col: 1, rows: 2, cols: 2, text: "옛 값", x: 190, y: 100, w: 150, h: 40 };
 const geom = { w: 794, h: 1123, ml: 90, mt: 90, mr: 90, mb: 90 };
 
-function mount(adapter: MockAdapter) {
-  return render(<HwpWorkspace adapter={adapter} document={doc} onAiRequest={noAi} sidePanel={chatSidePanel({ onAiRequest: noAi })} enableEditing />);
+function mount(adapter: MockAdapter, engineCaret = false) {
+  return render(
+    <HwpWorkspace adapter={adapter} document={doc} onAiRequest={noAi} sidePanel={chatSidePanel({ onAiRequest: noAi })} enableEditing preferEngineCaretEditing={engineCaret} />,
+  );
 }
 
 async function sheetOf(container: HTMLElement): Promise<HTMLElement> {
@@ -317,6 +318,79 @@ describe("키보드 기본기 — ⌘C 복사", () => {
   });
 });
 
+describe("키보드 기본기 — ⌘X 오려 두기 · 끌어 고른 글의 ⌘C", () => {
+  // 셀 글 「가나다라」 — 캐럿이 서고, 선택 표시는 그 셀 전체다.
+  const adapterWithRange = () =>
+    new MockAdapter({
+      table,
+      cell: { ...cell, row: 0, col: 0, text: "가나다라" },
+      hit: () => null,
+      cellText: (page, x): CellTextHit | null =>
+        x >= 100 && x <= 300
+          ? { section: 0, block: 1, row: 0, col: 0, para: 0, offset: 0, para_len: 4, caret: { page, x: 100, top: 80, height: 13 } }
+          : null,
+      cellCaret: (_s, _b, _r, _c, _p, offset) => ({ page: 0, x: 100 + offset * 10, top: 80, height: 13 }),
+      runs: [{ text: "가나" }, { text: "다라", bold: true }],
+      pageGeom: geom,
+      pages: 1,
+    });
+
+  async function caretInCell(container: HTMLElement) {
+    drillCell(await sheetOf(container), 150, 85);
+    await waitFor(() => expect(container.querySelector(".hw-caret")).toBeTruthy());
+    expect(container.querySelector(".hw-mark-cell")).toBeTruthy();
+  }
+
+  async function selectFirstThree(container: HTMLElement) {
+    await caretInCell(container);
+    for (let i = 0; i < 3; i++) fireEvent.keyDown(window, { key: "ArrowRight", shiftKey: true });
+  }
+
+  it("끌어 고른 글만 복사한다 — 선택 표시된 셀 전체가 아니라", async () => {
+    const writeText = stubClipboard();
+    const { container } = mount(adapterWithRange(), true);
+    await selectFirstThree(container);
+    fireEvent.keyDown(window, { key: "c", metaKey: true });
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("가나다"));
+  });
+
+  it("⌘X 는 고른 글을 클립보드에 쓴 뒤 그 글만 지우고, ⌘Z 한 번에 돌아온다", async () => {
+    const writeText = stubClipboard();
+    const adapter = adapterWithRange();
+    const { container } = mount(adapter, true);
+    await selectFirstThree(container);
+    fireEvent.keyDown(window, { key: "x", metaKey: true });
+    await waitFor(() => expect(adapter.applied).toHaveLength(1));
+    expect(writeText).toHaveBeenCalledWith("가나다");
+    expect(adapter.applied[0]).toMatchObject({ intent: "SetTableCellRuns", index: 1, row: 0, col: 0, runs: [{ text: "라", bold: true }] });
+    fireEvent.keyDown(window, { key: "z", metaKey: true });
+    await waitFor(() => expect(adapter.undos).toBe(1));
+  });
+
+  it("클립보드에 쓰지 못하면 지우지 않는다", async () => {
+    const writeText = stubClipboard();
+    writeText.mockRejectedValue(new Error("denied"));
+    const adapter = adapterWithRange();
+    const { container } = mount(adapter, true);
+    await selectFirstThree(container);
+    fireEvent.keyDown(window, { key: "x", metaKey: true });
+    await waitFor(() => expect(writeText).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(adapter.applied).toHaveLength(0);
+  });
+
+  it("커서만 있으면 ⌘X 는 아무것도 지우지 않는다(셀이 선택 표시돼 있어도)", async () => {
+    const writeText = stubClipboard();
+    const adapter = adapterWithRange();
+    const { container } = mount(adapter, true);
+    await caretInCell(container);
+    fireEvent.keyDown(window, { key: "x", metaKey: true });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(writeText).not.toHaveBeenCalled();
+    expect(adapter.applied).toHaveLength(0);
+  });
+});
+
 describe("키보드 기본기 — ⌘V 평문 붙여넣기", () => {
   const cellCaretAdapter = () =>
     new MockAdapter({
@@ -376,39 +450,5 @@ describe("키보드 기본기 — ⌘V 평문 붙여넣기", () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(e.defaultPrevented).toBe(false);
     expect(adapter.applied).toHaveLength(0);
-  });
-});
-
-describe("clipboard 순수 헬퍼 — 표 → TSV", () => {
-  const grid: TableGrid = {
-    section: 0,
-    block: 1,
-    rows: 2,
-    cols: 3,
-    cells: [
-      { row: 0, col: 0, text: "A" },
-      { row: 0, col: 2, text: "C" }, // (0,1) 은 병합으로 덮인 칸 — cells 에 없다
-      { row: 1, col: 0, text: "여러\n문단" },
-      { row: 1, col: 1, text: "탭\t포함" },
-      { row: 1, col: 2, text: "" },
-    ],
-  };
-
-  it("덮인 칸은 빈 칸으로 채워 열 정렬을 유지한다", () => {
-    expect(gridToTsv(grid).split("\n")[0]).toBe("A\t\tC");
-  });
-
-  it("셀 안의 줄바꿈·탭은 공백으로 접는다 (격자가 어긋나지 않게)", () => {
-    expect(gridToTsv(grid).split("\n")[1]).toBe("여러 문단\t탭 포함\t");
-  });
-
-  it("rows/cols 범위 선택은 부분 격자만 낸다", () => {
-    expect(gridToTsv(grid, [0, 0], [0, 1])).toBe("A\t");
-    expect(gridToTsv(grid, [1, 1], [2, 2])).toBe(""); // 범위 밖 → 빈 문자열
-  });
-
-  it("다중 선택은 줄바꿈으로 잇고 빈 조각은 버린다", () => {
-    expect(joinSelectionText(["가", "", "나"])).toBe("가\n나");
-    expect(joinSelectionText(["", ""])).toBe("");
   });
 });

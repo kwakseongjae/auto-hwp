@@ -28,7 +28,7 @@ import type { EngineAdapter } from "./adapter";
 import { clampOffset } from "./caret";
 import { type RangeRect, rectsFromCharBoxes, selRange } from "./caretRange";
 import { TypingCoalescer } from "./coalesce";
-import { inheritStyleAt, rangeHasStyle, runsText, spliceRuns, styleRunRange, type ToggleKey } from "./cellCaret";
+import { inheritStyleAt, rangeHasStyle, runsText, sliceRuns, spliceRuns, styleRunRange, type ToggleKey } from "./cellCaret";
 import { Emitter } from "./events";
 import { validFocusAddress, type FocusOffset, type FocusParagraphAddress, type PrepareFocus } from "./focus";
 import type { RunStyle } from "./runs";
@@ -629,6 +629,24 @@ export class BodyCaretController {
       const a = this.state?.anchor;
       if (a && a.selAnchor === a.offset && a.offset === 0) return this.mergeBack();
       return this.splice("", 1);
+    });
+  }
+
+  /** 고른 범위의 런(서식 포함). 범위가 없으면 null. 읽기 전용 — 셀 캐럿과 같은 규약. */
+  readRange(): Promise<RunSpec[] | null> {
+    return this.enqueue(async () => {
+      const a = this.state?.anchor;
+      if (!a || !this.supported || a.selAnchor === a.offset) return null;
+      const { start, end } = selRange(a.selAnchor, a.offset);
+      return sliceRuns(await this.adapter.blockRuns!(a.section, a.block), start, end);
+    });
+  }
+
+  /** 고른 범위를 지운다(undo 하나). 범위가 없으면 아무것도 지우지 않고 false. */
+  deleteRange(): Promise<boolean> {
+    return this.enqueue(async () => {
+      const a = this.state?.anchor;
+      return !!a && a.selAnchor !== a.offset && this.splice("", 0);
     });
   }
 

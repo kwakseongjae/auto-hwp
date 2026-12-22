@@ -32,6 +32,7 @@ const EN: CoreMessages = {
     rangeCells: (rows, cols) => `Table ${rows} ${cols}`,
   },
   intent: { ...coreMessagesKoKR.intent, op: { ...coreMessagesKoKR.intent.op, SetTableCell: "Fill cell" }, unknownOp: "Edit" },
+  selection: coreMessagesKoKR.selection,
 };
 
 describe("anchor 라벨 (selection.ts)", () => {

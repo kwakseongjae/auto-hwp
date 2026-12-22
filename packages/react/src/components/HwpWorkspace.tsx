@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { Anchor, Box, CellAddr, CellDir, DocContext, EditTarget as PolicyTarget, EngineAdapter, FocusCellAddress, FocusOffset, FocusParagraphAddress, FocusTarget, ImageBox, Intent, IntentCard, MatchBox, OutlineItem, PageGeom, PointerInput, PrepareFocus, RunSpec, Selection, TableBox, XYWH } from "@auto-hwp/editor-core";
-import { boundariesToRatios, remapFragmentHeights, appliedReflectsDrag, firstRunStyle, columnWidthMm, setColumnWidthMm, equalizeColumns, imageInsertSize, imageSizeToHwpunit, appliedReflectsResize, DRAG_THRESHOLD_PX, intentGhosts } from "@auto-hwp/editor-core";
+import type { Anchor, Box, CellAddr, CellDir, DeleteSelectionResult, DocContext, EditTarget as PolicyTarget, EngineAdapter, FocusCellAddress, FocusOffset, FocusParagraphAddress, FocusTarget, ImageBox, Intent, IntentCard, MatchBox, OutlineItem, PageGeom, PointerInput, PrepareFocus, RunSpec, Selection, SelectionContent, TableBox, XYWH } from "@auto-hwp/editor-core";
+import { boundariesToRatios, remapFragmentHeights, appliedReflectsDrag, firstRunStyle, columnWidthMm, setColumnWidthMm, equalizeColumns, imageInsertSize, imageSizeToHwpunit, appliedReflectsResize, DRAG_THRESHOLD_PX, intentGhosts, deleteSelection, readMarks, readSelection } from "@auto-hwp/editor-core";
 import { OutlinePanel } from "./OutlinePanel";
 import { StatusBar } from "./StatusBar";
 import { ArrowDownToLine, ArrowUpToLine, Bold, Minus, MoveHorizontal, PaintBucket, Pencil, Plus, Redo2, Sparkles, Undo2 } from "../icons";
@@ -8,7 +8,6 @@ import { pageAtReference } from "../outline";
 import { runsUnchanged, applyLiveStyle, readCaretStyle } from "../richedit";
 import { modLabel } from "../platform";
 import { ZOOM_STEP, clampZoom, isEditableTarget, panBy, wheelToZoomFactor, zoomAt } from "../viewport";
-import { gridToTsv, joinSelectionText } from "../clipboard";
 import { useHwpEditor } from "../useHwpEditor";
 
 import { HwpPageView, type PageClick, type PageViewHandle } from "./HwpPageView";
@@ -320,6 +319,13 @@ export interface WorkspaceHandle {
   pasteText(text: string): Promise<boolean>;
   /** Split the body paragraph and move to the start of the next one. Returns false in cells. */
   splitParagraph(): Promise<boolean>;
+  /** What is selected — the glyph caret's range, else the block/cell marks — as plain text, HTML and styled
+   *  parts; `null` for nothing (a caret without a range selects nothing) or while the in-place editor or an IME
+   *  composition owns the text. Rejects only when the engine fails. */
+  readSelection(): Promise<SelectionContent | null>;
+  /** Delete exactly what `readSelection` reads, as one undo step. Never rejects and shows no toast: when nothing
+   *  was deleted, the result says why (`code` + a sentence in `reason`). */
+  deleteSelection(): Promise<DeleteSelectionResult>;
   /** Character format of the current selection (`designSelection.format`), or `null` without one. */
   getSelectionFormat(): WorkspaceTextFormat | null;
   /** Called after zoom/page/history/selection settle (never per gesture tick). Returns an unsubscribe. */
@@ -3361,60 +3367,69 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
     return ok;
   }, [core, toast, msg]);
 
-  // ⌘C — 현재 선택(문단/표/셀)의 **평문**을 클립보드로. 읽기 전용이라 op 도 undo 단위도 없다.
-  //   · 셀/문단 → 앵커가 이미 들고 있는 `text`(히트 테스트가 채운 그 텍스트) — 엔진 왕복 0회.
-  //   · 표 → `tableGrid` 로 격자를 읽어 TSV(탭=열, 줄바꿈=행). 스프레드시트에 붙여넣으면 표가 표로 산다.
-  //     `tableGrid` 는 OPTIONAL 메서드다 — 없거나 실패하면 앵커 `text` 로 강등한다. 데스크톱은 #64 에서
-  //     Intent 래퍼로 배선되어 있고(필수 목록), 임의 백엔드는 계속 omit 할 수 있다.
-  const selectionPlainText = useCallback(
-    async (sels: Selection[]): Promise<string> => {
-      const parts: string[] = [];
-      for (const s of sels) {
-        const a = s.anchor;
-        if ((a.kind === "table" || a.kind === "range") && adapter.tableGrid) {
-          try {
-            const grid = await adapter.tableGrid(a.section, a.block);
-            // 범위(range) 선택은 표 안의 부분 격자 — 전체 표 선택은 rows/cols 가 없어 표 전체가 된다.
-            if (grid) {
-              parts.push(gridToTsv(grid, a.rows, a.cols));
-              continue;
-            }
-          } catch {
-            /* 격자 읽기 실패(엔진 미지원/트랩)는 복사를 죽이지 않는다 — 아래 텍스트 강등으로 계속 */
-          }
-        }
-        parts.push(a.text ?? "");
-      }
-      return joinSelectionText(parts);
-    },
-    [adapter],
-  );
-
-  const copySelection = useCallback(async () => {
-    const sels = selectionRef.current;
-    if (sels.length === 0) return; // 선택 없음 = no-op
-    let text = "";
-    try {
-      text = await selectionPlainText(sels);
-    } catch (e) {
-      if (!onTrap(e, msg.workspace.trapRecovered)) toast(msg.workspace.copyFailed(String(e)));
-      return;
-    }
-    if (!text) return; // 빈 선택(빈 셀 등) — 기존 클립보드를 빈 값으로 덮지 않는다
+  // 고른 글을 클립보드에 쓴다 — 평문과 함께 서식이 있는 조각(`text/html`)도. 못 쓰면 알리고 false.
+  const writeClipboard = useCallback(async (content: SelectionContent): Promise<boolean> => {
     // navigator.clipboard 는 보안 컨텍스트(https/localhost)에서만 존재한다 — 없는 환경은 조용히 실패하지
     // 말고 이유를 알린다(사용자는 ⌘C 가 먹었는지 아닌지를 알아야 한다).
     const cb = navigator.clipboard;
     if (!cb?.writeText) {
       toast(msg.workspace.copyUnsupported);
-      return;
+      return false;
     }
     try {
-      await cb.writeText(text);
-      toast(sels.length > 1 ? msg.workspace.copiedCount(sels.length) : msg.workspace.copied);
+      if (cb.write && typeof ClipboardItem !== "undefined") {
+        const as = (type: string, data: string) => ({ [type]: new Blob([data], { type }) });
+        await cb.write([new ClipboardItem({ ...as("text/plain", content.text), ...as("text/html", content.html) })]);
+      } else {
+        await cb.writeText(content.text);
+      }
+      return true;
     } catch (e) {
       toast(msg.workspace.copyFailed(String(e))); // 권한 거부 등 — 엔진 트랩이 아니므로 복구 레인이 아니다
+      return false;
     }
-  }, [selectionPlainText, onTrap, toast, msg]);
+  }, [toast, msg]);
+
+  // ⌘C — 끌어 고른 글이 있으면 그 글을, 없으면 선택 표시(문단/표/셀)의 글을. 표는 탭 = 열 · 줄바꿈 = 행이라 스프레드시트에
+  // 붙여넣으면 표가 표로 산다. 읽기 전용이라 op 도 undo 단위도 없다.
+  const copySelection = useCallback(async () => {
+    let content: SelectionContent | null;
+    try {
+      content = (await readSelection(core)) ?? (await readMarks(adapter, selectionRef.current));
+    } catch (e) {
+      if (!onTrap(e, msg.workspace.trapRecovered)) toast(msg.workspace.copyFailed(String(e)));
+      return;
+    }
+    if (!content) return; // 빈 선택(빈 셀 등) — 기존 클립보드를 빈 값으로 덮지 않는다
+    if (await writeClipboard(content)) toast(content.parts.length > 1 ? msg.workspace.copiedCount(content.parts.length) : msg.workspace.copied);
+  }, [core, adapter, writeClipboard, onTrap, toast, msg]);
+
+  // 고른 글 지우기 — ⌘X 와 핸들이 부른다. 못 지웠으면 까닭을 값으로 준다(여기서 알리지 않는다).
+  const removeSelection = useCallback((): Promise<DeleteSelectionResult> => {
+    if (editorRef.current || inlineEditRef.current || compositionStore.get() != null) {
+      return Promise.resolve({ ok: false, code: "busy", reason: msg.core.selection.busy });
+    }
+    // ⌘Z 가 바로 뒤따라도 지우기가 끝난 뒤에 되돌린다(블록 지우기와 같은 줄).
+    const task = pendingBlockEditRef.current.then(() => deleteSelection(core, msg.core.selection));
+    pendingBlockEditRef.current = task.then(() => undefined);
+    return task.then((result) => {
+      if (!result.ok && result.error !== undefined) onTrap(result.error, msg.workspace.trapRecovered);
+      return result;
+    });
+  }, [core, compositionStore, onTrap, msg]);
+
+  // ⌘X — 클립보드에 쓴 뒤에만 지운다.
+  const cutSelection = useCallback(async () => {
+    try {
+      const content = await readSelection(core);
+      if (!content || !(await writeClipboard(content))) return;
+    } catch (e) {
+      if (!onTrap(e, msg.workspace.trapRecovered)) toast(msg.workspace.copyFailed(String(e)));
+      return;
+    }
+    const result = await removeSelection();
+    toast(result.ok ? msg.workspace.cut : result.reason);
+  }, [core, writeClipboard, removeSelection, onTrap, toast, msg]);
 
   // paste 이벤트가 건넨 **동기 text/plain**을 살아 있는 글자 캐럿/범위에 붙인다. ⌘V keydown에서
   // navigator.clipboard.readText()를 부르면 Safari/WKWebView 권한 정책에 막히고, 브라우저가 이미
@@ -3433,7 +3448,7 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
     }
   }, [core, onTrap, toast, msg]);
 
-  // ── 키보드 기본기: ⌘Z / ⌘⇧Z(·⌘Y) 실행취소·재실행 + ⌘C 복사 + ⌘V 평문 붙여넣기 ────────────────
+  // ── 키보드 기본기: ⌘Z / ⌘⇧Z(·⌘Y) 실행취소·재실행 + ⌘C 복사 + ⌘X 오려 두기 + ⌘V 평문 붙여넣기 ────────────────
   // 배선은 이미 있다 — 툴바 ↶/↷ 버튼이 부르는 `undo`/`redo` 와 **같은 레인**(core.session)을 키보드로
   // 노출할 뿐이라 새 op 도, 새 상태도 없다.
   //
@@ -3456,7 +3471,7 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
       const k = e.key.toLowerCase();
-      if (k !== "z" && k !== "y" && k !== "c" && k !== "a" && k !== "b" && k !== "i" && k !== "u") return;
+      if (k !== "z" && k !== "y" && k !== "c" && k !== "x" && k !== "a" && k !== "b" && k !== "i" && k !== "u") return;
       if (editorRef.current) return; // 제자리 에디터 열림 → 그 표면의 기본 동작이 주인
       if (isEditableTarget(e.target as Element | null) || isEditableTarget(document.activeElement)) return;
       if (compositionStore.get() != null) return; // 조합 중엔 IME 가 키의 주인
@@ -3476,9 +3491,17 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
       }
       if (k === "c") {
         if (e.shiftKey) return; // ⌘⇧C 는 우리 것이 아니다
-        if (selectionRef.current.length === 0) return; // 선택 없음 = no-op → 브라우저 기본 복사 유지
+        // 선택 없음 = no-op → 브라우저 기본 복사 유지
+        if (selectionRef.current.length === 0 && !caretActiveRef.current) return;
         e.preventDefault();
         void copySelection();
+        return;
+      }
+      if (k === "x") {
+        if (e.shiftKey || !editingOn || !canEdit) return;
+        if (selectionRef.current.length === 0 && !caretActiveRef.current) return;
+        e.preventDefault();
+        void cutSelection();
         return;
       }
       if (!metaRef.current) return; // 문서 없음 → 브라우저 기본 실행취소를 건드리지 않는다 (⌘F 와 같은 정책)
@@ -3511,7 +3534,7 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("paste", onPaste);
     };
-  }, [core, undo, redo, copySelection, pastePlainText, compositionStore, onTrap, toast, msg]);
+  }, [core, undo, redo, copySelection, cutSelection, pastePlainText, compositionStore, editingOn, canEdit, onTrap, toast, msg]);
 
   // ── Feature C: persistent per-card 되돌리기 on applied chat turns ─────────────────────────────────────
   // The chat records each applied turn's undo-stack depth (via `undoDepth`) and offers 되돌리기 only while
@@ -3868,7 +3891,7 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
   currentPageRef.current = currentPage;
   const designSelectionRef = useRef(designSelection);
   designSelectionRef.current = designSelection;
-  const handleState = { core, undo, redo, toast, onTrap, msg, editingOn, document: props.document, onTabNavigate: props.onTabNavigate };
+  const handleState = { core, undo, redo, removeSelection, toast, onTrap, msg, editingOn, document: props.document, onTabNavigate: props.onTabNavigate };
   const handleLive = useRef(handleState);
   handleLive.current = handleState;
   const pageViewHandleRef = useRef<PageViewHandle | null>(null);
@@ -4009,6 +4032,17 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
       insertText: (text) => text ? runCaret((caret) => caret.insertText(text), "inputFailed") : Promise.resolve(false),
       pasteText: (text) => text ? runCaret((caret) => caret.pasteText(text), "pasteFailed") : Promise.resolve(false),
       splitParagraph: () => runCaret((caret) => caret.splitParagraph(), "inputFailed"),
+      readSelection: async () => {
+        const live = handleLive.current;
+        if (!live.document || openedDocumentRef.current !== live.document) return null;
+        if (editorRef.current || compositionStore.get() != null) return null;
+        return readSelection(live.core);
+      },
+      deleteSelection: async () => {
+        const live = handleLive.current;
+        const ready = live.editingOn && live.document && openedDocumentRef.current === live.document;
+        return ready ? live.removeSelection() : { ok: false, code: "read-only", reason: live.msg.core.selection["read-only"] };
+      },
       getSelectionFormat: () => designSelectionRef.current?.format ?? null,
       subscribe: (listener) => {
         handleListenersRef.current.add(listener);

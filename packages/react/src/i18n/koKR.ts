@@ -377,6 +377,7 @@ export const koKR: WorkspaceMessages = {
     copyUnsupported: "이 브라우저에서는 복사를 지원하지 않습니다",
     copiedCount: (count) => `${count}개를 복사했습니다`,
     copied: "복사했습니다",
+    cut: "오려 뒀습니다",
     copyFailed: (error) => `복사 실패: ${error}`,
     pasteEmpty: "클립보드에 붙여넣을 평문이 없습니다",
     pasted: "붙여넣었습니다",

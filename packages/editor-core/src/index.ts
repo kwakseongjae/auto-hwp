@@ -43,7 +43,7 @@ export { describeIntent } from "./describeIntent";
 // 077 — the headless string catalog (anchor labels + Intent preview cards). Every producer defaults to
 // `coreMessagesKoKR`; a host swaps it wholesale via `EditorCore.setMessages`.
 export { coreMessagesKoKR } from "./messages";
-export type { AnchorMessages, CoreMessages, IntentCardMessages } from "./messages";
+export type { AnchorMessages, CoreMessages, IntentCardMessages, SelectionMessages } from "./messages";
 
 // Unit conversion (issue 027) — the SINGLE px↔mm↔ratio point the ruler + column-resize share.
 export {
@@ -92,6 +92,7 @@ export {
   inheritStyleAt,
   rangeHasStyle,
   runsText,
+  sliceRuns,
   spliceRuns,
   styleRunRange,
 } from "./cellCaret";
@@ -119,6 +120,10 @@ export type { RangeRect, RectProbe, SelRange } from "./caretRange";
 // 캐럿 라우터 — 셀/본문 캐럿을 하나의 표면으로(오버레이·타이핑이 구독하는 단일 store).
 export { CaretRouter } from "./caretRouter";
 export type { ActiveCaret, CaretKind } from "./caretRouter";
+
+// 고른 글 읽기 · 지우기 — 복사 · 오려 두기(#482 핸들의 `readSelection` · `deleteSelection`).
+export { deleteSelection, readMarks, readSelection } from "./selectionContent";
+export type { DeleteRefusal, DeleteSelectionResult, SelectionCell, SelectionContent, SelectionHost, SelectionPart } from "./selectionContent";
 
 // Event emitter primitive
 export { Emitter } from "./events";
