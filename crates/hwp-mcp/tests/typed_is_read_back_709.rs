@@ -105,6 +105,22 @@ fn check_numbers(s: &Session, path: &[CellStep], at: &str) {
             continue;
         }
         seen = true;
+        // A click anywhere in the cell — on the picture too — is on one of these lines.
+        for step in 0..20 {
+            let y = b.y + b.h * (f64::from(step) + 0.5) / 20.0;
+            let hit =
+                hwp_session::cell_text_hit_placed(d, &placed, fonts.as_ref(), 0, b.x + 8.0, y);
+            if let Some(hit) = hit.filter(|h| h.path.is_none()) {
+                let line = lines.get(hit.para);
+                let len = line.map(|l| l.chars().count());
+                assert_eq!(
+                    len,
+                    Some(hit.para_len),
+                    "{at}: a click at line {}",
+                    hit.para
+                );
+            }
+        }
         assert_eq!(b.text, lines.join("\n"), "{at}");
         assert_eq!(b.paragraph_blocks.len(), lines.len(), "{at}");
         for (line, block) in lines.iter().zip(&b.paragraph_blocks) {
