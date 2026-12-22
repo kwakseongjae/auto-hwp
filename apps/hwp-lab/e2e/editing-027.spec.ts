@@ -130,11 +130,14 @@ test("드래그 선택 → AI에게 전달 pill 인접 표시 → 리본 B → A
   }
   const mark = await page.locator(".hw-mark-cell").first().boundingBox();
   if (!mark) throw new Error("셀 마킹 박스를 찾지 못함");
-  // 셀 안에서 작은 드래그(마퀴 아님) — 선택은 그 셀로 유지되고, 놓으면 pill 이 등장한다.
+  // 셀 안에서 작은 드래그(마퀴 아님) — 셀 선택은 유지된다. 글 위를 끌었으면 글자가 골라지므로(#699) Escape 로
+  // 캐럿을 풀어야 선택 액션(pill)이 보인다.
   await page.mouse.move(mark.x + mark.width * 0.3, mark.y + mark.height / 2);
   await page.mouse.down();
   await page.mouse.move(mark.x + mark.width * 0.6, mark.y + mark.height / 2, { steps: 4 });
   await page.mouse.up();
+  await page.waitForTimeout(300); // 글자 범위가 서는 것은 비동기다
+  if ((await page.locator(".hw-caret").count()) > 0) await page.keyboard.press("Escape");
 
   const pill = page.locator('[data-testid="hw-ai-send"]');
   await expect(pill).toBeVisible({ timeout: 30_000 });
