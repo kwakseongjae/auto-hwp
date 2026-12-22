@@ -773,6 +773,10 @@ pub struct ImageRef {
     /// line. Hancom stores the host's lineseg at text height (issue 82: issue_265.hwp). Default
     /// true preserves the previous "always reserve" behaviour for HWPX / inserted images.
     pub treat_as_char: bool,
+    /// EXPORT ONLY (#697): the original `<hp:pic>…</hp:pic>` of a picture an op took out of its paragraph and
+    /// put elsewhere — written back with its crop, effects and placement. `None` for a picture still in its
+    /// source paragraph (those bytes are kept there) and for a new one.
+    pub source_xml: Option<String>,
 }
 
 impl Default for ImageRef {
@@ -782,6 +786,7 @@ impl Default for ImageRef {
             width: 0,
             height: 0,
             treat_as_char: true,
+            source_xml: None,
         }
     }
 }

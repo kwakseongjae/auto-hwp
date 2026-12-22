@@ -142,7 +142,7 @@ export class EditController {
   }
 
   /** 이미지 이동 (issue 049): relocate the image from block `from` to block `to` in `section` via `MoveImage`
-   *  (`DeleteBlock` + `InsertImageAt`, batched into ONE undo unit by the op-bus). ⚠️ SEMANTIC (실측): the
+   *  (ONE undo unit; refused when the paragraph holds more than the picture, #697). ⚠️ SEMANTIC (실측): the
    *  engine's move is an ANCHOR REORDER within the section's block flow — NOT a free 2-D offset. The image is
    *  anchored to a paragraph block; "move" changes WHICH block position it sits at. The UI must therefore
    *  resolve the DROP point to a target block index (via `hitTest`) and NOT pretend the image can be placed

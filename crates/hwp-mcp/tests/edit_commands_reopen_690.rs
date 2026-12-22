@@ -14,14 +14,6 @@ use serde_json::{json, Value};
 /// Commands whose result is not in the saved file yet.
 const KNOWN_GAPS: &[(&str, &str)] = &[
     ("InsertChartAt", "a new chart is drawn but not written"),
-    (
-        "SetImageSize / original picture",
-        "the original <hp:pic> bytes win",
-    ),
-    (
-        "MoveImage / original picture",
-        "a re-inserted original picture",
-    ),
     ("MoveBlock", "#413"),
     // Smaller ones: everything is in the file, a line sits elsewhere.
     (

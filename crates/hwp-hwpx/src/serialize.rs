@@ -1167,6 +1167,32 @@ fn remove_controls(s: &str, gone: impl Fn(&str, bool) -> bool) -> String {
     out
 }
 
+/// The section's first paragraph was deleted and every paragraph left is new: [`apply_removed_spans`] had none to
+/// move the section definition to and kept it in an empty one, which would reopen as a blank line. Move it into
+/// the paragraph after it, now that that one is written.
+fn rehome_section_start(xml: &str, sec: &Section) -> Option<String> {
+    let raw = std::str::from_utf8(sec.provenance.raw.as_deref()?).ok()?;
+    let secpr = raw.find("<hp:secPr")?;
+    sec.removed_spans
+        .iter()
+        .find(|(a, b)| *a <= secpr && secpr < *b)?;
+    let a = xml.find("<hp:p ")?;
+    let body = a + xml[a..].find('>')? + 1;
+    let b = paragraph_close_at(xml, body)? + "</hp:p>".len();
+    let (run_open, controls) = secpr_run(&xml[a..b])?;
+    let run = format!("{run_open}{controls}<hp:t></hp:t></hp:run>");
+    if xml[body..b] != format!("{run}</hp:p>") || !xml[b..].starts_with("<hp:p ") {
+        return None;
+    }
+    let next = b + xml[b..].find('>')? + 1;
+    Some(format!(
+        "{}{}{run}{}",
+        &xml[..a],
+        &xml[b..next],
+        &xml[next..]
+    ))
+}
+
 /// [`patch_section_blocks`], then the page-number controls ([`finish_page_controls`]).
 fn patch_section_xml(
     orig: &[u8],
@@ -1176,7 +1202,13 @@ fn patch_section_xml(
 ) -> Vec<u8> {
     let xml = patch_section_blocks(orig, sec, table_ref, plan);
     match String::from_utf8(xml) {
-        Ok(xml) => finish_page_controls(xml, sec).into_bytes(),
+        Ok(xml) => {
+            let xml = match rehome_section_start(&xml, sec) {
+                Some(rehomed) => rehomed,
+                None => xml,
+            };
+            finish_page_controls(xml, sec).into_bytes()
+        }
         Err(e) => e.into_bytes(),
     }
 }
@@ -1249,6 +1281,7 @@ fn patch_section_blocks(
                 } else {
                     reemit_paragraph_open_only(orig, p, plan)
                 };
+                let xml = fit_pics(&xml, p).unwrap_or(xml);
                 Some((src.span.0, src.span.1, xml))
             }
             _ => None,
@@ -1463,9 +1496,7 @@ fn patch_section_blocks(
                 piece.push_str("<hp:t></hp:t></hp:run></hp:p>");
             }
             EmitBlock::Image {
-                bin_ref,
-                width,
-                height,
+                image,
                 para_shape,
                 char_shape,
             } => {
@@ -1476,9 +1507,7 @@ fn patch_section_blocks(
                     &mut piece,
                     pid,
                     picid,
-                    bin_ref,
-                    *width,
-                    *height,
+                    image,
                     &pref(*para_shape),
                     &cref(*char_shape),
                 );
@@ -3127,6 +3156,134 @@ fn paragraph_close_at(s: &str, from: usize) -> Option<usize> {
     None
 }
 
+/// #697 — bring the `<hp:pic>`s of a paragraph written back from its original bytes to the model's sizes; the
+/// rest of each picture (crop, effects, placement) stays. The stored line layout goes: a line holding a
+/// picture is as tall as it. `None` = every size is the original's.
+fn fit_pics(xml: &str, p: &Paragraph) -> Option<String> {
+    let images: Vec<&ImageRef> = p
+        .runs
+        .iter()
+        .flat_map(|r| &r.content)
+        .filter_map(|i| match i {
+            Inline::Image(im) => Some(im),
+            _ => None,
+        })
+        .collect();
+    if images.is_empty() {
+        return None;
+    }
+    let mut pics: Vec<(usize, usize)> = Vec::new();
+    let mut at = 0;
+    while let Some(a) = xml[at..].find("<hp:pic ").map(|i| at + i) {
+        const CLOSE: &str = "</hp:pic>";
+        at = a + xml[a..].find(CLOSE)? + CLOSE.len();
+        pics.push((a, at));
+    }
+    let of = |im: &ImageRef| {
+        let same = |&&(a, b): &&(usize, usize)| {
+            first_attr(&xml[a..b], "binaryItemIDRef") == Some(im.bin_ref.as_str())
+        };
+        let mut found = pics.iter().filter(same);
+        found.next().filter(|_| found.next().is_none()).copied()
+    };
+    // In document order when they are the paragraph's own; else (a table's pictures are in there too) by name.
+    let paired = images.len() == pics.len();
+    let mut edits: Vec<(usize, usize, String)> = images
+        .iter()
+        .enumerate()
+        .filter_map(|(i, im)| {
+            let (a, b) = if paired { pics[i] } else { of(im)? };
+            Some((
+                a,
+                b,
+                resize_pic(&xml[a..b], im.width.max(1), im.height.max(1))?,
+            ))
+        })
+        .collect();
+    if edits.is_empty() {
+        return None;
+    }
+    edits.sort_by_key(|e| std::cmp::Reverse(e.0));
+    let mut out = xml.to_string();
+    for (a, b, pic) in edits {
+        out.replace_range(a..b, &pic);
+    }
+    Some(if out.contains("<hp:tbl") {
+        out
+    } else {
+        strip_linesegarray(&out)
+    })
+}
+
+/// A `<hp:pic>` at another display size: its size elements, its center and the scale and offsets of its
+/// drawing matrices. The original image's size, crop and effects are in their own units and stay. `None` when
+/// it already has that size (or states none).
+fn resize_pic(pic: &str, w: i32, h: i32) -> Option<String> {
+    fn number(el: &str, name: &str) -> Option<f64> {
+        first_attr(el, name)?.trim().parse().ok()
+    }
+    /// Rewrite the first `<name …>` tag.
+    fn tag(s: &mut String, name: &str, edit: impl Fn(&str) -> String) {
+        let open = format!("<{name} ");
+        if let Some(a) = s.find(&open) {
+            if let Some(b) = s[a..].find('>').map(|i| a + i + 1) {
+                let el = edit(&s[a..b]);
+                s.replace_range(a..b, &el);
+            }
+        }
+    }
+    let size = &pic[pic.find("<hp:sz ")?..];
+    let (w0, h0) = (number(size, "width")?, number(size, "height")?);
+    if w0 <= 0.0 || h0 <= 0.0 || (w0, h0) == (f64::from(w), f64::from(h)) {
+        return None;
+    }
+    let (rw, rh) = (f64::from(w) / w0, f64::from(h) / h0);
+    let whole = |v: f64| (v.round() as i64).to_string();
+    let sized = |el: &str, w: f64, h: f64| {
+        synth::set_attr(
+            &synth::set_attr(el, "width", &whole(w)),
+            "height",
+            &whole(h),
+        )
+    };
+    let mut out = pic.to_string();
+    tag(&mut out, "hp:sz", |el| {
+        sized(el, f64::from(w), f64::from(h))
+    });
+    // 0 = drawn at the display size.
+    tag(&mut out, "hp:curSz", |el| {
+        match (number(el, "width"), number(el, "height")) {
+            (Some(cw), Some(ch)) if cw > 0.0 && ch > 0.0 => sized(el, cw * rw, ch * rh),
+            _ => sized(el, f64::from(w), f64::from(h)),
+        }
+    });
+    let scaled = |el: &str, name: &str, by: f64, round: bool| match number(el, name) {
+        Some(v) if v != 0.0 => {
+            let v = v * by;
+            let text = if round {
+                whole(v)
+            } else {
+                ((v * 1e6).round() / 1e6).to_string()
+            };
+            synth::set_attr(el, name, &text)
+        }
+        _ => el.to_string(),
+    };
+    tag(&mut out, "hp:rotationInfo", |el| {
+        scaled(&scaled(el, "centerX", rw, true), "centerY", rh, true)
+    });
+    for (name, x, y) in [
+        ("hc:transMatrix", "e3", "e6"),
+        ("hc:scaMatrix", "e1", "e5"),
+        ("hc:rotMatrix", "e3", "e6"),
+    ] {
+        tag(&mut out, name, |el| {
+            scaled(&scaled(el, x, rw, false), y, rh, false)
+        });
+    }
+    Some(out)
+}
+
 /// Re-emit an EDITED simple paragraph in place: keep its original `<hp:p …>` open tag verbatim
 /// (preserves id/paraPrIDRef/styleIDRef/pageBreak/… attrs), and rebuild the run content from the
 /// AST. Each run references a synthesized charPr if it was re-formatted (`char_shape` interned),
@@ -3359,11 +3516,7 @@ enum RunPiece {
     Equation(EquationRef),
     /// An INLINE 그림 (a run-level `<hp:pic>` beside text). Image-ONLY paragraphs still use
     /// [`EmitBlock::Image`]; mixed hosts (issue 82) must not drop their text.
-    Image {
-        bin_ref: String,
-        width: i32,
-        height: i32,
-    },
+    Image(ImageRef),
     /// A foot/endnote whose body is emitted (via `emit_cell_content`) into a `<hp:subList>` inside
     /// the note ctrl — needs the emit context, so it's rendered at emit time, not pre-rendered.
     Note {
@@ -3488,13 +3641,10 @@ enum EmitBlock {
         page_break: bool,
     },
     Table(Box<EmitTable>),
-    /// An image, emitted as a `<hp:pic>` wrapped in its own paragraph. `bin_ref` is the manifest
-    /// item id + `binaryItemIDRef`; width/height are the display size in HWPUNIT. The paragraph and its
+    /// An image, emitted as a `<hp:pic>` wrapped in its own paragraph ([`pic_xml`]). The paragraph and its
     /// run keep their own shapes (#696) — the line a picture stands in is spaced and aligned by them.
     Image {
-        bin_ref: String,
-        width: i32,
-        height: i32,
+        image: ImageRef,
         para_shape: usize,
         char_shape: usize,
     },
@@ -3548,9 +3698,7 @@ fn project_block(b: &Block) -> EmitBlock {
                 })
                 .expect("guard guarantees an image");
             EmitBlock::Image {
-                bin_ref: im.bin_ref.clone(),
-                width: im.width,
-                height: im.height,
+                image: im.clone(),
                 para_shape: p.para_shape,
                 char_shape,
             }
@@ -3828,11 +3976,7 @@ fn para_runs(p: &Paragraph) -> Vec<RunPiece> {
                 }
                 Inline::Image(im) => {
                     flush(&mut text, &mut out);
-                    out.push(RunPiece::Image {
-                        bin_ref: im.bin_ref.clone(),
-                        width: im.width,
-                        height: im.height,
-                    });
+                    out.push(RunPiece::Image(im.clone()));
                 }
                 Inline::Bookmark(name) => {
                     flush(&mut text, &mut out);
@@ -3927,9 +4071,7 @@ fn emit_cell_content(out: &mut String, blocks: &[EmitBlock], ctx: &BodyCtx, next
                 out.push_str("<hp:t></hp:t></hp:run></hp:p>");
             }
             EmitBlock::Image {
-                bin_ref,
-                width,
-                height,
+                image,
                 para_shape,
                 char_shape,
             } => {
@@ -3940,9 +4082,7 @@ fn emit_cell_content(out: &mut String, blocks: &[EmitBlock], ctx: &BodyCtx, next
                     out,
                     pid,
                     picid,
-                    bin_ref,
-                    *width,
-                    *height,
+                    image,
                     &(ctx.pref)(*para_shape),
                     &(ctx.cref)(*char_shape),
                 );
@@ -3966,23 +4106,27 @@ fn emit_pic(
     out: &mut String,
     pid: u64,
     picid: u64,
-    bin_ref: &str,
-    w: i32,
-    h: i32,
+    image: &ImageRef,
     base_para_ref: &str,
     plain_ref: &str,
 ) {
     out.push_str(&format!(
         "<hp:p id=\"{pid}\" paraPrIDRef=\"{base_para_ref}\" styleIDRef=\"0\" pageBreak=\"0\" columnBreak=\"0\" merged=\"0\"><hp:run charPrIDRef=\"{plain_ref}\">{}<hp:t></hp:t></hp:run></hp:p>",
-        pic_xml(picid, bin_ref, w, h)
+        pic_xml(picid, image)
     ));
 }
 
 /// The bare `<hp:pic …>…</hp:pic>` element (no paragraph/run wrapper) — shared by the
 /// own-paragraph emitter above and the INLINE run piece (a picture beside text, issue 82).
-fn pic_xml(picid: u64, bin_ref: &str, w: i32, h: i32) -> String {
-    let w = w.max(1);
-    let h = h.max(1);
+/// The `<hp:pic>` of a picture written from the model: its original markup at the model's size when it has one
+/// (a moved picture, #697), else a plain one.
+fn pic_xml(picid: u64, image: &ImageRef) -> String {
+    let bin_ref = &image.bin_ref;
+    let w = image.width.max(1);
+    let h = image.height.max(1);
+    if let Some(xml) = &image.source_xml {
+        return resize_pic(xml, w, h).unwrap_or_else(|| xml.clone());
+    }
     let (cx, cy) = (w / 2, h / 2);
     format!(
         "<hp:pic id=\"{picid}\" zOrder=\"0\" numberingType=\"PICTURE\" textWrap=\"TOP_AND_BOTTOM\" textFlow=\"BOTH_SIDES\" lock=\"0\" dropcapstyle=\"None\" href=\"\" groupLevel=\"0\" instid=\"{picid}\" reverse=\"0\">\
@@ -4107,17 +4251,13 @@ fn emit_paragraph(
                     equation_xml(eqid, eq)
                 ));
             }
-            RunPiece::Image {
-                bin_ref,
-                width,
-                height,
-            } => {
+            RunPiece::Image(im) => {
                 let picid = *next_id;
                 *next_id += 1;
                 out.push_str(&format!(
                     "<hp:run charPrIDRef=\"{}\">{}<hp:t></hp:t></hp:run>",
                     ctx.plain_ref,
-                    pic_xml(picid, bin_ref, *width, *height)
+                    pic_xml(picid, im)
                 ));
             }
             RunPiece::Note {
@@ -4588,7 +4728,7 @@ mod tests {
         assert_eq!(texts, "본문", "그림 옆 텍스트가 살아 있어야 한다");
         assert_eq!(
             runs.iter()
-                .filter(|p| matches!(p, RunPiece::Image { .. }))
+                .filter(|p| matches!(p, RunPiece::Image(_)))
                 .count(),
             1,
             "그림도 인라인 조각으로 함께 나가야 한다"

@@ -486,7 +486,11 @@ visual affinity**를 쓴다. 반면 아래 `CaretRectBody`는 주소의 canonica
 | `width` | integer | HWPUNIT | ● |
 | `height` | integer | HWPUNIT | ● |
 
-#### `MoveImage` — 이미지 블록 이동(DeleteBlock+InsertImageAt, 1 undo 단위)
+#### `MoveImage` — 이미지 블록 이동(1 undo 단위)
+
+> HWPX 에서 읽은 그림은 원본 `<hp:pic>`(자르기 · 효과 · 배치)과 문단 모양을 지닌 채 옮겨 간다(#697). 그 문단에 글 · 표 · 다른 개체가 함께 있으면
+> `invalid target` 으로 거절한다. `SetImageSize` 도 원본 `<hp:pic>` 의 크기 값만 고친다.
+
 ```json
 { "intent": "MoveImage", "section": 0, "from": 2, "to": 0, "width": 12000, "height": 9000 }
 ```

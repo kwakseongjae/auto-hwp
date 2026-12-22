@@ -78,6 +78,9 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
   *(EN — Breaking: `intentTargets` reports `DeleteNestedBlock` at the top-level table that holds the cell, with `path`, instead of using the in-cell
   block number as a body block number.)*
 
+- **글이나 표와 한 문단에 있는 그림은 `MoveImage` 가 거절한다 (#697).** 전에는 문단을 통째로 지우고 그림만 넣어서 곁의 글이 사라졌다. `invalid target: MoveImage: …` 로
+  거절하고 문서는 그대로다. Rust: `ImageRef.source_xml` 필드와 `Op::MoveImage` 가 늘었다. *(EN — Breaking: `MoveImage` refuses a picture whose paragraph holds
+  anything else — it used to delete that text. Rust: new `ImageRef.source_xml` and `Op::MoveImage`.)*
 - **AI 기본 허용 목록이 19개에서 23개가 됐다 (#701).** `DEFAULT_ALLOWED_INTENTS` 에 `SetPageNumber` · `RemovePageNumber` · `SetHeaderFooter` · `RemoveHeaderFooter` 가
   더해졌다. 막으려면 `allowedIntents` 로 목록을 직접 준다. Rust: `Section.page_number_edit` · `removed_decorations` 필드와 `Op` · `Intent` 변형이 늘었다.
   *(EN — Breaking: four more intents in the AI default preset; pass `allowedIntents` to pin a list. Rust: new `Section` fields and `Op`/`Intent` variants.)*
@@ -102,6 +105,8 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ### 고침 (Fixed)
 
+- **HWPX 에서 읽은 그림의 크기 바꾸기 · 옮기기가 저장된다 (#697).** 전에는 화면만 바뀌고 파일에는 원래 그림이 남거나(크기) 새 그림으로 바뀌었다(옮기기). 자르기 · 효과 · 배치는
+  원본 그대로다. / Resizing and moving a picture of the file is saved, keeping its crop, effects and placement.
 - **`.hwp` 를 HWPX 로 바꿀 때 쪽 번호가 남는다 (#360).** 쪽 번호 위치 · 새 번호 · 쪽 번호 감추기를 쓴다. / Converting `.hwp` to HWPX keeps page numbers.
 - **HWPX 머리말 · 꼬리말을 제 글자 크기 · 굵기 · 정렬로 그린다 (#701).** 전에는 문단 · 글자 모양을 풀지 않아 기본 모양으로 왼쪽에 그렸다. / HWPX headers and
   footers are drawn with their own formatting.

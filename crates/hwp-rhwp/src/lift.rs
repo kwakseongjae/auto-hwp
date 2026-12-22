@@ -326,6 +326,7 @@ impl<'a> Lifter<'a> {
             width: pic.common.width as i32,
             height: pic.common.height as i32,
             treat_as_char: pic.common.treat_as_char,
+            source_xml: None,
         })
     }
 
@@ -800,6 +801,7 @@ impl<'a> Lifter<'a> {
             width: 0,
             height: 0,
             treat_as_char: true,
+            source_xml: None,
         })
     }
 }
@@ -2265,6 +2267,7 @@ mod tests {
                     width: 10,
                     height: 10,
                     treat_as_char: true,
+                    source_xml: None,
                 }),
             )],
         );

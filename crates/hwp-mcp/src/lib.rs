@@ -1162,11 +1162,8 @@ fn do_set_image_size(
     .map_err(|e| e.to_string()) // one undo unit
 }
 
-/// Move the image anchored at `(section, from)` to block index `to` as ONE undo unit: `DeleteBlock`
-/// + `InsertImageAt` batched via `do_ops`. NOTE (051 정정): a general `Op::MoveBlock` DOES exist (see
-///   [`do_move_block`]) — this image lane deliberately keeps the delete+insert pair because it
-///   RE-EMBEDS the bytes from the existing `BinData` (the moved copy is independent of the original
-///   reference). `width`/`height` preserve the image's current size across the move.
+/// Move the image anchored at `(section, from)` to block index `to` as ONE undo unit ([`hwp_ops::Op::MoveImage`]).
+/// `width`/`height` preserve the image's current size across the move.
 fn do_move_image(
     session: &mut Session,
     section: usize,
@@ -1175,62 +1172,18 @@ fn do_move_image(
     width: i32,
     height: i32,
 ) -> Result<(), String> {
-    use hwp_model::document::{Block, Inline};
-    use hwp_ops::Op;
-    let sess = session
+    session
         .doc
         .as_mut()
-        .ok_or("no document open (call open_document first)")?;
-    // Resolve the source paragraph's image bytes/kind from the store BEFORE mutating.
-    let (bytes, kind) = {
-        let doc = sess.doc();
-        let blk = doc
-            .sections
-            .get(section)
-            .and_then(|s| s.blocks.get(from))
-            .ok_or_else(|| format!("move_image: block ({section},{from}) out of range"))?;
-        let Block::Paragraph(p) = blk else {
-            return Err(format!(
-                "move_image: block ({section},{from}) is not a paragraph"
-            ));
-        };
-        let img = p
-            .runs
-            .iter()
-            .flat_map(|r| &r.content)
-            .find_map(|i| {
-                if let Inline::Image(img) = i {
-                    Some(img)
-                } else {
-                    None
-                }
-            })
-            .ok_or_else(|| format!("move_image: block ({section},{from}) has no image"))?;
-        let bin = doc
-            .bin_data
-            .iter()
-            .find(|b| b.bin_ref == img.bin_ref)
-            .ok_or_else(|| format!("move_image: bin_ref {:?} not found", img.bin_ref))?;
-        (bin.bytes.clone(), bin.kind.clone())
-    };
-    // Deleting `from` shifts later blocks down by one; rebase the insert index accordingly so the
-    // image lands where the user dropped it.
-    let insert_at = if to > from { to - 1 } else { to };
-    sess.do_ops(&[
-        Op::DeleteBlock {
+        .ok_or("no document open (call open_document first)")?
+        .do_op(&hwp_ops::Op::MoveImage {
             section,
-            index: from,
-        },
-        Op::InsertImageAt {
-            section,
-            index: insert_at,
-            bytes,
-            kind,
+            from,
+            to,
             width,
             height,
-        },
-    ])
-    .map_err(|e| e.to_string()) // one undo unit
+        })
+        .map_err(|e| e.to_string())
 }
 
 /// Move the block at `(section, from)` to block index `to` as ONE undo unit (`MoveBlock`). The
@@ -1585,7 +1538,8 @@ pub enum Intent {
         height: i32,
     },
     /// Image overlay — move the image from block `from` to block `to` in `section` as ONE undo unit
-    /// (`DeleteBlock` + `InsertImageAt`; preserving `width`/`height`).
+    /// at `width`/`height`. It stays the file's own picture (crop, effects); refused when its paragraph holds
+    /// anything else (#697).
     MoveImage {
         section: usize,
         from: usize,

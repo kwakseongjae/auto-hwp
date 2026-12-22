@@ -8366,6 +8366,7 @@ mod tests {
             width: 2_000,
             height: 1_000,
             treat_as_char: true,
+            source_xml: None,
         });
         let mut t = fixed_height_table(1, 20_000, false);
         t.cells[0].blocks = vec![
@@ -8506,6 +8507,7 @@ mod tests {
                     width: 2_000,
                     height: 10_000,
                     treat_as_char: true,
+                    source_xml: None,
                 })],
                 ..Default::default()
             }],

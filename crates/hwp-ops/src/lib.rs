@@ -246,6 +246,16 @@ pub enum Op {
         section: usize,
         index: usize,
     },
+    /// Move the picture that block `from` holds to block `to` (a slot over the current list, as in
+    /// [`Op::MoveBlock`]) at the given size. The picture keeps its original markup — crop, effects, placement —
+    /// and its paragraph's shape (#697). Refused when the paragraph holds anything else.
+    MoveImage {
+        section: usize,
+        from: usize,
+        to: usize,
+        width: HwpUnit,
+        height: HwpUnit,
+    },
     /// Give a section one page number — in place of the one it has — or take it away (`number: None`) (#701).
     SetPageNumber {
         section: usize,
@@ -3131,6 +3141,9 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
             sec.dirty.mark();
             Ok(())
         }
+        Op::MoveImage { section, from, to, width, height } => {
+            move_image(doc, *section, *from, *to, (*width, *height))
+        }
         Op::SetPageNumber { section, number } => set_page_number(doc, *section, *number),
         Op::SetHeaderFooter { section, kind, apply, runs, align } => {
             set_header_footer(doc, *section, *kind, *apply, runs, *align)
@@ -4416,6 +4429,106 @@ fn first_cell_text_shape(doc: &SemanticDoc) -> Option<usize> {
         })
     }
     doc.sections.iter().find_map(|s| walk(doc, &s.blocks))
+}
+
+/// [`Op::MoveImage`].
+fn move_image(
+    doc: &mut SemanticDoc,
+    section: usize,
+    from: usize,
+    to: usize,
+    (width, height): (HwpUnit, HwpUnit),
+) -> Result<()> {
+    let bad = |what: String| Error::Other(format!("MoveImage: {what}"));
+    if width <= 0 || height <= 0 {
+        return Err(bad(format!(
+            "width/height must be positive (got {width}×{height})"
+        )));
+    }
+    let sec = section_ref(doc, section)?;
+    let len = sec.blocks.len();
+    if from >= len || to > len {
+        return Err(bad(format!(
+            "block {} out of range (section has {len} blocks)",
+            from.max(to)
+        )));
+    }
+    let Block::Paragraph(p) = &sec.blocks[from] else {
+        return Err(Error::Other(format!(
+            "invalid target: MoveImage: block {from} is not a paragraph"
+        )));
+    };
+    let mut images = p.runs.iter().flat_map(|r| {
+        r.content.iter().filter_map(|i| match i {
+            Inline::Image(im) => Some((im, r.char_shape)),
+            _ => None,
+        })
+    });
+    let Some((image, char_shape)) = images.next() else {
+        return Err(Error::Other(format!(
+            "invalid target: MoveImage: block {from} has no image"
+        )));
+    };
+    let alone = images.next().is_none()
+        && p.runs.iter().flat_map(|r| &r.content).all(|i| match i {
+            Inline::Image(_) => true,
+            Inline::Text(t) => t.chars().all(|c| c == '\u{FFFC}' || c.is_whitespace()),
+            _ => false,
+        });
+    // A table in the same paragraph is listed before it.
+    let holds_table = p.source.as_ref().is_some_and(|src| {
+        sec.blocks[..from]
+            .iter()
+            .rev()
+            .map_while(|b| match b {
+                Block::Table(t) => Some(t.src_span),
+                Block::Paragraph(_) => None,
+            })
+            .flatten()
+            .any(|(a, b)| src.span.0 < a && b < src.span.1)
+    });
+    if !alone || holds_table {
+        return Err(Error::Other(format!(
+            "invalid target: MoveImage: block {from} holds more than the picture"
+        )));
+    }
+    // The picture's own bytes, from the paragraph it is leaving.
+    let source_xml = image.source_xml.clone().or_else(|| {
+        const CLOSE: &str = "</hp:pic>";
+        let (a, b) = p.source.as_ref()?.span;
+        let xml = std::str::from_utf8(sec.provenance.raw.as_deref()?.get(a..b)?).ok()?;
+        let start = xml.find("<hp:pic ")?;
+        let end = start + xml[start..].find(CLOSE)? + CLOSE.len();
+        Some(xml[start..end].to_string())
+    });
+    let moved = Block::Paragraph(Paragraph {
+        runs: vec![Run {
+            char_shape,
+            content: vec![Inline::Image(ImageRef {
+                width,
+                height,
+                source_xml,
+                ..image.clone()
+            })],
+            ..Default::default()
+        }],
+        para_shape: p.para_shape,
+        dirty: Dirty(true),
+        ..Default::default()
+    });
+    apply_op(
+        doc,
+        &Op::DeleteBlock {
+            section,
+            index: from,
+        },
+    )?;
+    let to = if to > from { to - 1 } else { to };
+    let at = block_insert_index(section_ref(doc, section)?, to)?;
+    let sec = section_mut(doc, section)?;
+    sec.blocks.insert(at, moved);
+    sec.dirty.mark();
+    Ok(())
 }
 
 /// [`Op::SetPageNumber`]. The writer puts one position control at the section's start, so in the model every

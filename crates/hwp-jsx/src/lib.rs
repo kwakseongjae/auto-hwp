@@ -1080,6 +1080,7 @@ fn parse_inline(node: &JsxNode) -> Result<Inline> {
                     .and_then(|v| v.parse().ok())
                     .unwrap_or(0),
                 treat_as_char: e.attrs.get("data-tac").map(|v| v != "0").unwrap_or(true),
+                source_xml: None,
             })),
             Some(Tag::Equation) => {
                 let bytes = unb64(e.attrs.get("data-b64").map(String::as_str).unwrap_or(""))

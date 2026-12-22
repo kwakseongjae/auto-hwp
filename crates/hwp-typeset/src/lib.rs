@@ -5889,6 +5889,7 @@ mod tests {
                         width: 10_000,
                         height: object,
                         treat_as_char: true,
+                        source_xml: None,
                     }),
                 ],
                 ..Default::default()
