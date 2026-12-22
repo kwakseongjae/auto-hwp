@@ -278,6 +278,7 @@ fn new_table_cells_and_holder_inherit_the_base_break_units() {
             col_widths: None,
             header_row: None,
             treat_as_char: None,
+            path: None,
         },
     )
     .expect("표 넣기");

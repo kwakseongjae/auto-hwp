@@ -158,12 +158,13 @@ export class EditController {
    *  retired). `at` is the target BLOCK index (`at == len` appends); the default `null` means the
    *  SECTION END — the engine resolves it to `len`, absorbing the end-append without the web shell
    *  needing to know the block count (INTENT-SCHEMA §6.9, the `InsertImage.block` anchor precedent).
-   *  Each cell is `{}` (all `CellSpec` defaults — an empty plain cell). One undo batch. */
-  async insertTable(rows: number, cols: number, section = 0, at: number | null = null): Promise<number> {
+   *  Each cell is `{}` (all `CellSpec` defaults — an empty plain cell). With `path` the table goes inside that
+   *  table cell and `at` counts the cell's own blocks (#695). One undo batch. */
+  async insertTable(rows: number, cols: number, section = 0, at: number | null = null, path?: CellAddr[]): Promise<number> {
     const r = Math.max(1, Math.floor(rows));
     const c = Math.max(1, Math.floor(cols));
     const grid = Array.from({ length: r }, () => Array.from({ length: c }, () => ({})));
-    return this.session.applyBatch([{ intent: "InsertTableAt", section, index: at, rows: grid }]);
+    return this.session.applyBatch([{ intent: "InsertTableAt", section, index: at, rows: grid, ...(path?.length ? { path } : {}) }]);
   }
 
   /** 행 삽입 (issue 039): insert `count` empty rows at logical row `at` (whole-table index, `0..=rowCount`)
@@ -210,15 +211,17 @@ export class EditController {
    *  a single point). The ENGINE detects the format from the magic bytes and validates the size cap, so a
    *  non-image / oversized payload REJECTS with a thrown op-bus error the UI toasts (거짓 성공 없음) — the
    *  caller does NOT pass an extension. Same lane on both backends (WasmAdapter/TauriAdapter route
-   *  `applyIntent` → `apply_intent_json`), so the two shells insert identically (043 homomorphic parity). */
+   *  `applyIntent` → `apply_intent_json`), so the two shells insert identically (043 homomorphic parity).
+   *  With `path` the picture goes inside that table cell and `block` counts the cell's own blocks (#695). */
   async insertImage(
     dataB64: string,
     section: number,
     block: number | null,
     size: { width: number; height: number },
+    path?: CellAddr[],
   ): Promise<number> {
     return this.session.applyBatch([
-      { intent: "InsertImage", section, block, data_b64: dataB64, width: size.width, height: size.height },
+      { intent: "InsertImage", section, block, data_b64: dataB64, width: size.width, height: size.height, ...(path?.length ? { path } : {}) },
     ]);
   }
 

@@ -70,8 +70,20 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 - **`Table.holder_char_shape: Option<usize>` 필드가 늘었다 (#696).** 구조체 리터럴로 만드는 Rust 코드는 `None` 을 적는다.
   *(EN — Breaking, Rust only: new field `Table.holder_char_shape`.)*
 
+- **`Intent::InsertTableAt.path` · `InsertImage.path` · `InsertImage.index` · `SetParagraphShape.path` · `.para` 필드와 `Op::InsertTableInCell` ·
+  `InsertImageInCell` · `SetCellParagraphShape` 가 늘었다 (#695 · #490).** JSON 은 그대로다. Rust 에서 리터럴로 만들거나 `Op` 를 빠짐없이 `match` 하는 코드만
+  고친다. *(EN — Breaking, Rust only: new optional intent fields and three `Op` variants. The JSON wire is unchanged.)*
+- **편집 정책의 `DeleteNestedBlock` 대상이 그 셀을 품은 본문 표가 됐다 (#695).** 전에는 셀 안의 블록 순번을 본문 블록 순번으로 알려서 다른 블록의 규칙이
+  걸렸다. 이제 `{ kind: "block", block: <본문 표>, path: <셀> }` 이다. 마이그레이션: `block` 으로 고르던 정책은 본문 표 순번으로 본다.
+  *(EN — Breaking: `intentTargets` reports `DeleteNestedBlock` at the top-level table that holds the cell, with `path`, instead of using the in-cell
+  block number as a body block number.)*
+
 ### 추가 (Added)
 
+- **표 셀 안에 표 · 그림을 넣는다 (#695).** `InsertTableAt` · `InsertImage` 의 `path` 가 셀을 가리키면 그 셀 안에 넣는다. 표는 셀 안쪽 폭에 맞고, 셀에 있던
+  것은 원본 바이트로 남는다. `InsertImage.index` 로 맨 앞에도 넣는다. TS 도우미 `insertTable` · `insertImage` 는 마지막 인자로 `path` 를 받는다. 메뉴는 더하지 않았다.
+  / Tables and pictures can be inserted inside a table cell (`path`); no new UI.
+- **표 셀 안 문단의 줄 간격 · 정렬 · 나눔 (#490).** `SetParagraphShape` 가 `path` + `para` 를 받는다. / `SetParagraphShape` reaches a paragraph in a table cell.
 - **찾기 · 바꾸기가 표 셀과 중첩 표까지 간다 (#692).** 병합 셀 · 1×1 틀 안의 표도 읽는 순서대로 찾고, 바꾼 글은 그 자리 글자 모양을 따르며 같은
   문단의 다른 런과 요소는 그대로다. 전체가 되돌리기 한 번이다. 찾은 글자 사이에 눈에 보이는 요소가 있거나 셀 안 글상자의 글이면 바꾸지 않고
   그 수를 `skipped`(`ReplaceResult.skipped`)로 알린다. 찾기 막대의 표시도 셀 안의 자리를 가리킨다. / Find and replace reach table cells and

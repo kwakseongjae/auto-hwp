@@ -42,6 +42,19 @@ describe("intentTargets", () => {
     ]);
   });
 
+  it("an edit inside a table cell is guarded at the table that holds it, not at the cell's own block number", () => {
+    const path = [{ block: 2, row: 1, col: 3 }];
+    for (const intent of [
+      { intent: "InsertTableAt", section: 0, path, index: 0, rows: [[{}]] },
+      { intent: "InsertImage", section: 0, path, block: null, data_b64: "", width: 1, height: 1 },
+      { intent: "DeleteNestedBlock", section: 0, path, index: 1 },
+    ])
+      expect(intentTargets(intent)).toEqual([{ kind: "block", section: 0, block: 2, path, intent: intent.intent }]);
+    expect(intentTargets({ intent: "SetParagraphShape", section: 0, block: 2, path, para: 0, align: "center" })).toEqual([
+      { kind: "cell", section: 0, block: 2, row: 1, col: 3, intent: "SetParagraphShape" },
+    ]);
+  });
+
   it("a nested cell carries its leaf row/col and path; read-only Intents have no target", () => {
     const path = [
       { block: 1, row: 0, col: 0 },

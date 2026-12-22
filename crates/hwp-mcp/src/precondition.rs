@@ -245,6 +245,32 @@ fn target(
         };
         Ok((format!("insert:{section}:{at}"), value))
     };
+    // An insert into a cell: what it lands between, in that cell.
+    let insert_in = |section: usize, path: &[CellStep], index: Option<usize>| {
+        let blocks = &resolve_cell(doc, section, path).ok_or(MISSING)?.blocks;
+        let at = index.unwrap_or(blocks.len());
+        if at > blocks.len() {
+            return Err(MISSING.to_string());
+        }
+        let value = Expected {
+            digest: digest.then(|| {
+                Snapshot::digest(|h| {
+                    h.add(("insert", at));
+                    for b in &blocks[at.saturating_sub(1)..at.saturating_add(1).min(blocks.len())] {
+                        match b {
+                            Block::Table(t) => h.table_props(t),
+                            _ => h.block(b),
+                        }
+                    }
+                })
+            }),
+            ..Expected::default()
+        };
+        Ok((
+            format!("insert:{section}:{}:{at}", path_id(path, digest)),
+            value,
+        ))
+    };
     match cmd {
         ApplyContent { .. } => insert_at(0, None),
         ApplyEditScript { .. } | Replace { .. } => Ok((
@@ -274,13 +300,47 @@ fn target(
                 },
             ))
         }
+        InsertTableAt {
+            section,
+            index,
+            path: Some(path),
+            ..
+        } if !path.is_empty() => insert_in(*section, path, *index),
         InsertTableAt { section, index, .. }
         | InsertParagraphAt { section, index, .. }
         | InsertChartAt { section, index, .. } => insert_at(*section, *index),
-        InsertImage { section, block, .. } => {
-            let end = section_at(*section)?.blocks.len();
-            insert_at(*section, block.map(|i| i.saturating_add(1).min(end)))
-        }
+        InsertImage {
+            section,
+            block,
+            index,
+            path,
+            ..
+        } => match path.as_deref().filter(|p| !p.is_empty()) {
+            Some(path) => {
+                let end = resolve_cell(doc, *section, path)
+                    .ok_or(MISSING)?
+                    .blocks
+                    .len();
+                insert_in(
+                    *section,
+                    path,
+                    index.or_else(|| block.map(|i| i.saturating_add(1).min(end))),
+                )
+            }
+            None => {
+                let end = section_at(*section)?.blocks.len();
+                insert_at(
+                    *section,
+                    index.or_else(|| block.map(|i| i.saturating_add(1).min(end))),
+                )
+            }
+        },
+        SetParagraphShape {
+            section,
+            path: Some(path),
+            para: Some(para),
+            ..
+        } if !path.is_empty() => block_at(*section, *para, path),
         SetTableCellRuns {
             section,
             path: Some(path),

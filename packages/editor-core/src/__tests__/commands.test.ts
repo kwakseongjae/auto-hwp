@@ -305,6 +305,14 @@ describe("EditController manual commands (issue 027) — each = ONE Intent = ONE
     expect(adapter.undos).toBe(1); // one op → one undo removes the table
   });
 
+  it("insertTable / insertImage with a path go inside that table cell (#695)", async () => {
+    const { core, adapter } = await openCore();
+    const path = [{ block: 6, row: 1, col: 2 }];
+    await core.edit.insertTable(1, 1, 0, null, path);
+    await core.edit.insertImage("Zm9v", 0, null, { width: 10, height: 20 }, path);
+    expect(adapter.applied.flat().map((i) => i.path)).toEqual([path, path]);
+  });
+
   it("insertTable at an explicit block index passes it through (positioned insert)", async () => {
     const { core, adapter } = await openCore();
     await core.edit.insertTable(1, 2, 0, 4);

@@ -50,6 +50,7 @@ fn insert(
             col_widths,
             header_row,
             treat_as_char: None,
+            path: None,
         },
     )
     .map(|_| ())

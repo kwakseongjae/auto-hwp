@@ -2563,6 +2563,11 @@ fn patch_cell_xml(
             if hosted(b) {
                 continue;
             }
+            // The empty holder of a new table: the table's own wrapper is written for it (`emit_blocks`).
+            if matches!(b, Block::Paragraph(p) if p.cell_source.is_none() && is_pure_table_anchor(p))
+            {
+                continue;
+            }
             if let Block::Paragraph(p) = b {
                 if let Some((_, src)) = hosts.iter().find(|(h, _)| std::ptr::eq(*h, p)) {
                     if !pending.is_empty() {

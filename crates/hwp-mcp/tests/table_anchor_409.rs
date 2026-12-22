@@ -120,6 +120,7 @@ fn insert_table(s: &mut Session, index: usize) {
             col_widths: None,
             header_row: None,
             treat_as_char: None,
+            path: None,
         },
     )
     .expect("InsertTableAt applies");

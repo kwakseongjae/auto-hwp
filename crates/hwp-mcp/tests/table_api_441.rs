@@ -39,6 +39,7 @@ fn insert(
             col_widths: None,
             header_row: None,
             treat_as_char,
+            path: None,
         },
     )
     .expect("insert");
@@ -87,6 +88,7 @@ fn treat_as_char_option_reaches_the_export() {
         i,
         Intent::InsertTableAt {
             treat_as_char: Some(false),
+            path: None,
             ..
         }
     ));

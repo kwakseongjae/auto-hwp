@@ -17,13 +17,15 @@ import type { CellAddr, Intent } from "./types";
 
 /** What an edit touches. `intent` names the Intent (or gesture) asking. */
 export type EditTarget =
-  /** Text/format of ONE table cell (`SetTableCellRuns`, `SetTableCell`, `SetTableCellShade`). */
+  /** Text/format of ONE table cell (`SetTableCellRuns`, `SetTableCell`, `SetTableCellShade`), or the shape of a
+   *  paragraph in it (`SetParagraphShape` with `path`). */
   | { kind: "cell"; section: number; block: number; row: number; col: number; path?: CellAddr[]; intent: string }
   /** Text/format of ONE body paragraph (`SetParagraphRuns`, `SplitParagraph`, `MergeParagraph`, …). */
   | { kind: "paragraph"; section: number; block: number; intent: string }
   /** Structure at/around a block: delete/move/insert blocks, table rows/columns/sizes, images,
-   *  cell-range formatting. `block` is null for an append/insert without a position. */
-  | { kind: "block"; section: number; block: number | null; intent: string }
+   *  cell-range formatting. `block` is null for an append/insert without a position. For a block put into or
+   *  taken out of a table cell, `block` is the top-level table and `path` the cell. */
+  | { kind: "block"; section: number; block: number | null; path?: CellAddr[]; intent: string }
   /** Document-wide edits (page margins, replace-all, content/edit scripts) and unknown Intents. */
   | { kind: "document"; section: number | null; intent: string };
 
@@ -66,7 +68,6 @@ const CELL = new Set(["SetTableCell", "SetTableCellRuns", "SetTableCellShade"]);
 const PARAGRAPH = new Set(["SetParagraphText", "SetParagraphRuns", "SetCharFmt", "SetRunCharFmt", "SplitParagraph", "MergeParagraph", "SetParagraphShape"]);
 const BLOCK_AT_INDEX = new Set([
   "DeleteBlock",
-  "DeleteNestedBlock",
   "SetImageSize",
   "TableInsertRows",
   "TableAppendRow",
@@ -81,6 +82,7 @@ const BLOCK_AT_INDEX = new Set([
   "InsertParagraphAt",
   "InsertChartAt",
 ]);
+const BLOCK_IN_CELL = new Set(["InsertTableAt", "InsertImage", "DeleteNestedBlock"]);
 const BLOCK_MOVE = new Set(["MoveBlock", "MoveImage"]);
 
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
@@ -112,6 +114,15 @@ export function intentTargets(intent: Intent): EditTarget[] {
       },
     ];
   }
+  // #695 — an edit INSIDE a table cell (`path` = the cell; the intent's own block number counts the cell's
+  // blocks). Text format is the cell's; putting a block in or taking one out is structure, guarded at the
+  // TOP-LEVEL table that holds the cell, so a policy protecting that table protects its cells.
+  const path = Array.isArray(intent.path) ? (intent.path as CellAddr[]) : [];
+  if (path.length > 0 && name === "SetParagraphShape") {
+    const { row, col } = path[path.length - 1];
+    return [{ kind: "cell", section, block: path[0].block, row, col, ...(path.length > 1 ? { path } : {}), intent: name }];
+  }
+  if (path.length > 0 && BLOCK_IN_CELL.has(name)) return [{ kind: "block", section, block: path[0].block, path, intent: name }];
   if (PARAGRAPH.has(name)) return [{ kind: "paragraph", section, block: num(intent.block) ?? 0, intent: name }];
   if (BLOCK_AT_INDEX.has(name)) return [{ kind: "block", section, block: num(intent.index) ?? num(intent.block), intent: name }];
   if (name === "SetTableProps") {
@@ -120,7 +131,8 @@ export function intentTargets(intent: Intent): EditTarget[] {
     const path = Array.isArray(intent.path) ? (intent.path as CellAddr[]) : [];
     return [{ kind: "block", section, block: path.length > 0 ? path[0].block : num(intent.index), intent: name }];
   }
-  if (name === "InsertImage") return [{ kind: "block", section, block: num(intent.block), intent: name }];
+  if (name === "InsertImage")
+    return [{ kind: "block", section, block: num(intent.index) ?? num(intent.block), intent: name }];
   if (BLOCK_MOVE.has(name)) {
     return [
       { kind: "block", section, block: num(intent.from), intent: name },

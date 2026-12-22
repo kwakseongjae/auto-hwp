@@ -75,6 +75,7 @@ fn insert(s: &mut Session, index: usize, tag: &str) {
             col_widths: None,
             header_row: None,
             treat_as_char: None,
+            path: None,
         },
     )
     .expect("insert");

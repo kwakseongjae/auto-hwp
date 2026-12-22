@@ -513,6 +513,8 @@ visual affinity**를 쓴다. 반면 아래 `CaretRectBody`는 주소의 canonica
 |------|------|---------|------|
 | `section` | integer | 구역 인덱스 | ● |
 | `block` | integer\|null | 앵커 블록: `Some(b)`=블록 b **뒤**(구역 끝으로 clamp), `null`=구역 끝 | ○(없으면 구역 끝) |
+| `index` | integer/null | **#695 추가.** 그 블록 **자리**에 넣기(맨 앞은 0, `==len`=끝, 범위 밖=에러). `block` 과 함께 쓰면 `invalid intent` | ○ |
+| `path` | CellStep[]/null | **#695 추가.** 표 셀 안에 넣기 — 셀까지의 경로(`DeleteNestedBlock` 과 같은 주소). 있으면 `block` · `index` 는 그 셀 안의 블록 순번이고, 둘 다 없으면 셀 끝 | ○ |
 | `data_b64` | string | base64 이미지 바이트(PNG/JPEG, `data:` 접두어 제외) | ● |
 | `width` | integer | HWPUNIT(표시 폭) | ● |
 | `height` | integer | HWPUNIT(표시 높이) | ● |
@@ -849,6 +851,14 @@ visual affinity**를 쓴다. 반면 아래 `CaretRectBody`는 주소의 canonica
 | `col_widths` | number[]/null | **A-3 추가.** 열 너비 비율(열 수만큼, 모두 양수) → 구역 본문 폭에 맞춰 HWPUNIT 로 환산. 생략 = 같은 너비 | ○ |
 | `header_row` | bool/null | **A-3 추가.** 첫 행을 머리 행으로 — 다음 쪽으로 이어지면 반복(HWPX `repeatHeader`). 생략 = 켬, `false` = 끔 | ○ |
 | `treat_as_char` | bool/null | **#441 추가(0.0.15).** HWPX `<hp:pos treatAsChar>`. 생략/`true` = 글자처럼 취급(지금까지와 같음 — 한/글은 쪽에서 나누지 않는다), `false` = 문단 기준 표 — 한/글이 행 경계에서 쪽을 나눈다(`pageBreak="CELL"`) | ○ |
+| `path` | CellStep[]/null | **#695 추가.** 표 셀 안에 넣기 — 셀까지의 경로(`DeleteNestedBlock` 과 같은 주소). 있으면 `index` 는 그 셀 안의 블록 순번(생략 = 셀 끝)이고 `col_widths` 는 셀 안쪽 폭에 맞춘다 | ○ |
+
+**표 셀 안에 넣기(#695).** `{"intent":"InsertTableAt","section":0,"path":[{"block":6,"row":1,"col":2}],"index":null,"rows":[[{},{}]]}`.
+새 표의 폭은 셀 안쪽 폭이고 글자 모양은 그 셀 글(없으면 이웃 본문)을 따른다. 셀에 있던 글 · 표 · 그림 · 필드는 원본 바이트로 남는다. 셀 안에서는
+표 뒤에 담는 문단 블록이 바로 붙어(블록 둘) 다시 연 문서와 순번이 같고, `DeleteNestedBlock` 으로 그 표를 지우면 함께 없어진다. 메뉴 같은 화면 요소는
+없다 — 쓰는 쪽이 정한다.
+
+**자리.** 파싱한 표와 그 표를 담는 문단 사이를 가리키는 순번은 그 문단 **뒤**로 읽는다(저장본이 놓는 자리, #696).
 
 **서식 상속(A-3).** 칸 글은 가장 가까운 본문 문단(`InsertParagraphAt` 서식 상속과 같은 이웃 규칙)의 글꼴 · 크기를
 따른다. 강조(굵게 · 기울임 · 밑줄 · 취소선 · 음영)는 따르지 않는다 — 굵게는 `CellSpec.bold` 로만. **글자 색도 따르지 않는다** —
@@ -1029,7 +1039,7 @@ visual affinity**를 쓴다. 반면 아래 `CaretRectBody`는 주소의 canonica
 > 일괄 레인(`apply_intents`, 원자 묶음 포함)이 같은 연산을 써서 같은 `section*.xml` · `header.xml` 이 나온다.
 > 1 undo 단위. AI 편집 화이트리스트에는 넣지 않는다(호스트 경로 전용).
 
-#### `SetParagraphShape` — 본문 문단의 배치 · 모양 패치(그 문단만, 1 undo 단위)
+#### `SetParagraphShape` — 문단의 배치 · 모양 패치(그 문단만, 1 undo 단위)
 ```json
 {"intent":"SetParagraphShape","section":0,"block":0,"keep_with_next":true,"widow_orphan":true,"page_break_before":false,"align":"justify","line_spacing_pct":160}
 ```
@@ -1042,8 +1052,10 @@ visual affinity**를 쓴다. 반면 아래 `CaretRectBody`는 주소의 canonica
 | `page_break_before` | boolean | 문단 앞에서 항상 쪽 나눔(문단 모양 `pageBreakBefore`). 문단 하나에만 붙는 강제 쪽 나누기(`<hp:p pageBreak>`)와는 다르다 | ○ |
 | `align` | string | `left`\|`center`\|`right`\|`justify`\|`distribute`\|`distribute_space` | ○ |
 | `line_spacing_pct` | integer | 줄 간격 %(≥ 1, PERCENT) | ○ |
+| `path` | CellStep[]/null | **#490 추가.** 표 셀 안 문단 — 셀까지의 경로. `para` 와 함께만 쓴다(하나만 주면 `invalid intent`) | ○ |
+| `para` | integer/null | **#490 추가.** 그 셀 안의 블록 순번. 표거나 글상자 · 캡션의 글이면 `invalid target` | ○ |
 
-필드는 모두 선택이고 **하나 이상** 있어야 한다(없으면 `invalid intent`).
+바꿀 속성(`keep_with_next` ~ `line_spacing_pct`)은 모두 선택이고 **하나 이상** 있어야 한다(없으면 `invalid intent`).
 
 - **그 문단만** 바뀐다. 내보내기는 그 문단이 쓰던 원래 `hh:paraPr` 를 **통째로 복제**하고 요청한 속성만 바꾼다 —
   번호 · 글머리표(`hh:heading`) · 탭 · 테두리 · 여백 · 다른 나눔 설정은 그대로다. 같은 모양을 쓰던 다른 문단의
@@ -1054,7 +1066,7 @@ visual affinity**를 쓴다. 반면 아래 `CaretRectBody`는 주소의 canonica
   그 문단의 `linesegarray` 는 버린다(한/글이 다시 잰다).
 - 조판: `page_break_before` 는 조판이 이미 읽는 값이라 열린 문서의 쪽이 바로 나뉜다. `keep_with_next` ·
   `widow_orphan` 은 아직 조판이 읽지 않는다(값을 쓰고 내보내기까지 — 쪽 수 게이트에 영향이 있어 따로 연다).
-  칸 안 문단은 아직 대상이 아니다.
+- 셀 안 문단(`path` · `para`, #490)도 같다. 그 셀의 글과 요소는 그대로고 줄 배치 캐시는 다른 셀 편집처럼 버린다.
 
 #### `SetTableProps` — 이미 있는 표의 배치 속성(1 undo 단위)
 ```json

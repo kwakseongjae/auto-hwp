@@ -1722,12 +1722,20 @@ pub enum Intent {
     /// (clamped to the section end); `None` (absent/null) appends at the section END (the upload-with-no-
     /// selection / drop-on-empty-area case). `width`/`height` are the display box in HWPUNIT (§4.5 — the
     /// px/mm→HWPUNIT conversion lives in editor-core `units.ts`, a single point).
+    ///
+    /// Optional `index` = AT that block instead (exclusive with `block`), and optional `path` = inside the
+    /// table cell it reaches: `block`/`index` then count the cell's own blocks, and leaving both out is the
+    /// cell END (#695).
     InsertImage {
         section: usize,
         block: Option<usize>,
         data_b64: String,
         width: i32,
         height: i32,
+        #[serde(default)]
+        path: Option<Vec<hwp_ops::CellStep>>,
+        #[serde(default)]
+        index: Option<usize>,
     },
     /// Structural insert (issue 051 — chat structural edit) — insert a rich table AT block `index` of
     /// `section` as ONE undo unit (the existing `InsertTableAt` op; this variant only EXPOSES it to the
@@ -1757,6 +1765,10 @@ pub enum Intent {
         /// absent/`true` = the legacy inline (글자처럼 취급) table.
         #[serde(default)]
         treat_as_char: Option<bool>,
+        /// #695 — insert inside the table cell this path reaches: `index` then counts the cell's own
+        /// blocks (absent = the cell END) and the table takes the cell's inner width.
+        #[serde(default)]
+        path: Option<Vec<hwp_ops::CellStep>>,
     },
     /// Structural insert (issue 051) — insert a rich paragraph AT block `index` of `section` as ONE undo
     /// unit (the existing `InsertParagraphAt` op, exposed to the Intent lane). `runs` are styled
@@ -1802,6 +1814,12 @@ pub enum Intent {
         /// Percent (≥ 1).
         #[serde(default)]
         line_spacing_pct: Option<u32>,
+        /// #490 — the paragraph of a table cell instead: the cell this path reaches, and its block `para`.
+        /// Both or neither.
+        #[serde(default)]
+        path: Option<Vec<hwp_ops::CellStep>>,
+        #[serde(default)]
+        para: Option<usize>,
     },
     /// #483 — placement of an EXISTING table: 글자처럼 취급 (`treat_as_char` → `<hp:pos treatAsChar>`) ·
     /// 쪽 경계 나눔 (`page_break`: `none|table|cell` → `<hp:tbl pageBreak>`) · 제목 행 반복 (`repeat_header`).
@@ -2347,7 +2365,9 @@ fn proposal_addresses(intents: &[Value]) -> Vec<AffectedAddress> {
                 | "MergeParagraph"
                 | "MoveBlock"
                 | "MoveImage"
-        ) {
+        ) && std::ptr::eq(address, intent)
+        {
+            // (With a `path` nothing moves outside the cell: the table that holds it is the address.)
             addresses.push(AffectedAddress {
                 section,
                 block: None,
@@ -3761,32 +3781,46 @@ fn apply_at_revision(
             data_b64,
             width,
             height,
+            path,
+            index,
         } => {
+            if block.is_some() && index.is_some() {
+                return Err("invalid intent: InsertImage takes block or index, not both".into());
+            }
             // Decode + validate the bytes (magic-byte format detect + size cap) BEFORE touching the doc,
             // so a bad drop never leaves a half-applied state. `kind` is the detected format, not a claim.
             let (bytes, kind) = decode_and_validate_image(&data_b64)?;
             let sess = session.doc.as_mut().ok_or("no document open")?;
             // Resolve the insert index from the anchor (same "after / section-end" semantics the desktop
             // drop uses): `Some(b)` → after block b (clamped to the section end); `None` → the section end.
-            let sec_len = sess
-                .doc()
-                .sections
-                .get(section)
-                .map(|s| s.blocks.len())
-                .ok_or_else(|| format!("섹션 {section}이(가) 없습니다"))?;
-            let index = match block {
-                Some(b) => b.saturating_add(1).min(sec_len),
-                None => sec_len,
+            let path = path.unwrap_or_default();
+            let end = resolve_insert_end(sess, section, &path)?;
+            let index = match (index, block) {
+                (Some(i), _) => i,
+                (None, Some(b)) => b.saturating_add(1).min(end),
+                (None, None) => end,
             };
-            sess.do_op(&hwp_ops::Op::InsertImageAt {
-                section,
-                index,
-                bytes,
-                kind,
-                width,
-                height,
-            })
-            .map_err(|e| e.to_string())?;
+            let op = if path.is_empty() {
+                hwp_ops::Op::InsertImageAt {
+                    section,
+                    index,
+                    bytes,
+                    kind,
+                    width,
+                    height,
+                }
+            } else {
+                hwp_ops::Op::InsertImageInCell {
+                    section,
+                    path,
+                    index,
+                    bytes,
+                    kind,
+                    width,
+                    height,
+                }
+            };
+            sess.do_op(&op).map_err(|e| e.to_string())?;
             let pages = page_count_u32(session).unwrap_or(0);
             Ok(Outcome::Edited { pages })
         }
@@ -3798,26 +3832,39 @@ fn apply_at_revision(
             col_widths,
             header_row,
             treat_as_char,
+            path,
         } => {
-            // `None` → the section END (resolved here so the op's `index == len` append semantics
+            // `None` → the section (or cell) END (resolved here so the op's `index == len` append semantics
             // absorb the end-append); `Some(i)` passes through — past-end stays an honest op error.
             let sess = session.doc.as_mut().ok_or("no document open")?;
+            let path = path.unwrap_or_default();
             let index = match index {
                 Some(i) => i,
-                None => resolve_section_end(sess, section)?,
+                None => resolve_insert_end(sess, section, &path)?,
             };
-            sess.do_op(&hwp_ops::Op::InsertTableAt {
-                section,
-                index,
-                rows,
-                opts: hwp_ops::TableInsertOpts {
-                    border,
-                    col_widths,
-                    header_row,
-                    treat_as_char,
-                },
-            })
-            .map_err(|e| e.to_string())?;
+            let opts = hwp_ops::TableInsertOpts {
+                border,
+                col_widths,
+                header_row,
+                treat_as_char,
+            };
+            let op = if path.is_empty() {
+                hwp_ops::Op::InsertTableAt {
+                    section,
+                    index,
+                    rows,
+                    opts,
+                }
+            } else {
+                hwp_ops::Op::InsertTableInCell {
+                    section,
+                    path,
+                    index,
+                    rows,
+                    opts,
+                }
+            };
+            sess.do_op(&op).map_err(|e| e.to_string())?;
             let pages = page_count_u32(session).unwrap_or(0);
             Ok(Outcome::Edited { pages })
         }
@@ -3852,20 +3899,36 @@ fn apply_at_revision(
             page_break_before,
             align,
             line_spacing_pct,
+            path,
+            para,
         } => {
-            let sess = session.doc.as_mut().ok_or("no document open")?;
-            sess.do_op(&hwp_ops::Op::SetParagraphShape {
-                section,
-                block,
-                patch: hwp_model::style::ParaShapePatch {
-                    keep_with_next,
-                    widow_orphan,
-                    page_break_before,
-                    align: align.map(ParaAlign::to_model),
-                    line_spacing_pct,
+            let patch = hwp_model::style::ParaShapePatch {
+                keep_with_next,
+                widow_orphan,
+                page_break_before,
+                align: align.map(ParaAlign::to_model),
+                line_spacing_pct,
+            };
+            let op = match (path.filter(|p| !p.is_empty()), para) {
+                (Some(path), Some(para)) => hwp_ops::Op::SetCellParagraphShape {
+                    section,
+                    path,
+                    para,
+                    patch,
                 },
-            })
-            .map_err(|e| e.to_string())?;
+                (None, None) => hwp_ops::Op::SetParagraphShape {
+                    section,
+                    block,
+                    patch,
+                },
+                _ => {
+                    return Err(
+                        "invalid intent: SetParagraphShape takes path and para together".into(),
+                    )
+                }
+            };
+            let sess = session.doc.as_mut().ok_or("no document open")?;
+            sess.do_op(&op).map_err(|e| e.to_string())?;
             let pages = page_count_u32(session).unwrap_or(0);
             Ok(Outcome::Edited { pages })
         }
@@ -3923,6 +3986,20 @@ fn resolve_section_end(sess: &hwp_ops::EditSession, section: usize) -> Result<us
         .get(section)
         .map(|s| s.blocks.len())
         .ok_or_else(|| format!("섹션 {section}이(가) 없습니다"))
+}
+
+/// The block index that appends: at the end of the cell `path` reaches, or of the section without one.
+fn resolve_insert_end(
+    sess: &hwp_ops::EditSession,
+    section: usize,
+    path: &[hwp_ops::CellStep],
+) -> Result<usize, String> {
+    if path.is_empty() {
+        return resolve_section_end(sess, section);
+    }
+    hwp_ops::resolve_cell(sess.doc(), section, path)
+        .map(|c| c.blocks.len())
+        .ok_or_else(|| "cell path out of range".into())
 }
 
 /// Dispatch a tool call. Ok = result text, Err = error text (surfaced as MCP `isError`).

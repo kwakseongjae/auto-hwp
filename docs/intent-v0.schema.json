@@ -2628,7 +2628,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "Image insert (issue 050 — drop / upload) — embed a base64 PNG/JPEG image as a new BinData and anchor an image paragraph in `section` as ONE undo unit (`InsertImageAt`). A web drop/upload has BYTES, not a file path, so the payload is `data_b64` (base64, no `data:` prefix); the true format is DETECTED from the magic bytes (PNG/JPEG only) and cross-checked against the size cap, so a non-image or an oversized drop is REJECTED honestly (surfaced as the op-bus error the UI toasts) — the caller does NOT pass an extension. `block` is the anchor: `Some(b)` inserts AFTER block `b` (clamped to the section end); `None` (absent/null) appends at the section END (the upload-with-no- selection / drop-on-empty-area case). `width`/`height` are the display box in HWPUNIT (§4.5 — the px/mm→HWPUNIT conversion lives in editor-core `units.ts`, a single point).",
+      "description": "Image insert (issue 050 — drop / upload) — embed a base64 PNG/JPEG image as a new BinData and anchor an image paragraph in `section` as ONE undo unit (`InsertImageAt`). A web drop/upload has BYTES, not a file path, so the payload is `data_b64` (base64, no `data:` prefix); the true format is DETECTED from the magic bytes (PNG/JPEG only) and cross-checked against the size cap, so a non-image or an oversized drop is REJECTED honestly (surfaced as the op-bus error the UI toasts) — the caller does NOT pass an extension. `block` is the anchor: `Some(b)` inserts AFTER block `b` (clamped to the section end); `None` (absent/null) appends at the section END (the upload-with-no- selection / drop-on-empty-area case). `width`/`height` are the display box in HWPUNIT (§4.5 — the px/mm→HWPUNIT conversion lives in editor-core `units.ts`, a single point).\n\nOptional `index` = AT that block instead (exclusive with `block`), and optional `path` = inside the table cell it reaches: `block`/`index` then count the cell's own blocks, and leaving both out is the cell END (#695).",
       "properties": {
         "block": {
           "format": "uint",
@@ -2648,6 +2648,16 @@
           "minimum": -2147483648,
           "type": "integer"
         },
+        "index": {
+          "default": null,
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "intent": {
           "enum": [
             "InsertImage"
@@ -2658,6 +2668,16 @@
           "maximum": 0,
           "minimum": 0,
           "type": "integer"
+        },
+        "path": {
+          "default": null,
+          "items": {
+            "$ref": "#/definitions/CellStep"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "precondition": {
           "anyOf": [
@@ -2743,6 +2763,18 @@
           "maximum": 0,
           "minimum": 0,
           "type": "integer"
+        },
+        "path": {
+          "default": null,
+          "description": "blocks (absent = the cell END) and the table takes the cell's inner width.",
+          "items": {
+            "$ref": "#/definitions/CellStep"
+          },
+          "title": "695 — insert inside the table cell this path reaches: `index` then counts the cell's own",
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "precondition": {
           "anyOf": [
@@ -2987,6 +3019,28 @@
           "default": null,
           "type": [
             "boolean",
+            "null"
+          ]
+        },
+        "para": {
+          "default": null,
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "default": null,
+          "description": "Both or neither.",
+          "items": {
+            "$ref": "#/definitions/CellStep"
+          },
+          "title": "490 — the paragraph of a table cell instead: the cell this path reaches, and its block `para`.",
+          "type": [
+            "array",
             "null"
           ]
         },
@@ -3667,7 +3721,7 @@
       ],
       [
         "InsertTableAt",
-        "insert a table at a block index (omitted = end). List only uncovered cells. Use {} for an empty cell. Column widths are ratios"
+        "insert a table at a block index (omitted = end). List only uncovered cells. Use {} for an empty cell. Column widths are ratios. With path the table goes inside that cell, index counts the cell's blocks"
       ],
       [
         "InsertParagraphAt",
@@ -3675,7 +3729,7 @@
       ],
       [
         "InsertImage",
-        "insert AFTER the block (omitted = end). Use supplied base64 PNG/JPEG bytes only, no data URL. NEVER fabricate data_b64. Dimensions in HWPUNIT"
+        "insert AFTER the block (omitted = end), or AT index. With path the picture goes inside that cell. Use supplied base64 PNG/JPEG bytes only, no data URL. NEVER fabricate data_b64. Dimensions in HWPUNIT"
       ],
       [
         "InsertChartAt",
@@ -3779,7 +3833,7 @@
       ],
       [
         "SetParagraphShape",
-        "patch at least one paragraph property. Line spacing is a positive percentage"
+        "patch at least one paragraph property. Line spacing is a positive percentage. For a paragraph in a cell give path and para together"
       ],
       [
         "SetParagraphRuns",
