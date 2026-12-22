@@ -9282,6 +9282,7 @@ mod tests {
         let mut edited = Vec::new();
         let mut table = clean.clone();
         table.cells[0].dirty.mark();
+        table.dirty.mark();
         edited.push(("cell dirty", table));
         let mut table = clean.clone();
         if let Block::Paragraph(paragraph) = &mut table.cells[0].blocks[0] {

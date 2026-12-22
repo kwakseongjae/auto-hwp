@@ -3238,6 +3238,11 @@ mod stored_cell_lines_645_tests {
                     }
                     Block::Table(t) => {
                         for c in &t.cells {
+                            // #694 — the page count read off a cell's stored lines goes with them.
+                            let lines = c.blocks.iter().any(
+                                |b| matches!(b, Block::Paragraph(p) if !p.stored_lines.is_empty()),
+                            );
+                            assert_eq!(c.source_page_segments > 0, lines, "{path}/{bi}");
                             kept(&c.blocks, &format!("{path}/{bi}[{},{}]", c.row, c.col), out);
                         }
                     }
