@@ -10,6 +10,7 @@ pub mod parse;
 pub mod serialize;
 pub mod synth;
 pub mod text;
+mod text_xml;
 
 use hwp_model::prelude::*;
 

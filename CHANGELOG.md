@@ -64,6 +64,12 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 - **열 너비 · 행 높이 편집이 표를 새로 쓰지 않는다 (#690 · #343).** 셀 크기 속성만 바꿔서, 셀 안의 요소 · 표의 배치 · 테두리 · 안쪽 표의 글자 모양이
   그대로다. 다시 연 문서의 화면도 고친 화면과 같다. / Column-width and row-height edits patch only the size attributes instead of
   re-emitting the table.
+- **고친 문단 · 셀의 줄 나눔 · 탭 · 고정폭/묶음 빈칸을 요소로 저장한다 (#691).** 전에는 `<hp:t>` 안의 줄바꿈 · 탭 글자로 적었다. 고치지 않은 자리의 탭은
+  너비 · 채움까지 원본 그대로이고, `.hwp` 를 HWPX 로 바꿀 때와 새로 넣는 글도 요소로 쓴다. 원본이 글자로 적은 전각 빈칸(U+3000)은 글자로 둔다.
+  (`.hwp` 를 바꾼 HWPX 를 다시 열면 고정폭 빈칸이 이제 U+2007 이 아니라 HWPX 읽개의 U+3000 으로 읽힌다 — 폭 · 줄 나눔은 같다.)
+  셀을 읽은 그대로(또는 몇 줄만 고쳐) 되돌려 써도 줄 나눔이 문단을 둘로 나누지 않는다. / Edited text is saved with `<hp:lineBreak/>` · `<hp:tab …/>` ·
+  `<hp:fwSpace/>` · `<hp:nbSpace/>` elements instead of raw characters; untouched tabs keep their width and leader, and a forced line break in a
+  cell no longer splits its paragraph.
 
 ---
 

@@ -10,6 +10,7 @@
 use crate::package::Package;
 use crate::parse::SOURCE_PART_TAG;
 use crate::synth;
+use crate::text_xml::{self, TextWriter};
 use hwp_model::prelude::*;
 use std::collections::BTreeMap;
 use std::io::{Cursor, Write};
@@ -50,6 +51,9 @@ struct SynthPlan {
     /// one — the id of the synthesized (or reused) default thin-solid table borderFill. Becomes the
     /// table ref for emission and the base clone for per-cell border/shade synthesis.
     default_table_bf: Option<String>,
+    /// #691 — U+3000 in text with no original of its own stands for `<hp:fwSpace/>`
+    /// ([`text_xml::wide_blank_is_element`]).
+    wide_blank_is_element: bool,
 }
 
 impl SynthPlan {
@@ -127,6 +131,11 @@ pub fn serialize(doc: &SemanticDoc) -> Result<Vec<u8>> {
     // fonts, and cell shades into new header pool entries (ids above the existing max), so the
     // body can reference real, valid pool entries instead of reusing existing (mismatched) ones.
     let mut plan = build_synth_plan(doc, header_xml.as_deref(), source_table_ref.as_deref());
+    plan.wide_blank_is_element = text_xml::wide_blank_is_element(
+        doc.sections
+            .iter()
+            .filter_map(|s| s.provenance.raw.as_deref()),
+    );
     // A-6: no table in the document → the synthesized default table borderFill (when any table is
     // emitted). Only when the header has no borderFill pool at all does the legacy "highest id"
     // guess remain (that fill is usually 선없음, so the table had no visible lines in Hancom).
@@ -1138,6 +1147,7 @@ fn patch_section_xml(
         plain_ref: &plain_ref,
         bf: table_ref.unwrap_or("1"),
         bf_ref: &plan.bf_ref,
+        wide_blank_is_element: plan.wide_blank_is_element,
     };
     let mut next_id = max_id(&s) + 1;
 
@@ -1218,6 +1228,7 @@ fn patch_section_xml(
                     plain_ref: &plain_ref,
                     bf: table_ref.unwrap_or("1"),
                     bf_ref: &plan.bf_ref,
+                    wide_blank_is_element: plan.wide_blank_is_element,
                 };
                 let pid = next_id;
                 next_id += 1;
@@ -2057,6 +2068,7 @@ fn build_table_patch(
         plain_ref: sec_plain_ref,
         bf,
         bf_ref: &plan.bf_ref,
+        wide_blank_is_element: plan.wide_blank_is_element,
     };
     // Same projection as project_block's Table arm (054) — kept inline because the in-place lane
     // re-emits from a &Table, not a &Block.
@@ -2504,6 +2516,7 @@ fn patch_cell_xml(
             plain_ref: &plain_ref,
             bf,
             bf_ref: &plan.bf_ref,
+            wide_blank_is_element: plan.wide_blank_is_element,
         };
         // An UNTOUCHED nested table inside this cell's own original bytes rides byte-verbatim (round-
         // trip moat): re-synthesizing it from the AST would re-point its borderFills and drop what
@@ -2742,17 +2755,20 @@ fn rewrite_cell_paragraph(
             )),
         }
     };
+    // The original text is what lies between the elements.
+    let mut pieces = Vec::with_capacity(src.elements.len() + 1);
+    let mut at = open_end;
+    for e in &src.elements {
+        pieces.push(&original[at..e.span.0]);
+        at = e.span.1;
+    }
+    pieces.push(&original[at..b]);
+    let text: String = p.runs.iter().map(run_text).collect();
+    let mut writer = TextWriter::following(&pieces, &text, ctx.wide_blank_is_element);
     let body_at = out.len();
     let mut pos = 0usize;
     for run in &p.runs {
-        let text: String = run
-            .content
-            .iter()
-            .filter_map(|i| match i {
-                Inline::Text(t) => Some(t.as_str()),
-                _ => None,
-            })
-            .collect();
+        let text = run_text(run);
         // Beside elements an empty run is only the element's own; without any it is the blank line itself.
         if text.is_empty() && !src.elements.is_empty() {
             continue;
@@ -2770,7 +2786,7 @@ fn rewrite_cell_paragraph(
             let (head, tail) = rest.split_at(cut);
             out.push_str(&format!(
                 "<hp:run charPrIDRef=\"{cref}\"><hp:t>{}</hp:t></hp:run>",
-                xml_escape(head)
+                writer.xml(head)
             ));
             pos += head.chars().count();
             rest = tail;
@@ -2957,11 +2973,29 @@ fn reemit_paragraph(orig_para: &str, p: &Paragraph, plan: &SynthPlan) -> String 
     if p.runs.is_empty() {
         out.push_str(EMPTY_RUN_XML);
     }
+    let mut writer = text_writer(&p.runs, &[&orig_para[open_end..]], plan);
     for run in &p.runs {
-        out.push_str(&emit_text_run(run, plan));
+        out.push_str(&emit_text_run(run, plan, &mut writer));
     }
     out.push_str("</hp:p>");
     out
+}
+
+/// #691 — the writer for `runs` = the new text of a paragraph whose original text is in `pieces`.
+fn text_writer<'a>(runs: &[Run], pieces: &[&'a str], plan: &SynthPlan) -> TextWriter<'a> {
+    let text: String = runs.iter().map(run_text).collect();
+    TextWriter::following(pieces, &text, plan.wide_blank_is_element)
+}
+
+/// A run's text (its non-text inlines left out).
+fn run_text(run: &Run) -> String {
+    run.content
+        .iter()
+        .filter_map(|i| match i {
+            Inline::Text(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The placeholder run a paragraph gets when its run list came back empty — a `<hp:p>` with no
@@ -2974,8 +3008,8 @@ const EMPTY_RUN_XML: &str = "<hp:run charPrIDRef=\"0\"><hp:t></hp:t></hp:run>";
 /// keeps the shape INDEX but not the id) must not fall back to `"0"`. The run's own id stays ahead of
 /// the pool table so an untouched run keeps its exact bytes (the pool maps a value to ONE id; a header
 /// can hold equal-valued duplicates). Non-text inlines are FILTERED — callers must keep object-bearing
-/// runs off this path.
-fn emit_text_run(run: &Run, plan: &SynthPlan) -> String {
+/// runs off this path. `writer` writes the paragraph's text, so its runs come here in order.
+fn emit_text_run(run: &Run, plan: &SynthPlan, writer: &mut TextWriter) -> String {
     let cref = plan
         .char_ref
         .get(&run.char_shape)
@@ -2983,17 +3017,9 @@ fn emit_text_run(run: &Run, plan: &SynthPlan) -> String {
         .or_else(|| run.char_ref.clone())
         .or_else(|| plan.pool_char_ref.get(&run.char_shape).cloned())
         .unwrap_or_else(|| "0".to_string());
-    let text: String = run
-        .content
-        .iter()
-        .filter_map(|i| match i {
-            Inline::Text(t) => Some(t.as_str()),
-            _ => None,
-        })
-        .collect();
     format!(
         "<hp:run charPrIDRef=\"{cref}\"><hp:t>{}</hp:t></hp:run>",
-        xml_escape(&text)
+        writer.xml(&run_text(run))
     )
 }
 
@@ -3047,8 +3073,9 @@ fn reemit_paragraph_text_zone(
     if lo == hi {
         out.push_str(EMPTY_RUN_XML);
     }
+    let mut writer = text_writer(&p.runs[lo..hi], &[&orig_para[s0..e0]], plan);
     for run in &p.runs[lo..hi] {
-        out.push_str(&emit_text_run(run, plan));
+        out.push_str(&emit_text_run(run, plan, &mut writer));
     }
     // The tail keeps its objects but DROPS `<hp:linesegarray>`: it is layout cache for the text we
     // just replaced, and the `simple` lane omits it for exactly the same reason (한/글 recomputes).
@@ -3790,6 +3817,8 @@ struct BodyCtx<'a> {
     plain_ref: &'a str,
     bf: &'a str,
     bf_ref: &'a BTreeMap<String, String>,
+    /// [`SynthPlan::wide_blank_is_element`].
+    wide_blank_is_element: bool,
 }
 
 /// Emit one `<hp:p>` from its [`RunPiece`] sequence: Text pieces resolve their char_shape via
@@ -3819,7 +3848,7 @@ fn emit_paragraph(
             RunPiece::Text(text, idx) => out.push_str(&format!(
                 "<hp:run charPrIDRef=\"{}\"><hp:t>{}</hp:t></hp:run>",
                 (ctx.cref)(*idx),
-                xml_escape(text)
+                TextWriter::fresh(ctx.wide_blank_is_element).xml(text)
             )),
             RunPiece::Ctrl(xml) => {
                 out.push_str(&format!("<hp:run charPrIDRef=\"0\">{xml}</hp:run>"));
@@ -4324,6 +4353,7 @@ mod tests {
             plain_ref: "0",
             bf: "1",
             bf_ref: &BTreeMap::new(),
+            wide_blank_is_element: false,
         };
         let mixed = para_with(vec![
             Inline::Text("앞".into()),
@@ -5268,7 +5298,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            emit_text_run(&fresh, &plan),
+            emit_text_run(&fresh, &plan, &mut TextWriter::fresh(false)),
             r#"<hp:run charPrIDRef="9"><hp:t>가</hp:t></hp:run>"#
         );
         let own = Run {
@@ -5276,12 +5306,15 @@ mod tests {
             ..fresh.clone()
         };
         assert!(
-            emit_text_run(&own, &plan).starts_with(r#"<hp:run charPrIDRef="7">"#),
+            emit_text_run(&own, &plan, &mut TextWriter::fresh(false))
+                .starts_with(r#"<hp:run charPrIDRef="7">"#),
             "원래 id 가 헤더 표보다 앞선다"
         );
         plan.char_ref.insert(3, "42".into());
-        assert!(emit_text_run(&own, &plan).starts_with(r#"<hp:run charPrIDRef="42">"#));
-        assert!(emit_text_run(&fresh, &plan).starts_with(r#"<hp:run charPrIDRef="42">"#));
+        assert!(emit_text_run(&own, &plan, &mut TextWriter::fresh(false))
+            .starts_with(r#"<hp:run charPrIDRef="42">"#));
+        assert!(emit_text_run(&fresh, &plan, &mut TextWriter::fresh(false))
+            .starts_with(r#"<hp:run charPrIDRef="42">"#));
     }
 
     /// secPr 호스트: 구조 런과 `<hp:linesegarray>` 를 뺀 **텍스트 런만** 새로 쓴다.

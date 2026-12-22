@@ -63,7 +63,12 @@ fn hwp5_lift_to_hwpx_roundtrip_preserves_break_settings() {
     let orig = hwp_rhwp::RhwpEngine::new()
         .parse(&bytes, SourceFormat::Hwp5)
         .expect("rhwp parse benchmark.hwp");
-    let orig_breaks = collect_nonempty_para_breaks(&orig);
+    // #691 — the converter writes the fixed-width blank as `<hp:fwSpace/>`; the two readers spell that one
+    // character differently (U+2007 from .hwp, U+3000 from HWPX).
+    let orig_breaks: Vec<_> = collect_nonempty_para_breaks(&orig)
+        .into_iter()
+        .map(|(text, latin, non_latin)| (text.replace('\u{2007}', "\u{3000}"), latin, non_latin))
+        .collect();
     assert!(
         orig_breaks
             .iter()
