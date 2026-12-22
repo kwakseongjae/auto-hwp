@@ -184,6 +184,7 @@ impl Snapshot {
                     p.page_break_before,
                     p.column_break_before,
                     p.is_table_anchor,
+                    p.not_a_line,
                 ));
                 self.add(p.column_layout_before.as_ref().map(|c| {
                     (

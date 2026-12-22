@@ -498,8 +498,8 @@ pub(crate) fn replace_lines(
 ) -> Vec<Block> {
     let paras = || {
         blocks.iter().filter_map(|b| match b {
-            Block::Paragraph(p) => Some(p),
-            Block::Table(_) => None,
+            Block::Paragraph(p) if !p.not_a_line => Some(p),
+            _ => None,
         })
     };
     let shapes: Vec<usize> = paras().map(|p| p.para_shape).collect();
@@ -532,9 +532,12 @@ pub(crate) fn replace_lines(
     let mut out: Vec<Block> = Vec::with_capacity(blocks.len() + lines.len());
     let mut k = 0;
     for b in blocks {
-        let Block::Paragraph(old) = b else {
-            out.push(b);
-            continue;
+        let mut old = match b {
+            Block::Paragraph(p) if !p.not_a_line => p,
+            other => {
+                out.push(other);
+                continue;
+            }
         };
         // Lines put in above the first one.
         while let Some((_, p)) = new.next_if(|(from, _)| edit && from.is_none()) {
@@ -543,13 +546,20 @@ pub(crate) fn replace_lines(
         let line = new.next_if(|(from, _)| *from == Some(k)).map(|(_, p)| p);
         k += 1;
         if is_table_host(&old) {
+            // It stays the line's paragraph as long as the line is empty; text goes after it, and then — or when
+            // the new text has no line for it — it stays for its table only.
             let own = chars_of(&old);
-            let typed = |p: &Paragraph| {
-                !p.runs.iter().all(|r| run_text(r).is_empty()) && chars_of(p) != own
-            };
-            let line = line.filter(typed);
-            out.push(Block::Paragraph(old));
-            out.extend(line.map(Block::Paragraph));
+            match line {
+                Some(p) if chars_of(&p) == own => out.push(Block::Paragraph(old)),
+                Some(p) if p.runs.iter().all(|r| run_text(r).is_empty()) => {
+                    out.push(Block::Paragraph(rewrite_slot(&old, p)))
+                }
+                line => {
+                    old.not_a_line = true;
+                    out.push(Block::Paragraph(old));
+                    out.extend(line.map(Block::Paragraph));
+                }
+            }
         } else if let Some(p) = line {
             // The slot keeps its place in the source XML (its open tag, its tab widths, a nested table in the
             // middle of its text).
@@ -602,8 +612,8 @@ pub(crate) fn rewrite_cell(
         .iter()
         .enumerate()
         .filter_map(|(i, b)| match b {
-            Block::Paragraph(p) => Some((i, p)),
-            Block::Table(_) => None,
+            Block::Paragraph(p) if !p.not_a_line => Some((i, p)),
+            _ => None,
         })
         .collect();
     if !slots.iter().any(|(_, p)| holds_more_than_lines(p)) {
@@ -718,7 +728,7 @@ pub(crate) fn rewrite_cell(
     let mut taken = 0usize; // cell.blocks[..taken] are done
     let carry_to = |upto: usize, taken: &mut usize, blocks: &mut Vec<Block>| {
         for b in &cell.blocks[*taken..upto] {
-            if matches!(b, Block::Table(_)) {
+            if !matches!(b, Block::Paragraph(p) if !p.not_a_line) {
                 blocks.push(b.clone());
             }
         }
@@ -732,9 +742,22 @@ pub(crate) fn rewrite_cell(
         let mut segs: Vec<Seg> = Vec::new();
         let mut elems: Vec<Elem> = Vec::new();
         let mut len = 0usize;
+        let mut is_line = false; // some line of the new text is in it
         let mut line = Some(first);
         while let Some(l) = line {
             own_shape |= l.kept || l.line.is_none();
+            if is_line && l.line.is_some() {
+                len += 1;
+                match segs.last_mut() {
+                    Some(seg) => seg.text.push('\n'),
+                    None => segs.push(Seg {
+                        shape: empty_shape,
+                        char_ref: None,
+                        text: "\n".into(),
+                    }),
+                }
+            }
+            is_line |= l.line.is_some();
             for mut e in l.elems {
                 e.el.at += len;
                 elems.push(e);
@@ -751,17 +774,6 @@ pub(crate) fn rewrite_cell(
                 }
             }
             line = lines.next_if(|(_, joined)| *joined).map(|(l, _)| l);
-            if line.is_some() {
-                len += 1;
-                match segs.last_mut() {
-                    Some(seg) => seg.text.push('\n'),
-                    None => segs.push(Seg {
-                        shape: empty_shape,
-                        char_ref: None,
-                        text: "\n".into(),
-                    }),
-                }
-            }
         }
         let runs = build_runs(segs, &elems, empty_shape);
         // A new line, or a further piece of a paragraph already written.
@@ -776,8 +788,17 @@ pub(crate) fn rewrite_cell(
         };
         carry_to(slots[k].0, &mut taken, &mut blocks);
         taken += 1;
+        let kept_for_its_object = || {
+            Block::Paragraph(Paragraph {
+                not_a_line: true,
+                ..paras[k].clone()
+            })
+        };
         if frozen {
-            blocks.push(Block::Paragraph(paras[k].clone()));
+            blocks.push(match is_line {
+                true => Block::Paragraph(paras[k].clone()),
+                false => kept_for_its_object(),
+            });
             continue;
         }
         if is_table_host(paras[k]) && (len > 0 || paras[k].cell_source.is_none()) {
@@ -788,8 +809,12 @@ pub(crate) fn rewrite_cell(
                 .collect::<String>()
                 .chars()
                 .eq(chars_of(paras[k]));
-            blocks.push(Block::Paragraph(paras[k].clone()));
-            if len == 0 || same {
+            if is_line && (len == 0 || same) {
+                blocks.push(Block::Paragraph(paras[k].clone()));
+                continue;
+            }
+            blocks.push(kept_for_its_object());
+            if len == 0 {
                 continue;
             }
             blocks.push(Block::Paragraph(Paragraph {
@@ -802,6 +827,7 @@ pub(crate) fn rewrite_cell(
         }
         let elements = elems.into_iter().map(|e| e.el).collect();
         let mut p = rewritten(paras[k], runs, elements);
+        p.not_a_line = !is_line;
         if let Some(shape) = slot.filter(|_| !own_shape) {
             p.para_shape = shape;
         }
@@ -896,8 +922,7 @@ pub(crate) fn can_replace(p: &Paragraph, start: usize, len: usize) -> Result<()>
 /// as `(block index in the cell, characters before it in that paragraph)`.
 fn line_at(cell: &Cell, para: usize) -> Option<(usize, usize)> {
     let mut left = para;
-    for (i, b) in cell.blocks.iter().enumerate() {
-        let Block::Paragraph(p) = b else { continue };
+    for (i, p) in cell.lines() {
         let text: String = p.runs.iter().map(run_text).collect();
         let mut from = 0usize;
         for line in text.split('\n') {

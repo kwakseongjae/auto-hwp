@@ -445,6 +445,9 @@ pub struct Paragraph {
     /// separately store inter-object distance in the anchor line's `line_spacing`; that source-owned
     /// axis is diagnosed by #225 and must not be confused with restoring a phantom text line.
     pub is_table_anchor: bool,
+    /// A cell paragraph an edit left only for the table or picture it holds: the cell's new text has no line for it,
+    /// so it is not one of the cell's lines ([`Cell::lines`], #709). In memory only — read from a file, it is one.
+    pub not_a_line: bool,
     /// Requested named style (e.g. "개요 1"); resolved to a `styleIDRef` by the serializer.
     pub style_name: Option<String>,
     pub runs: Vec<Run>,
@@ -1751,6 +1754,15 @@ impl ColumnLayout {
 }
 
 impl Cell {
+    /// The paragraphs whose text is the cell's text, with their block numbers. Everything that reads or writes a
+    /// cell by line counts these and no others.
+    pub fn lines(&self) -> impl Iterator<Item = (usize, &Paragraph)> {
+        self.blocks.iter().enumerate().filter_map(|(i, b)| match b {
+            Block::Paragraph(p) if !p.not_a_line => Some((i, p)),
+            _ => None,
+        })
+    }
+
     /// True if this cell or anything inside it (recursively — own paragraphs, removed blocks,
     /// nested tables) was edited.
     pub fn any_dirty(&self) -> bool {

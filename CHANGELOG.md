@@ -48,6 +48,8 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ### 파괴 변경 (Breaking)
 
+- **`Paragraph.not_a_line: bool` 필드가 늘었다 (#709).** 구조체 리터럴로 만드는 Rust 코드는 `false` 를 적는다. 셀의 줄을 세는 코드는 `Cell::lines()` 를 쓴다. *(EN — Breaking, Rust only: new field `Paragraph.not_a_line`; code that
+  counts a cell's lines uses `Cell::lines()`.)*
 - **`Cell.borders_recovered: bool` 필드가 늘었다 (#705).** 구조체 리터럴로 만드는 Rust 코드는 `false` 를 적는다. *(EN — Breaking, Rust only: new field `Cell.borders_recovered`.)*
 - **`CoreMessages.selection` 이 늘었다.** 고른 글을 지우지 못한 까닭의 문장이다. 마이그레이션: `EditorCore.setMessages` 에 전체 카탈로그를 직접 만들어 주는
   호스트만 `selection` 을 더한다(`coreMessagesKoKR.selection` 을 그대로 써도 된다). `HwpWorkspace` 의 `messages` 는 일부만 덮으므로 고칠 것이 없다.
@@ -123,6 +125,9 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ### 고침 (Fixed)
 
+- **표나 그림을 품은 셀에 친 글이 친 차례대로 들어간다 (#709).** 「가나다」 를 치면 「다」 「나」 「가」 가 세 줄로 들어가던 것이다. 새 글에 줄이 없는 표 · 그림의 문단을 빈 줄로 세어서, 쓴 글과 바로 읽은 글이 달랐다. 이제 셀 글을
+  쓰면 읽은 글도 같고, 셀 상자의 `paragraph_blocks` · 캐럿 · 클릭 · 찾기도 같은 줄을 센다. 저장한 파일을 다시 열면 그 문단은 전처럼 빈 줄로 읽힌다. 표 · 그림과 한 문단에 있던 줄바꿈은 그 줄의 글이 없어지면 함께 없어진다. / Text typed into a cell that
+  holds a table or a picture stays in order: a cell now reads back exactly the text that was written.
 - **다음 쪽으로 밀린 문단에서 커서가 사라지지 않는다 (#703).** 글을 치거나 Enter 를 누르다 문단이 다음 쪽으로 넘어가면 커서가 없어져 그 뒤에 친 글이 들어가지 않았다. / The caret no longer
   disappears when the paragraph being typed moves to the next page.
 - **화면에 보이는 서식이 저장본에도 있다 (#705).** 서식 명령마다 「편집 직후 화면 = 저장하고 다시 연 화면」 을 공개 HWPX 견본 전부에서 시험한다. 그러면서 고친 것:

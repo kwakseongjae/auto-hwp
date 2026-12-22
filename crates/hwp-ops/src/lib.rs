@@ -1398,6 +1398,16 @@ fn delete_nested_block(
     {
         cell.blocks.remove(index);
     }
+    // Without the table it was left for, the holder is a blank line like any other (#709).
+    let holds_table = matches!(
+        index.checked_sub(1).and_then(|i| cell.blocks.get(i)),
+        Some(Block::Table(_))
+    );
+    if let Some(Block::Paragraph(p)) = cell.blocks.get_mut(index) {
+        if matches!(removed, Block::Table(_)) && !holds_table && cell_text::is_table_host(p) {
+            p.not_a_line = false;
+        }
+    }
     // Mark only `content_edited` (not `cell.dirty`) so `patch_cell_xml` rebuilds the subList
     // without repointing a shaded host cell's original `borderFillIDRef` to a synthesized fill.
     cell.content_edited = true;
@@ -2000,12 +2010,7 @@ fn set_cell_runs_by_path(
     let (base_idx, orig_para_shapes): (Option<usize>, Vec<usize>) =
         match resolve_cell(doc, section, path) {
             Some(cell) => {
-                let paras = || {
-                    cell.blocks.iter().filter_map(|b| match b {
-                        Block::Paragraph(p) => Some(p),
-                        _ => None,
-                    })
-                };
+                let paras = || cell.lines().map(|(_, p)| p);
                 let first = paras().find_map(|p| p.runs.first().map(|r| r.char_shape));
                 let text = paras().find_map(|p| first_text_run_shape(doc, &p.runs));
                 (text.or(first), paras().map(|p| p.para_shape).collect())

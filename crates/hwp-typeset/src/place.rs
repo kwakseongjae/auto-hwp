@@ -3932,20 +3932,21 @@ fn walk_cell_lines(
                 }
             }
             let s = seg_of(text_start); // a '\n' ends its line, so lines never straddle segments
-            let stop = on_line(&CellLineGeom {
-                para: seg_base + s,
-                line_start: text_start - seg_start(s),
-                x0,
-                top: vy,
-                height: ls.vert_size,
-                band: match held_top.filter(|_| host_advance.is_some()) {
-                    Some(top) => (top, vy),
-                    None => (vy, vy + ls.vert_size),
-                },
-                advances: &advances,
-                chars: &chars,
-                para_len: seg_end(s) - seg_start(s),
-            });
+            let stop = !p.not_a_line
+                && on_line(&CellLineGeom {
+                    para: seg_base + s,
+                    line_start: text_start - seg_start(s),
+                    x0,
+                    top: vy,
+                    height: ls.vert_size,
+                    band: match held_top.filter(|_| host_advance.is_some()) {
+                        Some(top) => (top, vy),
+                        None => (vy, vy + ls.vert_size),
+                    },
+                    advances: &advances,
+                    chars: &chars,
+                    para_len: seg_end(s) - seg_start(s),
+                });
             if stop {
                 return;
             }
@@ -3953,9 +3954,11 @@ fn walk_cell_lines(
                 vy += crate::line_advance(ls, ratio);
             }
         }
+        if !p.not_a_line {
+            seg_base += nl_pos.len() + 1;
+        }
         if let Some(advance) = host_advance {
             vy += advance;
-            seg_base += nl_pos.len() + 1;
             continue;
         }
         // Trailing-leading trim — LOCKSTEP with place_cell_content (see its comment).
@@ -3964,7 +3967,6 @@ fn walk_cell_lines(
                 vy -= crate::trailing_leading(last, ratio);
             }
         }
-        seg_base += nl_pos.len() + 1;
     }
 }
 

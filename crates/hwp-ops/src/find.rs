@@ -135,6 +135,7 @@ fn visit_cells<'a>(t: &'a Table, block: usize, path: &[CellStep], f: &mut CellVi
         let mut line = 0usize;
         for (i, b) in cell.blocks.iter().enumerate() {
             match b {
+                Block::Paragraph(p) if p.not_a_line => {}
                 Block::Paragraph(p) => {
                     for text in para_text(p).split('\n') {
                         f(&path, line, text);
