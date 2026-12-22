@@ -4725,7 +4725,7 @@ fn header_footer_blocks(
 
 /// Resolve a positional block-insert index, allowing `index == len` (append). Errors past the end.
 ///
-/// A parsed table comes right before the paragraph that holds it, and a new block cannot be saved inside that
+/// A table comes right before the paragraph that holds it, and a new block cannot be saved inside that
 /// paragraph: an index between the two means "after the table", so it lands after the holder — where the file
 /// puts it (#696).
 fn block_insert_index(sec: &Section, index: usize) -> Result<usize> {
@@ -4853,7 +4853,17 @@ fn new_table_host(table: &Table) -> Block {
     Block::Paragraph(host)
 }
 
+/// `index`, or the place after the paragraph that holds the table right before it: nothing can be saved
+/// between the two.
 fn past_table_holder(blocks: &[Block], index: usize) -> usize {
+    // A new table in a cell and its holder have no place in the source yet ([`new_table_host`]).
+    if let Some([Block::Table(t), Block::Paragraph(p)]) =
+        index.checked_sub(1).and_then(|i| blocks.get(i..i + 2))
+    {
+        if t.src_span.is_none() && cell_text::is_table_host(p) {
+            return index + 1;
+        }
+    }
     let span = |b: &Block| match b {
         Block::Table(t) => t.src_span,
         Block::Paragraph(p) => p

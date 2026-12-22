@@ -1,7 +1,7 @@
 //! #695 · #490 — a table, a picture and a paragraph's shape INSIDE a table cell: saved in place, drawn as it
 //! reopens, and nothing else in the cell or the table touched.
 
-use hwp_mcp::{apply_intent_json, export_bytes, open_bytes, Session};
+use hwp_mcp::{apply_intent_json, apply_intents_json, export_bytes, open_bytes, Session};
 use hwp_model::prelude::*;
 use hwp_ops::{resolve_cell, CellStep};
 use serde_json::{json, Value};
@@ -141,6 +141,82 @@ fn a_table_or_picture_goes_into_a_cell_and_reopens_the_same() {
                 );
             }
         }
+    }
+}
+
+/// A block put right after a table that was just inserted lands after the paragraph holding that table — in
+/// every place of every cell, the way the file has it once reopened. (Cells of one depth do not move each
+/// other, so they are edited together and saved once.)
+#[test]
+fn a_block_right_after_a_new_table_lands_where_it_reopens() {
+    for (file, places) in [(PLAIN, 10), (NESTED, 700)] {
+        let bytes = corpus(file);
+        let all = cells(doc(&open(&bytes)));
+        let depth = all.iter().map(|(path, _)| path.len()).max().unwrap();
+        let blocks = all.iter().map(|(_, n)| *n).max().unwrap();
+        let mut tried = 0;
+        for (depth, at) in (1..=depth).flat_map(|d| (0..=blocks).map(move |at| (d, at))) {
+            for second in ["table", "picture"] {
+                let mut s = open(&bytes);
+                let paths: Vec<_> = all
+                    .iter()
+                    .filter(|(p, n)| p.len() == depth && at <= *n)
+                    .map(|(p, _)| p)
+                    .collect();
+                if paths.is_empty() {
+                    continue;
+                }
+                let shapes = |s: &Session| paths.iter().map(|p| shape(s, p)).collect::<Vec<_>>();
+                let before = shapes(&s);
+                let first: Vec<_> = paths.iter().map(|p| table(p, Some(at), true)).collect();
+                apply_intents_json(&mut s, &first).expect("the first tables");
+                let one = shapes(&s);
+                // One put before the holder of a table of the file has moved past it.
+                let places: Vec<usize> = before
+                    .iter()
+                    .zip(&one)
+                    .map(|(before, one)| {
+                        (at..=before.len())
+                            .find(|&i| {
+                                let mut with = before.clone();
+                                with.splice(i..i, ["table 2x2".into(), String::new()]);
+                                with == *one
+                            })
+                            .expect("the first table is in its place")
+                    })
+                    .collect();
+                let next = |p: &[CellStep], at| match second {
+                    "table" => table(p, Some(at + 1), true),
+                    _ => picture(p, Some(at + 1)),
+                };
+                let made: &[&str] = match second {
+                    "table" => &["table 2x2", ""],
+                    _ => &["<picture>"],
+                };
+                let intents: Vec<_> = paths
+                    .iter()
+                    .zip(&places)
+                    .map(|(p, at)| next(p, *at))
+                    .collect();
+                apply_intents_json(&mut s, &intents).expect("the blocks right after them");
+                let mut wanted = one;
+                for (want, at) in wanted.iter_mut().zip(&places) {
+                    want.splice(at + 2..at + 2, made.iter().map(|m| m.to_string()));
+                }
+                let again = open(&save(&s));
+                for (what, s) in [("edited", &s), ("reopened", &again)] {
+                    for (path, want) in paths.iter().zip(&wanted) {
+                        assert_eq!(
+                            shape(s, path),
+                            *want,
+                            "{file}: {what}, {path:?} at {at}, {second}"
+                        );
+                    }
+                }
+                tried += wanted.len();
+            }
+        }
+        assert!(tried > places, "{file}: {tried}");
     }
 }
 
