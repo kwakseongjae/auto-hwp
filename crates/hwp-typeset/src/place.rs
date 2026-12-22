@@ -9564,6 +9564,13 @@ mod tests {
         assert!(crate::keep_table_on_fresh_lane(
             &clean, &rows, 3_500.0, 10_000.0
         ));
+        // #708 — a source table whose first row holds no title cell repeats nothing and is moved all the same.
+        let mut untitled = clean.clone();
+        untitled.title_cells_known = true;
+        assert!(!untitled.repeats_first_row());
+        assert!(crate::keep_table_on_fresh_lane(
+            &untitled, &rows, 3_500.0, 10_000.0
+        ));
 
         let mut two_rows = clean.clone();
         two_rows.rows = 2;

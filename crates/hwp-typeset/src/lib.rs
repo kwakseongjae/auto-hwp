@@ -3029,8 +3029,10 @@ pub(crate) fn keep_table_on_fresh_lane(
     // (the 4×5 cooperation table: three rows fit at the foot, one would be orphaned). Fixed-height
     // tables are excluded: Hangul may instead trim only their last row's blank reserve at the page
     // foot (`page_end_last_row_height`). Runtime/synthesized tables have no source layout evidence.
+    // The table's own property counts, not whether a row really repeats (#687): the table Hangul was seen
+    // to move has no title cell.
     if !table.split_over_tall_cells
-        || !table.repeats_first_row()
+        || !table.repeat_first_row
         || table.fixed_row_heights
         || !flows_as_hwpx_table(table)
         || row_heights.len() < 3
