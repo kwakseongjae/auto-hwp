@@ -16,12 +16,11 @@ fn doc(s: &Session) -> &SemanticDoc {
     s.doc.as_ref().expect("doc").doc()
 }
 
+/// (block, row, col) steps down to a cell.
+type Path = Vec<(usize, usize, usize)>;
+
 /// The path of every cell, tables inside cells included, with the text of its lines.
-fn cells(
-    blocks: &[Block],
-    at: &[(usize, usize, usize)],
-    out: &mut Vec<(Vec<(usize, usize, usize)>, Vec<String>)>,
-) {
+fn cells(blocks: &[Block], at: &[(usize, usize, usize)], out: &mut Vec<(Path, Vec<String>)>) {
     for (i, b) in blocks.iter().enumerate() {
         let Block::Table(t) = b else { continue };
         let t = if at.is_empty() { t.edit_target() } else { t };
