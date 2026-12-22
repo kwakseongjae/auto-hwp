@@ -3829,6 +3829,28 @@
     },
     {
       "additionalProperties": false,
+      "description": "without one is not listed. (Braced like `DocProfile`.)",
+      "properties": {
+        "intent": {
+          "enum": [
+            "PageNumbers"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "intent"
+      ],
+      "title": "701 — the page number each section has, and whether it is on the pages we draw. Read-only. A section",
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Read the current precondition for an edit without applying it.",
       "properties": {
         "command": true,

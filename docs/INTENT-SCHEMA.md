@@ -667,7 +667,8 @@ visual affinity**를 쓴다. 반면 아래 `CaretRectBody`는 주소의 canonica
 
 구역에는 쪽 번호가 하나다 — 이미 있으면 바꾼다(HWPX `<hp:pageNum>` 을 구역 첫 문단에 하나로). 새 번호(`newNum`) · 감추기(`pageHiding`)는
 `start` 를 줄 때 첫 문단의 새 번호만 바뀌고 나머지는 그대로다. 구역 정의가 제 시작 번호를 가진 구역은 `start` 없이 거절한다(`invalid target`).
-⚠️ 둘째 구역부터는 새 번호가 없으면(앞 구역에서 이어 세면) 파일에는 들어가지만 이 엔진의 화면은 아직 그리지 않는다(`page-number.continues-previous-section`).
+⚠️ 둘째 구역부터는 새 번호가 없으면(앞 구역에서 이어 세면) 파일에는 들어가지만 이 엔진의 화면은 아직 그리지 않는다. 어느 구역이 그런지는
+`PageNumbers`(§6.11)로 묻는다.
 
 #### `SetHeaderFooter` · `RemoveHeaderFooter` — 머리말 · 꼬리말 쓰기 · 지우기(#701, 1 undo 단위)
 ```json
@@ -1068,6 +1069,15 @@ visual affinity**를 쓴다. 반면 아래 `CaretRectBody`는 주소의 canonica
 
 필드 없음. 결과 `{kind:"docProfile", profile}` — `title` + 구조 카운트 + headings + table inventory
 + excerpt. 조판 없음, LLM 호출 0.
+
+#### `PageNumbers` — 구역마다 쪽 번호가 있는지, 화면에 보이는지(#701, 읽기 전용)
+```json
+{ "intent": "PageNumbers" }
+```
+필드 없음. 결과 `{kind:"pageNumbers", sections:[{section, shown, reason, position, format, dash}]}` — 쪽 번호가 없는 구역은 싣지 않는다.
+`position` · `format` · `dash` 는 `SetPageNumber` 와 같은 값이고, 그 명령에 없는 꼴이거나 읽지 않은 구역이면 `null` 이다.
+`shown: false` 면 파일에는 있지만 이 엔진의 쪽에는 그려지지 않으며 `reason` 이 까닭이다. 앞 구역에서 이어 세는 구역은
+`page-number.continues-previous-section` — `SetPageNumber` 뒤에 물어서 「이 구역부터는 화면에 아직 보이지 않아요」 를 알릴 수 있다.
 
 ### 6.12 배치 속성 (#483; additive)
 

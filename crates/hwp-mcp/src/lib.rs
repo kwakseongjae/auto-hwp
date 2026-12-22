@@ -1327,6 +1327,24 @@ pub enum PageNumberPositionArg {
 }
 
 impl PageNumberPositionArg {
+    /// `None` for a control that shows nothing.
+    fn from_model(position: hwp_model::document::PageNumberPosition) -> Option<Self> {
+        [
+            Self::TopLeft,
+            Self::TopCenter,
+            Self::TopRight,
+            Self::BottomLeft,
+            Self::BottomCenter,
+            Self::BottomRight,
+            Self::OutsideTop,
+            Self::OutsideBottom,
+            Self::InsideTop,
+            Self::InsideBottom,
+        ]
+        .into_iter()
+        .find(|p| p.to_model() == position)
+    }
+
     fn to_model(self) -> hwp_model::document::PageNumberPosition {
         use hwp_model::document::PageNumberPosition as P;
         match self {
@@ -1357,6 +1375,19 @@ pub enum PageNumberFormatArg {
 }
 
 impl PageNumberFormatArg {
+    /// `None` for a format the commands cannot write (circled digits).
+    fn from_model(format: hwp_model::document::PageNumberFormat) -> Option<Self> {
+        [
+            Self::Digit,
+            Self::RomanUpper,
+            Self::RomanLower,
+            Self::LatinUpper,
+            Self::LatinLower,
+        ]
+        .into_iter()
+        .find(|f| f.to_model() == format)
+    }
+
     fn to_model(self) -> hwp_model::document::PageNumberFormat {
         use hwp_model::document::PageNumberFormat as F;
         match self {
@@ -2015,6 +2046,9 @@ pub enum Intent {
     /// Empty struct (not a unit variant) so `deny_unknown_fields` still rejects extra keys
     /// (`{"intent":"DocProfile","bogus":1}` → error). Wire JSON stays `{"intent":"DocProfile"}`.
     DocProfile {},
+    /// #701 — the page number each section has, and whether it is on the pages we draw. Read-only. A section
+    /// without one is not listed. (Braced like `DocProfile`.)
+    PageNumbers {},
     /// Read the current precondition for an edit without applying it.
     InspectIntent {
         command: Value,
@@ -2097,6 +2131,44 @@ fn decode_and_validate_image(data_b64: &str) -> Result<(Vec<u8>, String), String
     Ok((bytes, kind.to_string()))
 }
 
+/// One section's page number ([`Intent::PageNumbers`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SectionPageNumber {
+    pub section: usize,
+    /// Whether our pages show it. `false` = it is in the file only, for the reason in `reason`.
+    pub shown: bool,
+    /// A stable code ([`hwp_model::document::PageNumberOff::code`]); `null` when shown.
+    pub reason: Option<&'static str>,
+    /// The look, as `SetPageNumber` takes it; `null` where that has no word for it or it was not read.
+    pub position: Option<PageNumberPositionArg>,
+    pub format: Option<PageNumberFormatArg>,
+    pub dash: Option<bool>,
+}
+
+fn section_page_numbers(doc: &hwp_model::prelude::SemanticDoc) -> Vec<SectionPageNumber> {
+    use hwp_model::document::PageNumberEdit;
+    doc.sections
+        .iter()
+        .enumerate()
+        .filter_map(|(section, s)| {
+            let look = s.page_number.or(match s.page_number_edit {
+                Some(PageNumberEdit::Set { look, .. }) => Some(look),
+                _ => None,
+            });
+            (look.is_some() || s.page_number_off.is_some()).then(|| SectionPageNumber {
+                section,
+                shown: s
+                    .page_number
+                    .is_some_and(|l| l.position != hwp_model::document::PageNumberPosition::None),
+                reason: s.page_number_off.map(|off| off.code()),
+                position: look.and_then(|l| PageNumberPositionArg::from_model(l.position)),
+                format: look.and_then(|l| PageNumberFormatArg::from_model(l.format)),
+                dash: look.map(|l| l.dash.is_some()),
+            })
+        })
+        .collect()
+}
+
 /// The typed result of an [`Intent`].
 pub enum Outcome {
     Opened {
@@ -2164,6 +2236,8 @@ pub enum Outcome {
     TableGrid(Option<hwp_session::TableGridDto>),
     /// Deterministic document profile (issue #64 D0).
     DocProfile(hwp_session::DocProfileDto),
+    /// The sections with a page number (#701).
+    PageNumbers(Vec<SectionPageNumber>),
     IntentTarget(Precondition),
 }
 
@@ -2242,6 +2316,9 @@ pub fn outcome_to_json(o: &Outcome) -> Value {
             json!({ "kind": "tableGrid", "grid": serde_json::to_value(grid).unwrap_or(Value::Null) })
         }
         Outcome::IntentTarget(guard) => json!({"kind":"intentTarget", "precondition": guard}),
+        Outcome::PageNumbers(sections) => {
+            json!({ "kind": "pageNumbers", "sections": sections })
+        }
         Outcome::DocProfile(profile) => {
             json!({ "kind": "docProfile", "profile": serde_json::to_value(profile).unwrap_or(Value::Null) })
         }
@@ -3421,6 +3498,10 @@ fn apply_at_revision(
             Ok(Outcome::TableGrid(hwp_session::table_grid(
                 doc, section, block,
             )))
+        }
+        Intent::PageNumbers {} => {
+            let doc = session.doc.as_ref().ok_or("no document open")?.doc();
+            Ok(Outcome::PageNumbers(section_page_numbers(doc)))
         }
         Intent::DocProfile {} => {
             let doc = session

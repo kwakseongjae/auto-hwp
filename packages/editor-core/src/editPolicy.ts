@@ -61,6 +61,7 @@ const READ_ONLY = new Set([
   "BlockRunsPath",
   "TableGrid",
   "DocProfile",
+  "PageNumbers",
   "DiscardProposal",
 ]);
 

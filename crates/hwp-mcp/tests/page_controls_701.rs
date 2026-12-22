@@ -231,3 +231,60 @@ fn odd_and_even_pages_have_their_own() {
     .expect("refused");
     assert!(e.contains("invalid target:"), "{e}");
 }
+
+/// A section that counts on from the one before it: the number is in the file, not on our pages yet — and a host
+/// can ask, before the save as after it.
+#[test]
+fn a_host_can_ask_which_sections_show_their_number() {
+    let ask = |s: &mut Session| {
+        hwp_mcp::outcome_to_json(
+            &apply_intent_json(s, &json!({"intent":"PageNumbers"}))
+                .unwrap_or_else(|e| panic!("{e}")),
+        )
+    };
+    let mut s = open(&corpus("hwpx/Skeleton.hwpx"));
+    assert_eq!(ask(&mut s), json!({"kind":"pageNumbers","sections":[]}));
+    let second = doc(&s).sections[0].clone();
+    s.doc.as_mut().expect("doc").doc_mut().sections.push(second);
+
+    run(
+        &mut s,
+        json!({"intent":"SetPageNumber","position":"bottom_center","start":1}),
+    );
+    let look = |section: usize, shown: bool| {
+        json!({"section":section,"shown":shown,"position":"bottom_center","format":"digit","dash":true,
+            "reason": if shown { json!(null) } else { json!("page-number.continues-previous-section") }})
+    };
+    assert_eq!(
+        ask(&mut s)["sections"],
+        json!([look(0, true), look(1, false)])
+    );
+    assert_eq!(controls(&save(&s)), 2, "both are in the file");
+    let again = ask(&mut open(&save(&s)));
+    let shown: Vec<_> = again["sections"]
+        .as_array()
+        .expect("list")
+        .iter()
+        .map(|x| (x["shown"].clone(), x["reason"].clone()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (json!(true), json!(null)),
+            (
+                json!(false),
+                json!("page-number.continues-previous-section")
+            )
+        ]
+    );
+
+    // With a first number of its own the second section shows it too.
+    run(
+        &mut s,
+        json!({"intent":"SetPageNumber","section":1,"position":"bottom_center","start":5}),
+    );
+    assert_eq!(
+        ask(&mut s)["sections"],
+        json!([look(0, true), look(1, true)])
+    );
+}

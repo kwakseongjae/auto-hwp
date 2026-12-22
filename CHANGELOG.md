@@ -38,6 +38,14 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ## [Unreleased]
 
+### 화면이 달라지는 것 (Rendering)
+
+고치지 않은 문서를 열기만 해도 그림이 달라지는 변경이다. 둘 다 본문의 자리를 건드리지 않아 쪽 나눔은 그대로다.
+
+- **머리말 · 꼬리말이 있는 HWPX 문서 (#701).** 제 글자 크기 · 글꼴 · 굵기 · 정렬로 그린다. 전에는 기본 모양으로 왼쪽에 그렸다. / HWPX documents with headers or
+  footers: drawn with their own formatting instead of the default one at the left.
+- **취소선이 걸린 글이 있는 문서 (#700).** 취소선을 그린다. / Documents with struck-out text: the line is now drawn.
+
 ### 파괴 변경 (Breaking)
 
 - **표 셀의 글 편집이 이제 거절될 수 있다 (#690).** `SetTableCell` · `SetTableCellRuns` 의 새 글이 그림 · 체크 상자 · 수식 · 각주처럼
@@ -87,6 +95,8 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ### 추가 (Added)
 
+- **`PageNumbers` — 구역마다 쪽 번호의 꼴과, 화면에 보이는지를 묻는 읽기 명령 (#701).** 보이지 않으면 까닭(`reason`)을 준다. / A read-only command: each section's page
+  number and whether our pages show it.
 - **쪽 번호 · 머리말 · 꼬리말을 넣고 바꾸고 지우는 명령 (#701).** `SetPageNumber`(위치 · 모양 · 줄표 · 시작 번호) · `RemovePageNumber` · `SetHeaderFooter` ·
   `RemoveHeaderFooter`. 구역을 적지 않으면 문서 전체다. AI 스키마에도 있다. 메뉴는 더하지 않았다. / Commands to set, replace and remove page numbers, headers and
   footers.
