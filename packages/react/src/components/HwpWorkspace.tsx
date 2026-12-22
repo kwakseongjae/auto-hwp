@@ -881,12 +881,13 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
   // Down-point of the current pointer gesture (client px) — a caret is placed only on a PLAIN CLICK
   // (movement under the drag threshold), never at the end of a marquee/drag.
   const caretDownRef = useRef<{ x: number; y: number } | null>(null);
-  // 마우스 글자 범위 선택의 소유권 협상. 살아 있는 캐럿과 같은 문단에서 시작했는지는 엔진/캐럿
+  // 마우스 글자 범위 선택의 소유권 협상. 고칠 수 있는 글 위에서 시작했는지는 엔진/캐럿
   // 컨트롤러의 비동기 hit-test가 판정한다. 판정 중 pointermove는 여기에만 쌓이고 React state를
   // 건드리지 않는다(렌더 0); false면 기존 마퀴 레인으로 즉시 강등한다.
   const textDragSeqRef = useRef(0);
   const textDragRef = useRef<{
     id: number;
+    press: PageClick;
     start: { x: number; y: number };
     owner: Promise<boolean>;
     moved: boolean;
@@ -2897,18 +2898,18 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
       caretDownRef.current = { x: c.client.x, y: c.client.y }; // 053: measure click-vs-drag on release
       dragStartClientRef.current = { x: c.client.x, y: c.client.y }; // marquee: the drag-rect anchor
       lastMarqueeClientRef.current = { x: c.client.x, y: c.client.y };
-      // 텍스트 드래그 후보는 **이미 캐럿이 살아 있고 같은 페이지**일 때뿐이다. 컨트롤러가 시작점이
-      // 그 캐럿의 같은 문단 밴드인지 최종 확인한다. 실패하면 pointermove가 기존 마퀴로 강등한다.
-      const active = editingOn && canEdit && !editorRef.current ? core.caret.get() : null;
+      // 텍스트 드래그 후보(#699 — 캐럿이 없어도). 시작점이 고칠 수 있는 글 위인지는 컨트롤러가 확인하고,
+      // 아니면 pointermove가 기존 마퀴로 강등한다. 캐럿은 실제로 끌리기 시작할 때 옮겨진다.
+      const canDragText = editingOn && canEdit && !editorRef.current && core.caret.supported;
       // Shift+클릭은 기존 clickAt(..., extend=true) 레인이 고정단을 보존한다. 여기서 drag anchor를
       // 먼저 접으면 그 고정단을 잃으므로 Shift 제스처는 텍스트 드래그 후보로 잡지 않는다.
-      if (!c.shift && active && active.rect.page === c.page) {
+      if (!c.shift && canDragText) {
         const id = ++textDragSeqRef.current;
         const owner = core.caret.beginDragAt(c.page, c.x, c.y).catch((e) => {
           onTrap(e, msg.workspace.recoveredRetry);
           return false;
         });
-        textDragRef.current = { id, start: { x: c.client.x, y: c.client.y }, owner, moved: false };
+        textDragRef.current = { id, press: c, start: { x: c.client.x, y: c.client.y }, owner, moved: false };
       } else {
         textDragSeqRef.current++;
         textDragRef.current = null;
@@ -3210,6 +3211,7 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
       const pointerSeq = ++pointerUpSeqRef.current;
       const down = caretDownRef.current;
       const movedByPoint = !!down && Math.hypot(c.client.x - down.x, c.client.y - down.y) > DRAG_THRESHOLD_PX;
+      if (td && movedByPoint) td.moved = true; // a fast drag can end before any pointermove
       const moved = td?.moved ?? movedByPoint;
       // Both values are captured synchronously, before any worker await can mutate selection/time.
       const curBeforeUp = core.selection.currentCell();
@@ -3232,6 +3234,7 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
           if (owned && stillThisRelease) {
             try {
               await core.caret.dragTo(c.page, c.x, c.y);
+              if (core.caret.get()?.kind === "body") await reflectBodyDesignAt(td.press);
             } catch (e) {
               onTrap(e, msg.workspace.recoveredRetry);
             }
@@ -3248,7 +3251,7 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
       core.caret.endDrag();
       finishPointerUp(c, movedByPoint, doubleClick, curBeforeUp, selectionSettle, pointerSeq);
     },
-    [core, enqueuePointerUp, finishPointerUp, onTrap, registerPointerUp, stopMarqueeDrag, updateMarquee, msg],
+    [core, enqueuePointerUp, finishPointerUp, onTrap, reflectBodyDesignAt, registerPointerUp, stopMarqueeDrag, updateMarquee, msg],
   );
 
   // ── issue 038: hover pre-highlight + cursor system (FG-09 + FG-06) ────────────────────────────────

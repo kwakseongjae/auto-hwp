@@ -347,6 +347,8 @@ export class BodyCaretController {
   private chain: Promise<unknown> = Promise.resolve();
   /** 마우스 글자 드래그가 이 문단을 소유하는 동안 true. 포인터 이동은 React state 없이 여기로 온다. */
   private dragging = false;
+  /** #699 — 살아 있는 캐럿 밖에서 누른 드래그의 시작 자리와 그 문단의 기하. 끌리기 전에는 아무것도 바꾸지 않는다. */
+  private pressed: { anchor: BodyCaretAnchor; boxes: CharBox[]; page: number } | null = null;
   /** `endDrag()` 뒤 늦게 돌아온 hit-test가 dragging=true를 부활시키지 못하게 하는 취소 세대. */
   private dragGeneration = 0;
   /** 현재 문단의 문자 박스 캐시 — 방향키 이동은 이걸로 즉답(엔진 왕복 0). 커밋 때 갱신된다. */
@@ -380,6 +382,7 @@ export class BodyCaretController {
     this.focusVersion++;
     this.dragGeneration++;
     this.dragging = false;
+    this.pressed = null;
     this.boxes = null;
     if (this.state) {
       this.state = null;
@@ -490,18 +493,32 @@ export class BodyCaretController {
     });
   }
 
-  /** 마우스 텍스트 드래그 시작. 현재 살아 있는 캐럿과 **같은 본문 문단 밴드**에서 시작할 때만
-   *  소유권을 얻는다. 시작점이 새 `{anchor, focus}`의 anchor가 되며 기존 범위는 접힌다. */
+  /** 마우스 텍스트 드래그 시작. 시작점이 새 `{anchor, focus}`의 anchor가 된다. 살아 있는 캐럿과 같은 문단
+   *  밴드면 기존 범위를 바로 접고, 다른 문단이면(#699 — 캐럿이 없을 때도) 누른 자리만 적어 두었다가 첫
+   *  `dragTo` 에 캐럿을 옮긴다. 문단 상자 밖(여백)에서 누르면 소유하지 않는다 — 상자 고르기의 자리다. */
   beginDragAt(page: number, x: number, y: number): Promise<boolean> {
     if (!this.supported) return Promise.resolve(false);
     const generation = ++this.dragGeneration;
     this.dragging = false;
+    this.pressed = null;
     return this.enqueue(async () => {
-      const a = this.state?.anchor;
-      if (!a || !this.boxes || page !== this.page) return false;
       const band = this.bandFor((await this.adapter.hitTest(page, x, y)) ?? null, y);
-      if (generation !== this.dragGeneration) return false;
-      if (!band || band.section !== a.section || band.block !== a.block) return false;
+      if (generation !== this.dragGeneration || !band) return false;
+      const a = this.state?.anchor;
+      if (!a || !this.boxes || page !== this.page || band.section !== a.section || band.block !== a.block) {
+        const { section, block } = band;
+        if (!this.session.canEdit({ kind: "paragraph", section, block, intent: "SetParagraphRuns" })) return false;
+        const geo = await this.resolve(page, band);
+        if (generation !== this.dragGeneration || !geo) return false;
+        // 밴드의 가로가 글보다 좁게 오는 백엔드도 있다 — 글자 상자까지 합쳐 잰다.
+        const left = Math.min(band.x, ...geo.boxes.map((b) => b.x));
+        const right = Math.max(band.x + band.w, ...geo.boxes.map((b) => b.x + b.adv));
+        if (x < left || x > right) return false;
+        const at = bodyOffsetAtPoint(geo.boxes, x, y);
+        this.pressed = { anchor: { section, block, offset: at, selAnchor: at, paraLen: geo.text.length }, boxes: geo.boxes, page };
+        this.dragging = true;
+        return true;
+      }
       const offset = bodyOffsetAtPoint(this.boxes, x, y);
       this.dragging = true;
       this.emit({ ...a, offset, selAnchor: offset });
@@ -513,7 +530,13 @@ export class BodyCaretController {
    *  밴드 밖/다른 페이지로 나가도 범위는 문단 경계 `[0, paraLen]` 안에 클램프된다. */
   dragTo(page: number, x: number, y: number): Promise<boolean> {
     return this.enqueue(async () => {
-      const a = this.state?.anchor;
+      if (this.dragging && this.pressed) {
+        this.typing.reset();
+        this.boxes = this.pressed.boxes;
+        this.page = this.pressed.page;
+      }
+      const a = this.pressed?.anchor ?? this.state?.anchor;
+      this.pressed = null;
       if (!this.dragging || !a || !this.boxes) return false;
       const offset =
         page === this.page ? bodyOffsetAtPoint(this.boxes, x, y) : page < this.page ? 0 : a.paraLen;
@@ -526,6 +549,7 @@ export class BodyCaretController {
   endDrag(): void {
     this.dragGeneration++;
     this.dragging = false;
+    this.pressed = null;
   }
 
   /** 좌우 방향키: 문단 안에서 `delta`만큼. 기하는 캐시된 박스로 즉답(엔진 왕복 없음).

@@ -95,6 +95,9 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ### 고침 (Fixed)
 
+- **커서를 두지 않고 글을 바로 끌어도 골라진다 (#699).** 커서가 없거나 다른 문단 · 다른 셀에 있어도, 고칠 수 있는 글 위에서 끌면 누른 자리부터 고른다. 누르기만 한
+  동안은 커서가 그대로고, 여백에서 시작한 끌기는 지금처럼 상자 고르기다. `core.caret.beginDragAt` 은 이제 캐럿이 없어도 `true` 를 돌려줄 수 있고, 캐럿은 첫
+  `dragTo` 에 옮긴다. / Dragging over text selects it right away, without placing the caret first.
 - **셀 안에서 표 바로 아래 줄을 누르면 그 줄에 커서가 간다 (#698).** 표만 담은 빈 문단의 눌리는 띠가 바로 아래 줄을 덮어서 커서가 윗줄로 갔다. 이제 그 띠는 표가 선
   줄이다. 줄 간격이 100 % 아래라 두 줄이 겹치면 가운데가 가까운 줄을 고른다. 커서가 그려지는 자리는 그대로다. / Clicking the line right under a table inside
   a cell puts the caret in that line.

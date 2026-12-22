@@ -201,19 +201,17 @@ export class CaretRouter {
     this.body.revalidate();
   }
 
-  /** 현재 캐럿과 같은 문단에서 시작한 마우스 드래그만 텍스트 레인이 소유한다. */
+  /** 고칠 수 있는 글 위에서 시작한 마우스 드래그를 텍스트 레인이 소유한다(#699 — 캐럿이 없어도).
+   *  캐럿은 실제로 끌리기 시작할 때 옮겨진다. 순서는 `clickAt` 과 같다: 셀 먼저, 아니면 본문 문단. */
   async beginDragAt(page: number, x: number, y: number): Promise<boolean> {
     this.endDrag();
     const generation = this.dragGeneration;
-    const kind = this.active;
-    if (!kind) return false;
-    const owned =
-      kind === "cell"
-        ? await this.cell.beginDragAt(page, x, y)
-        : await this.body.beginDragAt(page, x, y);
+    let kind: CaretKind | null = (await this.cell.beginDragAt(page, x, y)) ? "cell" : null;
     if (generation !== this.dragGeneration) return false;
-    if (owned && this.active === kind) this.dragging = kind;
-    return owned && this.active === kind;
+    if (!kind) kind = (await this.body.beginDragAt(page, x, y)) ? "body" : null;
+    if (generation !== this.dragGeneration) return false;
+    this.dragging = kind;
+    return kind !== null;
   }
 
   /** 텍스트 드래그 focus 이동. 컨트롤러가 시작 문단 경계 안으로 클램프한다. */
