@@ -123,6 +123,8 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ### 고침 (Fixed)
 
+- **다음 쪽으로 밀린 문단에서 커서가 사라지지 않는다 (#703).** 글을 치거나 Enter 를 누르다 문단이 다음 쪽으로 넘어가면 커서가 없어져 그 뒤에 친 글이 들어가지 않았다. / The caret no longer
+  disappears when the paragraph being typed moves to the next page.
 - **화면에 보이는 서식이 저장본에도 있다 (#705).** 서식 명령마다 「편집 직후 화면 = 저장하고 다시 연 화면」 을 공개 HWPX 견본 전부에서 시험한다. 그러면서 고친 것:
   - 글자 모양에 밑줄 · 취소선 · 장평 같은 요소가 없는 문서에서 새로 준 굵게 · 기울임 · 밑줄 · 취소선이 저장되지 않았다(본문 · 셀 · 머리말).
   - `SetCharFmt` · `SetCellRangeFmt` 로 서식을 바꾸면 저장본의 자간 · 장평이 문서 첫 글자 모양의 것으로 바뀔 수 있었다.

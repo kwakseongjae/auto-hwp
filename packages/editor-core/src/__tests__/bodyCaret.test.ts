@@ -269,6 +269,22 @@ describe("BodyCaretController — 클릭/이동/커밋", () => {
     expect(core.bodyCaret.get()).toBeNull();
   });
 
+  it("다음 쪽으로 밀린 문단에도 캐럿이 남는다 — 앞 쪽에는 빈 띠 조각만 남는다", async () => {
+    const moved = { ...BAND, y: 100, h: 20 };
+    let typed = false;
+    const adapter = bodyAdapter({
+      pages: 2,
+      blocks: (page: number) => (!typed ? (page === 0 ? [BAND] : []) : page === 0 ? [{ ...BAND, h: 9 }] : [moved]),
+      svg: (page: number) => (!typed ? (page === 0 ? SVG_3 : svgLine([])) : page === 0 ? svgLine([]) : SVG_3.split('y="50"').join('y="110"')),
+    });
+    const core = await coreWith(adapter);
+    await core.bodyCaret.clickAt(0, 112, 45);
+    typed = true;
+    await core.bodyCaret.toggleStyle("bold"); // 범위 없음 — 아무 일도 없다
+    expect(await core.bodyCaret.insertText("X")).toBe(true);
+    expect(core.bodyCaret.get()).toMatchObject({ rect: { page: 1 } });
+  });
+
   it("styleAtCaret은 캐럿 자리의 런 스타일을 읽는다(IME 미리보기 소스) — 읽기 전용", async () => {
     const adapter = bodyAdapter();
     const core = await coreWith(adapter);

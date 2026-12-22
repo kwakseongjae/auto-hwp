@@ -446,6 +446,16 @@ export class BodyCaretController {
     return { boxes, runs, text };
   }
 
+  /** 한 문단의 띠들 가운데 글이 온전히 놓인 것. 쪽 끝에서 다음 쪽으로 밀린 문단은 앞 쪽에 빈 띠 한 조각을 남기므로
+   *  첫 띠만 보면 안 된다 — 큰 띠부터 맞춰 본다. 글이 정말 두 쪽에 나뉘었으면 `null`. */
+  private async resolveAny(bands: { page: number; hit: BlockHit }[]): Promise<{ page: number; boxes: CharBox[]; text: string } | null> {
+    for (const { page, hit } of [...bands].sort((a, b) => b.hit.h - a.hit.h)) {
+      const geo = await this.resolve(page, hit);
+      if (geo) return { page, ...geo };
+    }
+    return null;
+  }
+
   /** 편집 가능한 **본문 문단** 밴드만 통과시킨다. 표/그림/구조 문단은 이 캐럿의 대상이 아니다.
    *  `own_hit_test`는 빈 곳을 눌러도 가장 가까운 밴드를 돌려주므로(근접 스냅), 클릭 y가 밴드 **안**일
    *  때만 캐럿을 준다 — 여백 클릭이 엉뚱한 문단에 캐럿을 남기지 않게. */
@@ -718,18 +728,13 @@ export class BodyCaretController {
    *  `offset`(고정단은 `selAnchor` ?? offset)에 세운다. 못 찾으면 **편집은 서고 캐럿만 사라진다**(018). */
   private async reanchor(section: number, block: number, offset: number, selAnchor?: number): Promise<void> {
     const from = this.state?.rect ?? { page: this.page, x: 0, top: 0, height: 1 };
-    const found = await this.reband(section, block, this.page, from);
-    if (!found) {
-      this.clear();
-      return;
-    }
-    const geo = await this.resolve(found.page, found.band);
+    const geo = await this.resolveAny(await this.reband(section, block, this.page, from));
     if (!geo) {
       this.clear();
       return;
     }
     this.boxes = geo.boxes;
-    this.page = found.page;
+    this.page = geo.page;
     const at = clampOffset(offset, geo.text.length);
     this.emit({ section, block, offset: at, selAnchor: clampOffset(selAnchor ?? at, geo.text.length), paraLen: geo.text.length });
   }
@@ -757,22 +762,23 @@ export class BodyCaretController {
     return true;
   }
 
-  /** 편집 후 문단 밴드를 다시 찾는다: 커밋으로 문단이 밀려 페이지를 옮겼을 수 있다(현재/다음/이전 순).
-   *  `blocksInRect`가 있으면 그걸로(정확), 없으면 캐럿 자리 재-히트테스트로 근사. 못 찾으면 null. */
-  private async reband(section: number, block: number, from: number, rect: CellCaretRect): Promise<{ page: number; band: BlockHit } | null> {
+  /** 편집 후 문단 밴드를 다시 찾는다: 커밋으로 문단이 밀려 페이지를 옮겼거나 두 쪽에 걸쳤을 수 있다(현재/다음/이전).
+   *  `blocksInRect`가 있으면 그걸로(정확), 없으면 캐럿 자리 재-히트테스트로 근사. */
+  private async reband(section: number, block: number, from: number, rect: CellCaretRect): Promise<{ page: number; hit: BlockHit }[]> {
     const pages = this.session.pages || from + 1;
     const order = [from, from + 1, from - 1].filter((p) => p >= 0 && p < Math.max(pages, from + 1));
-    for (const p of order) {
-      if (this.adapter.blocksInRect) {
-        const bands = await this.adapter.blocksInRect(p, 0, 0, 1e6, 1e6);
-        const b = bands.find((h) => h.section === section && h.block === block && h.kind === "paragraph");
-        if (b) return { page: p, band: b };
-      }
-      // blocksInRect가 없거나 아무것도 못 주면 캐럿 자리를 다시 찍어본다(같은 블록이면 채택).
-      const h = await this.adapter.hitTest(p, rect.x + 1, rect.top + rect.height / 2);
-      if (h && h.section === section && h.block === block && h.kind === "paragraph") return { page: p, band: h };
+    const own = (h: BlockHit | null) => !!h && h.section === section && h.block === block && h.kind === "paragraph";
+    const found: { page: number; hit: BlockHit }[] = [];
+    if (this.adapter.blocksInRect) {
+      for (const page of order) found.push(...(await this.adapter.blocksInRect(page, 0, 0, 1e6, 1e6)).filter(own).map((hit) => ({ page, hit })));
     }
-    return null;
+    if (found.length > 0) return found;
+    // blocksInRect가 없거나 아무것도 못 주면 캐럿 자리를 다시 찍어본다(같은 블록이면 채택).
+    for (const page of order) {
+      const hit = await this.adapter.hitTest(page, rect.x + 1, rect.top + rect.height / 2);
+      if (own(hit)) return [{ page, hit: hit! }];
+    }
+    return [];
   }
 
   /** 읽기 → splice → `SetParagraphRuns` 커밋 → 재앵커의 공용 레인(insertText/deleteBack).
