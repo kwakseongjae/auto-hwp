@@ -2394,8 +2394,8 @@ fn split_runs_for_range(runs: &mut Vec<Run>, start: usize, end: usize) -> Result
 ///
 /// W4.2 staged opening: the pure TEXT commits (`SetParagraphText`/`SetParagraphRuns`) no longer use
 /// this — they take [`editable_run_window`], which also admits a structural paragraph's text zone.
-/// Split/Merge stay here on purpose: they move runs ACROSS paragraph boundaries, which the zone
-/// splice has no answer for yet (the structural runs would have to be re-homed).
+/// Split and the paragraph a Merge REMOVES stay here on purpose: their structural runs would have to be
+/// re-homed. The paragraph a Merge keeps takes the text into its zone (#703).
 fn ensure_simple_para(p: &Paragraph) -> Result<()> {
     if is_simple_para(p) {
         return Ok(());
@@ -3593,14 +3593,25 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
                     sec.blocks.len()
                 )));
             }
-            // 양쪽 모두 "단순 본문 문단"일 때만 — 표/그림 블록이나 표 앵커와의 병합은 의미가 없다.
+            // 없어지는 문단은 "단순 본문 문단"이어야 한다. 남는 문단은 글 구간만 열려 있어도 된다(#703 — 구역의 첫
+            // 문단은 `<hp:secPr>` 를 품어 단순 문단이 아니다): 글을 그 구간 끝에 붙이고 구조 런은 그대로 둔다.
+            // 표/그림 블록이나 표 앵커와의 병합은 의미가 없다.
             for idx in [*block - 1, *block] {
                 let Block::Paragraph(p) = &sec.blocks[idx] else {
                     return Err(Error::Other(format!(
                         "MergeParagraph: block {idx} is not a paragraph"
                     )));
                 };
-                ensure_simple_para(p)?;
+                if idx == *block {
+                    ensure_simple_para(p)?;
+                } else {
+                    let (_, hi) = editable_run_window(p)?;
+                    if p.runs[hi..].iter().any(|r| !r.content.is_empty()) {
+                        return Err(Error::Other(
+                            "MergeParagraph: 앞 문단의 글 뒤에 그림 · 필드가 있어 합칠 수 없습니다".into(),
+                        ));
+                    }
+                }
                 if p.is_table_anchor {
                     return Err(Error::Other(
                         "MergeParagraph: 표 앵커 문단과는 병합할 수 없습니다".into(),
@@ -3626,15 +3637,18 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
             let Block::Paragraph(prev) = &mut sec.blocks[*block - 1] else {
                 unreachable!("검사됨")
             };
-            prev.runs.extend(moved);
+            let (lo, hi) = editable_run_window(prev)?;
+            let mut text = prev.runs[lo..hi].to_vec();
+            text.extend(moved);
             prev.page_number_marks.extend(moved_marks);
             // 빈 런은 내용이 없으니 정리한다(앞 문단이 빈 문단이었던 흔한 경우) — 단, 전부 비면 한 개는 남겨
             // 문단이 런 0개가 되지 않게 한다(직렬화/조판이 첫 런의 char_shape 을 읽는다).
-            if prev.runs.iter().any(|r| run_char_len(r) > 0) {
-                prev.runs.retain(|r| run_char_len(r) > 0);
+            if text.iter().any(|r| run_char_len(r) > 0) {
+                text.retain(|r| run_char_len(r) > 0);
             } else {
-                prev.runs.truncate(1);
+                text.truncate(1);
             }
+            splice_text_window(prev, lo, hi, text);
             prev.dirty.mark();
             sec.dirty.mark();
             Ok(())

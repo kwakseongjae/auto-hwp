@@ -40,7 +40,23 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ### 파괴 변경 (Breaking)
 
+- **⌘A(Ctrl+A)가 셀 전체 · 본문 전체를 고른다 (#703).** 전에는 커서가 선 문단 하나였다. 본문은 표 · 그림이나 고칠 수 없는 문단을 건너지 않고, 일부만 골랐으면 알림으로 말한다. 마이그레이션: 문단
+  하나만 고르던 동작에 기대던 호스트는 제 단축키로 막거나 바꾼다. editor-core 의 `CaretRouter.selectAll()` 은 `"all"` · `"part"` · `null`, `CellCaretController` · `BodyCaretController` 의 것은 그 범위를
+  고른다. *(EN — Breaking: ⌘A selects the whole cell, or the whole body up to the nearest table, picture or locked paragraph — it used to select one paragraph. `CaretRouter.selectAll()` resolves to
+  `"all"`, `"part"` or `null`.)*
+- **고른 글이 있는지는 `ActiveCaret.ranged` 로 본다 (#703).** 두 끝이 다른 문단이면 `offset` 과 `selAnchor` 가 같아도 고른 글이 있다. 마이그레이션: `caret.selAnchor !== caret.offset` 을
+  `caret.ranged` 로 바꾼다. 셀 · 본문 캐럿의 앵커에는 `selPara` · `selBlock` 이 늘었다(두 끝이 다른 문단일 때만). `CaretRouter.dragTo` 는 시작 셀을 벗어나면 `"cells"` 를 준다.
+  *(EN — Breaking, TypeScript: test `ActiveCaret.ranged` instead of comparing `selAnchor` with `offset`; `CaretRouter.dragTo` may resolve to `"cells"`.)*
+- **편집 정책에 여러 명령이 한 묶음으로 온다 (#703).** 문단을 건너 고른 글을 지우거나 덮어쓰면 `editable` · `onBeforeApply` 가 `SetParagraphRuns` · `DeleteBlock` · `MergeParagraph` 를 함께 본다.
+  하나라도 거절하면 아무것도 바뀌지 않는다. *(EN — Breaking: an edit across paragraphs reaches the policy as one batch of these intents.)*
 - **`Table.frame: Option<bool>` 필드가 늘었다 (#710).** 구조체 리터럴로 만드는 Rust 코드는 `None` 을 적는다. *(EN — Breaking, Rust only: new field `Table.frame`.)*
+
+### 추가 (Added)
+
+- **글자 고르기가 문단을 건넌다 (#703).** 본문의 이어진 문단들과 셀 안의 여러 줄을 끌기 · Shift+방향키 · Shift+클릭으로 고르고, 복사 · 오려 두기 · 덮어 치기 ·
+  붙여넣기 · 굵게/기울임/밑줄 · 지우기 · Enter 를 실행취소 한 번으로 한다. 셀에서 끌어 이웃 셀로 나가면 셀 고르기가 되고, 돌아오면 다시 글자 고르기다. 쪽 끝에 끌고 있으면 화면이 따라
+  내려간다. 표 · 그림 · 고칠 수 없는 문단 앞에서는 멈춘다. ⌘A(와 `selectAll()`)는 셀 안이면 그 셀 전체, 본문이면 본문 전체를 고르고, 막혀서 일부만 골랐으면 그렇게 알린다. 새 명령은 없다: 본문의 지우기는 `SetParagraphRuns` · `DeleteBlock` · `MergeParagraph` 한 묶음이다.
+  / Text selection crosses paragraphs, in the body and inside a cell; every edit on it is one undo step. Dragging into another cell selects cells.
 
 ### 고침 (Fixed)
 

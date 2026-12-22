@@ -21,7 +21,7 @@
 
 import type { EngineAdapter } from "./adapter";
 import { clampOffset } from "./caret";
-import { type RangeRect, rectsByProbe, selRange } from "./caretRange";
+import { breakRect, type RangeRect, rectsByProbe, selRange } from "./caretRange";
 import { TypingCoalescer } from "./coalesce";
 import { Emitter } from "./events";
 import { validFocusCell, type FocusCellAddress, type FocusOffset, type PrepareFocus } from "./focus";
@@ -46,8 +46,26 @@ export interface CellCaretAnchor {
    *  (focus)이라 캐럿 막대는 늘 `offset` 에 선다. 둘이 같으면 범위 없음 = 그냥 캐럿. 본문 캐럿과 **같은
    *  규약**(caretRange.ts). */
   selAnchor: number;
+  /** 고정단이 선 문단(#703). `para` 와 같으면 적지 않는다 — 그때는 `selAnchor` 만으로 범위가 정해진다. */
+  selPara?: number;
   /** The paragraph's char count — the clamp bound for caret moves. */
   paraLen: number;
+}
+
+/** 범위가 있는가. 문단이 다르면 두 오프셋이 같아도 범위다. */
+const isRanged = (a: CellCaretAnchor): boolean => a.selPara !== undefined || a.selAnchor !== a.offset;
+
+/** 셀 글 전체에서 고른 구간 `[start, end)`(범위가 없으면 둘 다 캐럿 자리). */
+function globalRange(joined: string, a: CellCaretAnchor): { start: number; end: number } {
+  return selRange(cellGlobalOffset(joined, a.selPara ?? a.para, a.selAnchor), cellGlobalOffset(joined, a.para, a.offset));
+}
+
+/** `a` 의 캐럿을 셀 글의 `focus` 자리로 옮긴 앵커 — 고정단은 `fixed` 자리(없으면 캐럿으로 접힌다). */
+function anchorAt(a: CellCaretAnchor, joined: string, focus: number, fixed = focus): CellCaretAnchor {
+  const { selPara: _, ...rest } = a;
+  const to = cellParaOffsetAt(joined, focus);
+  const from = cellParaOffsetAt(joined, fixed);
+  return { ...rest, ...to, selAnchor: from.offset, ...(from.para !== to.para ? { selPara: from.para } : {}) };
 }
 
 /** True when `path` is a nested (≥2) CellPath that must use the path commit/read lane (A2). */
@@ -71,8 +89,10 @@ function leafRowCol(hit: CellTextHit): { row: number; col: number } {
   return { row: hit.row ?? 0, col: hit.col ?? 0 };
 }
 
-function sameCellPara(a: Pick<CellCaretAnchor, "section" | "block" | "row" | "col" | "para" | "path">, hit: CellTextHit): boolean {
-  if (a.section !== hit.section || a.block !== hit.block || a.para !== hit.para) return false;
+type CellAddress = Pick<CellCaretAnchor, "section" | "block" | "row" | "col" | "path">;
+
+function sameCell(a: CellAddress, hit: CellTextHit): boolean {
+  if (a.section !== hit.section || a.block !== hit.block) return false;
   if (isNestedPath(a.path) || isNestedPath(hit.path)) {
     return isNestedPath(a.path) && isNestedPath(hit.path) && samePath(a.path, hit.path);
   }
@@ -260,15 +280,19 @@ export class CellCaretController {
   private changed = new Emitter<CellCaretState | null>();
   private chain: Promise<unknown> = Promise.resolve();
   private focusVersion = 0;
-  /** 마우스 글자 드래그가 현재 셀 문단을 소유하는 동안의 고정 주소. */
-  private dragging: Pick<CellCaretAnchor, "section" | "block" | "row" | "col" | "para" | "path"> | null = null;
+  /** 마우스 글자 드래그가 셀 하나를 소유하는 동안의 고정 주소. */
+  private dragging: CellAddress | null = null;
+  /** 가장 새 `dragTo` — 밀린 포인터 자리는 건너뛰고 마지막 자리만 푼다. */
+  private dragSeq = 0;
+  /** 드래그가 시작 셀 밖(셀 고르기)에 나가 있는 동안 true. */
+  private outside = false;
   /** #699 — 살아 있는 캐럿 밖에서 누른 드래그의 시작 자리. 끌리기 전에는 아무것도 바꾸지 않는다. */
   private pressed: CellCaretState["anchor"] | null = null;
   /** 포인터 종료 뒤 늦은 cell hit가 드래그 소유권을 되살리지 못하게 하는 취소 세대. */
   private dragGeneration = 0;
-  /** offset → caret rect 메모(현재 주소 한정 — `memoKey` 가 바뀌면 버린다). 범위 하이라이트가 오프셋을
+  /** (문단, 오프셋) → caret rect 메모(현재 셀 한정 — `memoKey` 가 바뀌면 버린다). 범위 하이라이트가 오프셋을
    *  훑어야 해서 생긴 캐시. */
-  private rectMemo = new Map<number, CellCaretRect | null>();
+  private rectMemo = new Map<string, CellCaretRect | null>();
   private memoKey = "";
   /** #369 — groups consecutive keystrokes into word-level undo steps. */
   private typing = new TypingCoalescer();
@@ -357,8 +381,8 @@ export class CellCaretController {
   }
 
   /** Resolve a PAGE-LOCAL px click to a cell caret. `null` (and a cleared caret) off any cell text.
-   *  `extend` (Shift+클릭) keeps the CURRENT 고정단 when the click lands in the SAME cell paragraph —
-   *  otherwise it starts a fresh caret (다른 셀/문단으로의 범위는 v1 밖: 커밋 대상이 하나가 아니다). */
+   *  `extend` (Shift+클릭) keeps the CURRENT 고정단 when the click lands in the SAME cell (any paragraph of
+   *  it, #703) — otherwise it starts a fresh caret (다른 셀까지는 셀 고르기의 몫이다). */
   clickAt(page: number, x: number, y: number, extend = false): Promise<CellCaretState | null> {
     if (!this.supported) return Promise.resolve(null);
     return this.enqueue(async () => {
@@ -381,7 +405,7 @@ export class CellCaretController {
         return null;
       }
       const prev = extend ? this.state?.anchor : undefined;
-      const same = prev && sameCellPara(prev, hit);
+      const same = prev && sameCell(prev, hit) ? prev : undefined;
       const offset = clampOffset(hit.offset, hit.para_len);
       const { row, col } = leafRowCol(hit);
       const anchor: CellCaretAnchor = {
@@ -391,7 +415,7 @@ export class CellCaretController {
         col,
         para: hit.para,
         offset,
-        selAnchor: same ? prev!.selAnchor : offset,
+        ...(same ? fixedEnd(same, hit.para) : { selAnchor: offset }),
         paraLen: hit.para_len,
       };
       if (isNestedPath(hit.path)) anchor.path = hit.path;
@@ -400,7 +424,7 @@ export class CellCaretController {
   }
 
   /** 마우스 텍스트 드래그 시작. 셀 글 위에서 누르면 소유한다(#699 — 캐럿이 없거나 다른 곳에 있어도).
-   *  캐럿과 같은 문단이면 범위를 그 자리로 접고, 아니면 누른 자리만 적어 둔다 — 캐럿은 첫 `dragTo` 에 옮긴다. */
+   *  캐럿과 같은 셀이면 범위를 그 자리로 접고, 아니면 누른 자리만 적어 둔다 — 캐럿은 첫 `dragTo` 에 옮긴다. */
   beginDragAt(page: number, x: number, y: number): Promise<boolean> {
     if (!this.supported) return Promise.resolve(false);
     const generation = ++this.dragGeneration;
@@ -411,44 +435,54 @@ export class CellCaretController {
       if (generation !== this.dragGeneration || !hit) return false;
       const a = this.state?.anchor;
       const offset = clampOffset(hit.offset, hit.para_len);
-      if (!a || !sameCellPara(a, hit)) {
+      if (!a || !sameCell(a, hit)) {
         const { row, col } = leafRowCol(hit);
         if (!this.session.canEdit(cellTarget(hit.section, hit.block, { row, col }, hit.path))) return false;
         if (isNestedPath(hit.path) && !this.adapter.blockRunsPath) return false; // `clickAt` 과 같은 까닭
         const path = isNestedPath(hit.path) ? { path: hit.path } : {};
-        this.dragging = { section: hit.section, block: hit.block, row, col, para: hit.para, ...path };
-        this.pressed = { ...this.dragging, offset, selAnchor: offset, paraLen: hit.para_len };
+        this.dragging = { section: hit.section, block: hit.block, row, col, ...path };
+        this.pressed = { ...this.dragging, para: hit.para, offset, selAnchor: offset, paraLen: hit.para_len };
         return true;
       }
-      this.dragging = {
-        section: a.section,
-        block: a.block,
-        row: a.row,
-        col: a.col,
-        para: a.para,
-        path: a.path,
-      };
-      await this.publish({ ...a, offset, selAnchor: offset, paraLen: hit.para_len }, hit.caret);
+      const { section, block, row, col, path } = a;
+      this.dragging = { section, block, row, col, ...(path ? { path } : {}) };
+      await this.publish({ ...this.dragging, para: hit.para, offset, selAnchor: offset, paraLen: hit.para_len }, hit.caret);
       return true;
     });
   }
 
-  /** 소유한 드래그의 focus를 옮긴다. 다른 셀/문단으로 넘어가면 마지막 유효 focus를 유지하므로
-   *  커밋 주소는 언제나 시작 셀 문단 하나에 머문다(멀티 블록 범위는 v1 밖). */
-  dragTo(page: number, x: number, y: number): Promise<boolean> {
+  /** 소유한 드래그의 focus를 옮긴다. 시작 셀의 어느 문단이든 따라가고(#703), 글이 없는 곳에서는 마지막 유효
+   *  focus를 유지한다 — 커밋 주소는 언제나 시작 셀 하나다. 같은 표의 **다른 셀**로 나가면 `"cells"` 를 주고
+   *  글자 범위를 거둔다: 그때부터는 셀 고르기이고, 시작 셀로 돌아오면 누른 자리부터 다시 글자를 고른다. */
+  dragTo(page: number, x: number, y: number): Promise<boolean | "cells"> {
+    const seq = ++this.dragSeq;
     return this.enqueue(async () => {
       const a = this.pressed ?? this.state?.anchor;
       const d = this.dragging;
       if (!a || !d) return false;
+      if (seq !== this.dragSeq) return true; // 더 새 자리가 줄에 있다
+      const hit = (await this.adapter.hitTestCellText!(page, x, y)) ?? null;
+      if (this.dragging !== d) return false; // 그 사이 끝난 드래그
+      if (this.outside && !hit) return "cells";
+      if (hit && leavesCell(d, hit)) {
+        this.outside = true;
+        this.pressed = this.pressed ?? pressedAt(a, await this.readRuns(a));
+        if (this.state) {
+          this.state = null;
+          this.changed.emit(null);
+        }
+        return "cells";
+      }
       if (this.pressed) this.typing.reset();
       this.pressed = null;
-      const hit = (await this.adapter.hitTestCellText!(page, x, y)) ?? null;
-      if (!hit || !sameCellPara(d, hit)) {
-        // 소유권은 유지하되 범위는 마지막 유효 오프셋에 클램프
+      this.outside = false;
+      if (!hit || !sameCell(d, hit)) {
         if (a !== this.state?.anchor) await this.publish(a);
         return true;
       }
-      await this.publish({ ...a, offset: clampOffset(hit.offset, a.paraLen) }, hit.caret);
+      const { selPara: _, ...rest } = a;
+      const offset = clampOffset(hit.offset, hit.para_len);
+      await this.publish({ ...rest, para: hit.para, offset, ...fixedEnd(a, hit.para), paraLen: hit.para_len }, hit.caret);
       return true;
     });
   }
@@ -458,6 +492,7 @@ export class CellCaretController {
     this.dragGeneration++;
     this.dragging = null;
     this.pressed = null;
+    this.outside = false;
   }
 
   /** Move the caret by `delta` chars within the current paragraph (arrow keys), clamped to
@@ -467,18 +502,45 @@ export class CellCaretController {
     return this.enqueue(async () => {
       const a = this.state?.anchor;
       if (!a || !this.adapter.caretRectCell) return null;
-      const { start, end } = selRange(a.selAnchor, a.offset);
-      const offset = end > start && delta !== 0 ? (delta < 0 ? start : end) : clampOffset(a.offset + delta, a.paraLen);
+      if (delta !== 0 && isRanged(a)) {
+        const joined = runsText((await this.readRuns(a)) ?? []);
+        const { start, end } = globalRange(joined, a);
+        return this.publish(anchorAt(a, joined, delta < 0 ? start : end));
+      }
+      const offset = clampOffset(a.offset + delta, a.paraLen);
       return this.publish({ ...a, offset, selAnchor: offset });
     });
   }
 
-  /** Shift+방향키 — 고정단은 그대로 두고 이동단(focus)만 옮겨 범위를 넓히거나 줄인다. */
+  /** Shift+방향키 — 고정단은 그대로 두고 이동단(focus)만 옮겨 범위를 넓히거나 줄인다. 문단 끝에서는 같은 셀의
+   *  이웃 문단으로 넘어간다(문단 구분이 한 글자다). */
   extend(delta: number): Promise<CellCaretState | null> {
     return this.enqueue(async () => {
       const a = this.state?.anchor;
       if (!a || !this.adapter.caretRectCell) return null;
-      return this.publish({ ...a, offset: clampOffset(a.offset + delta, a.paraLen) });
+      const joined = runsText((await this.readRuns(a)) ?? []);
+      const focus = cellGlobalOffset(joined, a.para, a.offset) + delta;
+      return this.publish(anchorAt(a, joined, focus, cellGlobalOffset(joined, a.selPara ?? a.para, a.selAnchor)));
+    });
+  }
+
+  /** Shift+↑/↓ — 화면의 윗줄 · 아랫줄 같은 x 까지 넓힌다. 셀의 첫 줄 · 끝 줄에서는 셀 글의 처음 · 끝까지. */
+  extendLine(delta: number): Promise<CellCaretState | null> {
+    return this.enqueue(async () => {
+      const a = this.state?.anchor;
+      const from = this.state?.rect;
+      if (!a || !from || !this.supported) return null;
+      const joined = runsText((await this.readRuns(a)) ?? []);
+      const fixed = cellGlobalOffset(joined, a.selPara ?? a.para, a.selAnchor);
+      // 줄 간격을 모르므로 조금씩 멀리 짚는다. 다른 줄에 닿은 첫 자리가 이웃 줄이다.
+      for (const k of [0.8, 1.2, 1.7, 2.3, 3]) {
+        const y = from.top + from.height * (delta < 0 ? 1 - k : k);
+        const hit = (await this.adapter.hitTestCellText!(from.page, from.x, y)) ?? null;
+        if (!hit || !sameCell(a, hit)) continue;
+        if (hit.caret.page === from.page && Math.abs(hit.caret.top - from.top) < from.height / 2) continue;
+        return this.publish(anchorAt(a, joined, cellGlobalOffset(joined, hit.para, hit.offset), fixed));
+      }
+      return this.publish(anchorAt(a, joined, delta < 0 ? 0 : joined.length, fixed));
     });
   }
 
@@ -487,7 +549,8 @@ export class CellCaretController {
     return this.enqueue(async () => {
       const a = this.state?.anchor;
       if (!a || !this.adapter.caretRectCell) return null;
-      return this.publish({ ...a, selAnchor: 0, offset: a.paraLen });
+      const { selPara: _, ...rest } = a;
+      return this.publish({ ...rest, selAnchor: 0, offset: a.paraLen });
     });
   }
 
@@ -510,7 +573,8 @@ export class CellCaretController {
         }
         target = o;
       }
-      return this.publish({ ...a, offset: target, selAnchor: target });
+      const { selPara: _, ...rest } = a;
+      return this.publish({ ...rest, offset: target, selAnchor: target });
     });
   }
 
@@ -532,11 +596,10 @@ export class CellCaretController {
     return this.enqueue(async () => {
       const a = this.state?.anchor;
       if (!a || !this.supported) return null;
-      const { start, end } = selRange(a.selAnchor, a.offset);
-      const runs = end > start ? await this.readRuns(a) : null;
+      const runs = isRanged(a) ? await this.readRuns(a) : null;
       if (!runs) return null;
-      const joined = runsText(runs);
-      return sliceRuns(runs, cellGlobalOffset(joined, a.para, start), cellGlobalOffset(joined, a.para, end));
+      const { start, end } = globalRange(runsText(runs), a);
+      return sliceRuns(runs, start, end);
     });
   }
 
@@ -544,7 +607,7 @@ export class CellCaretController {
   deleteRange(): Promise<boolean> {
     return this.enqueue(async () => {
       const a = this.state?.anchor;
-      return !!a && a.selAnchor !== a.offset && this.splice("", 0);
+      return !!a && isRanged(a) && this.splice("", 0);
     });
   }
 
@@ -554,13 +617,10 @@ export class CellCaretController {
     return this.enqueue(async () => {
       const a = this.state?.anchor;
       if (!a || !this.supported) return false;
-      const { start, end } = selRange(a.selAnchor, a.offset);
-      if (end <= start) return false;
+      if (!isRanged(a)) return false;
       const runs = await this.readRuns(a);
       if (!runs) return false;
-      const joined = runsText(runs);
-      const g0 = cellGlobalOffset(joined, a.para, start);
-      const g1 = cellGlobalOffset(joined, a.para, end);
+      const { start: g0, end: g1 } = globalRange(runsText(runs), a);
       const on = !rangeHasStyle(runs, g0, g1, key);
       const nextRuns = styleRunRange(runs, g0, g1, key, on);
       this.typing.reset();
@@ -587,26 +647,25 @@ export class CellCaretController {
   /** One `caretRectCell` probe, MEMOIZED per address — a Shift+방향키 하나가 범위 전체의 줄 하이라이트를
    *  다시 물어보므로(엔진엔 "구간 기하" 표면이 없다) 같은 오프셋을 반복해서 왕복하지 않게 한다. 커밋/주소
    *  변경/해제 때 버린다(기하가 달라지므로). */
-  private async probeRect(a: CellCaretAnchor, offset: number): Promise<CellCaretRect | null> {
-    const key = isNestedPath(a.path)
-      ? `${a.section}/${pathKey(a.path)}/${a.para}`
-      : `${a.section}/${a.block}/${a.row}/${a.col}/${a.para}`;
+  private async probeRect(a: CellCaretAnchor, offset: number, para = a.para): Promise<CellCaretRect | null> {
+    const key = isNestedPath(a.path) ? `${a.section}/${pathKey(a.path)}` : `${a.section}/${a.block}/${a.row}/${a.col}`;
     if (this.memoKey !== key) {
       this.memoKey = key;
       this.rectMemo.clear();
     }
-    if (this.rectMemo.has(offset)) return this.rectMemo.get(offset)!;
+    const at = `${para}:${offset}`;
+    if (this.rectMemo.has(at)) return this.rectMemo.get(at)!;
     const r =
       (await this.adapter.caretRectCell!(
         a.section,
         a.block,
         a.row,
         a.col,
-        a.para,
+        para,
         offset,
         isNestedPath(a.path) ? a.path : undefined,
       )) ?? null;
-    this.rectMemo.set(offset, r);
+    this.rectMemo.set(at, r);
     return r;
   }
 
@@ -632,11 +691,32 @@ export class CellCaretController {
       this.clear();
       return null;
     }
-    const { start, end } = selRange(anchor.selAnchor, anchor.offset);
-    const rects = end > start ? await rectsByProbe((o) => this.probeRect(anchor, o), start, end) : [];
+    const rects = await this.rangeRects(anchor);
     this.state = { anchor, rect: bar, rects };
     this.changed.emit(this.state);
     return this.state;
+  }
+
+  /** 고른 구간의 줄별 하이라이트. 끝까지 고른 문단에는 줄바꿈 표시를 덧붙인다(빈 줄도 골라진 것이 보이게). */
+  private async rangeRects(a: CellCaretAnchor): Promise<RangeRect[]> {
+    if (!isRanged(a)) return [];
+    if (a.selPara === undefined) {
+      const { start, end } = selRange(a.selAnchor, a.offset);
+      return rectsByProbe((o) => this.probeRect(a, o), start, end);
+    }
+    const joined = runsText((await this.readRuns(a)) ?? []);
+    const { start, end } = globalRange(joined, a);
+    const first = cellParaOffsetAt(joined, start);
+    const last = cellParaOffsetAt(joined, end);
+    const paras = joined.split("\n");
+    const out: RangeRect[] = [];
+    for (let para = first.para; para <= last.para; para++) {
+      const to = para === last.para ? last.offset : paras[para].length;
+      out.push(...(await rectsByProbe((o) => this.probeRect(a, o, para), para === first.para ? first.offset : 0, to)));
+      const tail = para < last.para ? await this.probeRect(a, to, para) : null;
+      if (tail) out.push(breakRect(tail));
+    }
+    return out;
   }
 
   /** The shared read → splice → commit → re-anchor lane behind insertText/deleteBack. 범위가 살아 있으면
@@ -647,11 +727,10 @@ export class CellCaretController {
     const runs = await this.readRuns(a);
     if (!runs) return false;
     const joined = runsText(runs);
-    const { start, end } = selRange(a.selAnchor, a.offset);
-    const ranged = end > start;
     // 범위가 있으면 그 범위를 지운다(캐럿 앞 한 글자가 아니라). 커밋 좌표는 셀 전체 텍스트의 global 오프셋.
-    const global = cellGlobalOffset(joined, a.para, ranged ? end : a.offset);
-    const delChars = ranged ? cellGlobalOffset(joined, a.para, end) - cellGlobalOffset(joined, a.para, start) : del;
+    const { start, end: global } = globalRange(joined, a);
+    const ranged = global > start;
+    const delChars = ranged ? global - start : del;
     if (delChars > 0 && global === 0) return false; // Backspace at the cell start — graceful no-op
     if (!ranged && delChars === 0 && insert.length === 0) return false;
     const nextRuns = spliceRuns(runs, global, delChars, insert);
@@ -663,13 +742,32 @@ export class CellCaretController {
     // Re-anchor in the NEW text (the splice math is pure, so this needs no second read), then
     // re-resolve the rect against the post-edit geometry (the row may have grown/wrapped).
     const nextJoined = joined.slice(0, Math.max(0, global - delChars)) + insert + joined.slice(global);
-    const at = cellParaOffsetAt(nextJoined, Math.max(0, global - delChars) + insert.length);
     this.rectMemo.clear(); // 편집으로 기하가 바뀌었다
-    const anchor: CellCaretAnchor = { ...a, para: at.para, offset: at.offset, selAnchor: at.offset, paraLen: at.paraLen };
+    const anchor = anchorAt(a, nextJoined, Math.max(0, global - delChars) + insert.length);
     // Geometry vanished (e.g. the cell left the page) → the edit stands; the caret goes away (018).
     await this.publish(anchor);
     return true;
   }
+}
+
+/** 표 안의 드래그가 시작 셀을 떠나 **같은 표의 다른 셀**에 닿았는가. 중첩 표에서 시작했으면 늘 아니다(셀 고르기는
+ *  바깥 표만 안다). 시작 셀 안의 중첩 표에 닿은 것은 떠난 것이 아니다. */
+function leavesCell(d: CellAddress, hit: CellTextHit): boolean {
+  if (isNestedPath(d.path) || hit.section !== d.section || hit.block !== d.block) return false;
+  const top = isNestedPath(hit.path) ? hit.path[0] : leafRowCol(hit);
+  return top.row !== d.row || top.col !== d.col;
+}
+
+/** 고정단은 그대로, focus 가 `para` 로 갈 때의 고정단 필드. */
+function fixedEnd(a: CellCaretAnchor, para: number): Pick<CellCaretAnchor, "selAnchor" | "selPara"> {
+  const selPara = a.selPara ?? a.para;
+  return { selAnchor: a.selAnchor, ...(selPara !== para ? { selPara } : {}) };
+}
+
+/** 고정단에 선 캐럿 — 셀 밖으로 나간 드래그가 돌아올 때 다시 시작할 자리. */
+function pressedAt(a: CellCaretAnchor, runs: RunSpec[] | null): CellCaretAnchor {
+  const joined = runsText(runs ?? []);
+  return anchorAt(a, joined, cellGlobalOffset(joined, a.selPara ?? a.para, a.selAnchor));
 }
 
 /** The #368 edit target of a caret in cell `(row, col)` (a nested leaf carries its descending path). */

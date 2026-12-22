@@ -154,6 +154,8 @@ await ws.current?.pasteText(text.replace(/\r\n?|\n/g, " "));
 
 `readSelection()` and `deleteSelection()` work on the same thing: the dragged text when a caret is alive, else the
 marked paragraphs, tables and cells. A caret without a range selects nothing.
+A dragged range runs through the lines of one cell, or through neighbouring body paragraphs; it stops at tables,
+pictures and paragraphs the edit policy locks.
 
 ```ts
 const picked = await ws.current?.readSelection(); // { text, html, parts } | null

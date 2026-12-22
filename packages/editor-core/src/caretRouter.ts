@@ -27,6 +27,8 @@ export interface ActiveCaret {
   paraLen: number;
   /** 선택 범위의 고정단(anchor) — `offset`(focus)과 같으면 범위 없음. 두 캐럿 공통 규약. */
   selAnchor: number;
+  /** 고른 글이 있는가. 두 끝이 다른 문단이면 `offset` 과 `selAnchor` 가 같아도 참이다 — 둘을 비교하지 말고 이것을 본다. */
+  ranged: boolean;
   /** 선택 범위의 줄별 하이라이트(범위가 없으면 빈 배열) — 오버레이가 ref 로 그대로 그린다. */
   rects: RangeRect[];
 }
@@ -63,6 +65,7 @@ export class CaretRouter {
           offset: s.anchor.offset,
           paraLen: s.anchor.paraLen,
           selAnchor: s.anchor.selAnchor,
+          ranged: s.anchor.selPara !== undefined || s.anchor.selAnchor !== s.anchor.offset,
           rects: s.rects,
         },
       ),
@@ -76,6 +79,7 @@ export class CaretRouter {
           offset: s.anchor.offset,
           paraLen: s.anchor.paraLen,
           selAnchor: s.anchor.selAnchor,
+          ranged: s.anchor.selBlock !== undefined || s.anchor.selAnchor !== s.anchor.offset,
           rects: s.rects,
         },
       ),
@@ -105,7 +109,7 @@ export class CaretRouter {
   }
 
   /** 클릭 해소 순서: **셀 먼저**(표 안이 우선 — 기존 053 동작 무회귀), 셀이 아니면 본문 문단.
-   *  `extend`(Shift+클릭)는 같은 문단/셀 안에서만 범위가 되고, 그 밖이면 새 캐럿이다. */
+   *  `extend`(Shift+클릭)는 같은 셀 안, 또는 이어진 본문 문단 사이에서 범위가 되고, 그 밖이면 새 캐럿이다. */
   async clickAt(page: number, x: number, y: number, extend = false): Promise<ActiveCaret | null> {
     this.focusVersion++;
     this.focusCancelVersion++;
@@ -214,8 +218,10 @@ export class CaretRouter {
     return kind !== null;
   }
 
-  /** 텍스트 드래그 focus 이동. 컨트롤러가 시작 문단 경계 안으로 클램프한다. */
-  async dragTo(page: number, x: number, y: number): Promise<boolean> {
+  /** 텍스트 드래그 focus 이동. 본문은 이웃 문단으로, 셀은 그 셀의 다른 문단으로 이어진다(#703). 표 · 그림 · 고칠 수
+   *  없는 문단 앞에서는 멈춘다. `"cells"` = 시작 셀을 벗어나 글자 범위를 거뒀다 — 호출자가 셀 고르기로 잇고
+   *  `dragTo` 를 계속 부르면, 시작 셀로 돌아왔을 때 `true` 와 함께 글자 범위가 돌아온다. */
+  async dragTo(page: number, x: number, y: number): Promise<boolean | "cells"> {
     if (this.dragging === "cell") return this.cell.dragTo(page, x, y);
     if (this.dragging === "body") return this.body.dragTo(page, x, y);
     return false;
@@ -245,12 +251,12 @@ export class CaretRouter {
     });
   }
 
-  /** Shift+↑/↓ — 줄 단위 범위 확장. **본문 캐럿 전용**(셀은 줄 개념 대신 셀 이동으로 강등되는 기존 동작).
-   *  처리했으면 true. */
+  /** Shift+↑/↓ — 줄 단위 범위 확장. 처리했으면 true. */
   async extendLine(delta: number): Promise<boolean> {
     return this.enqueueCommand(async () => {
-      if (this.active !== "body") return false;
-      await this.body.extendLine(delta);
+      if (this.active === "cell") await this.cell.extendLine(delta);
+      else if (this.active === "body") await this.body.extendLine(delta);
+      else return false;
       return true;
     });
   }

@@ -952,7 +952,8 @@ visual affinity**를 쓴다. 반면 아래 `CaretRectBody`는 주소의 canonica
 | `section` | integer | 구역 인덱스 | ● |
 | `block` | integer | **없어질** 문단의 블록 인덱스(내용이 `block-1`로 이동) | ● |
 
-살아남는 쪽(`block-1`)이 서식을 갖는다(한글 규약). `block==0`·비문단·구조 문단·표 앵커는 거부.
+살아남는 쪽(`block-1`)이 서식을 갖는다(한글 규약). `block==0`·비문단·표 앵커는 거부. 없어지는 쪽이 구조 문단이면 거부하고, 살아남는 쪽은 구역의
+첫 문단처럼 글만 고칠 수 있는 문단이어도 된다(그 글 뒤에 그림·필드가 있으면 거부).
 
 > 두 op 는 **AI 화이트리스트에 없다**(`DEFAULT_ALLOWED_INTENTS` 무변경). 캐럿 상대 오프셋은
 > 모델이 알 수 없고, 구조 저작에는 이미 `InsertParagraphAt`/`DeleteBlock`이 있다 —
