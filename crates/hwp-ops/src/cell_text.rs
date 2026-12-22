@@ -7,7 +7,7 @@
 //! sides of something visible is replaced by one new text — the edit is refused with `invalid target: …`
 //! and nothing changes.
 
-use super::{delete_run_range, resolve_caret, run_text};
+use super::{delete_run_range, resolve_caret, run_text, CellField};
 use hwp_model::prelude::*;
 
 /// A piece of new text in one char shape.
@@ -121,6 +121,76 @@ fn elements_of(p: &Paragraph) -> Vec<Elem> {
                 .map_or(fallback, |r| r.char_shape),
         })
         .collect()
+}
+
+/// Decides, over field markers in document order, which belong to a field of one of `kinds`. An end goes with
+/// the innermost open start of its id, so another field that happens to share the id keeps its markers.
+struct FieldPicker<'a> {
+    kinds: &'a [CellField],
+    open: Vec<(u32, bool)>,
+}
+
+impl FieldPicker<'_> {
+    fn picks(&mut self, name: &str, role: CellElementRole) -> bool {
+        match role {
+            CellElementRole::FieldBegin(id) => {
+                let kind = name.strip_prefix("fieldBegin:").unwrap_or_default();
+                let hit = self
+                    .kinds
+                    .iter()
+                    .any(|k| k.token().eq_ignore_ascii_case(kind));
+                self.open.push((id, hit));
+                hit
+            }
+            CellElementRole::FieldEnd(id) => self
+                .open
+                .iter()
+                .rposition(|(open, _)| *open == id)
+                .is_some_and(|i| self.open.remove(i).1),
+            _ => false,
+        }
+    }
+}
+
+/// [`Op::UnwrapCellFields`](super::Op::UnwrapCellFields) on one cell; `false` = it holds no such field.
+pub(crate) fn unwrap_fields(cell: &mut Cell, kinds: &[CellField]) -> bool {
+    let picker = || FieldPicker {
+        kinds,
+        open: Vec::new(),
+    };
+    // The same markers twice: the bytes to copy back, and the inlines that model them.
+    let (mut in_source, mut in_runs) = (picker(), picker());
+    let mut changed = false;
+    for b in &mut cell.blocks {
+        let Block::Paragraph(p) = b else { continue };
+        if p.cell_source.as_ref().is_some_and(|s| s.nested) {
+            continue;
+        }
+        let mut hit = false;
+        if let Some(src) = p.cell_source.as_mut() {
+            src.elements.retain(|e| {
+                let pick = in_source.picks(&e.name, e.role);
+                hit |= pick;
+                !pick
+            });
+        }
+        for run in &mut p.runs {
+            run.content.retain(|i| {
+                if matches!(i, Inline::Text(_)) {
+                    return true;
+                }
+                let (name, role) = element_of_inline(i);
+                let pick = in_runs.picks(&name, role);
+                hit |= pick;
+                !pick
+            });
+        }
+        if hit {
+            p.dirty.mark();
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// Whether editing this paragraph's text has to look after anything besides characters. A nested table does
@@ -686,5 +756,55 @@ pub(crate) fn line_in_mut(cell: &mut Cell, para: usize) -> Option<(&mut Paragrap
     match cell.blocks.get_mut(i)? {
         Block::Paragraph(p) => Some((p, from)),
         Block::Table(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A cell lifted from a `.hwp` has no source bytes: the fields are inlines only.
+    #[test]
+    fn unwrapping_works_on_inlines_alone_and_pairs_ends_with_their_own_start() {
+        let begin = |id, kind: &str| {
+            Inline::FieldBegin(FieldMarker {
+                id,
+                field_type: kind.into(),
+                ..Default::default()
+            })
+        };
+        let text = |t: &str| Inline::Text(t.into());
+        let mut cell = Cell {
+            blocks: vec![Block::Paragraph(Paragraph {
+                runs: vec![Run {
+                    // Two fields of the same id, one inside the other.
+                    content: vec![
+                        begin(0, "CLICK_HERE"),
+                        begin(0, "HYPERLINK"),
+                        text("주소"),
+                        Inline::FieldEnd(0),
+                        text(" 뒤"),
+                        Inline::FieldEnd(0),
+                    ],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })],
+            ..Default::default()
+        };
+        assert!(!unwrap_fields(&mut cell, &[CellField::Formula]));
+        assert!(unwrap_fields(&mut cell, &[CellField::Hyperlink]));
+        let Block::Paragraph(p) = &cell.blocks[0] else {
+            unreachable!()
+        };
+        let left: Vec<String> = p.runs[0]
+            .content
+            .iter()
+            .map(|i| match i {
+                Inline::Text(t) => t.clone(),
+                other => element_of_inline(other).0,
+            })
+            .collect();
+        assert_eq!(left, ["fieldBegin:CLICK_HERE", "주소", " 뒤", "fieldEnd"]);
     }
 }

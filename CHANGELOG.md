@@ -70,6 +70,10 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
   그 수를 `skipped`(`ReplaceResult.skipped`)로 알린다. 찾기 막대의 표시도 셀 안의 자리를 가리킨다. / Find and replace reach table cells and
   nested tables; matches that cannot be replaced are counted in `skipped`.
 
+- **`SetTableCellRuns.unwrap_fields` — 셀 글을 쓰면서 링크 · 계산식을 벗긴다 (#690).** `["hyperlink", "formula"]` 중 적은 종류만 표시를 걷고 글은
+  남긴다. 생략하면 지금처럼 모두 남긴다. Rust 크레이트: `Op::UnwrapCellFields` · `CellField` 가 늘고 `Intent::SetTableCellRuns` 에 필드가 늘었다.
+  / Optional `unwrap_fields` on `SetTableCellRuns` removes link and/or formula markers around the text being written; omitted, every field stays.
+
 ### 고침 (Fixed)
 
 - **표 셀을 고쳐도 그 셀의 그림 · 필드(링크 · 누름틀 · 계산식 · 메모) · 각주 · 책갈피 · 쪽 번호 제어 · 수식 · 도형 · 덧말 · 글자 겹침 · 양식 개체가

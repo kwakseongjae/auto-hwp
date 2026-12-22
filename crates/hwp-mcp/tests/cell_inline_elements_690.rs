@@ -5,9 +5,10 @@
 //! the saved file reopens as. The elements come from the public corpus files; the document is synthesized.
 
 use hwp_hwpx::package::Package;
-use hwp_mcp::{apply_intent, export_bytes, open_bytes, Intent, Session};
+use hwp_mcp::{apply_intent, apply_intent_json, export_bytes, open_bytes, Intent, Session};
 use hwp_model::prelude::*;
 use hwp_ops::RunSpec;
+use serde_json::{json, Value};
 use std::io::{Cursor, Write};
 
 const SKELETON: &[u8] = include_bytes!("../../../corpus/hwpx/Skeleton.hwpx");
@@ -258,6 +259,7 @@ fn set_cell(
             col,
             runs: runs(text),
             path: None,
+            unwrap_fields: None,
         },
     )
     .map(|_| ())
@@ -428,6 +430,86 @@ fn an_element_beside_blanks_stays_on_its_side_of_the_new_text() {
         );
         assert_eq!(at < text, before, "{xml}");
     }
+}
+
+/// A link or a formula around the old text is not around the new one when the write says so — and only then.
+/// Every other field, and the pictures and marks beside it, stay.
+#[test]
+fn a_cell_write_can_take_links_and_formulas_apart() {
+    let all = elements();
+    let xml_of = |name: &str| -> Vec<String> {
+        let e = all.iter().find(|e| e.name == name).unwrap();
+        e.pieces
+            .iter()
+            .filter_map(|p| match p {
+                Piece::Xml(x) => Some(x.clone()),
+                Piece::Text(_) => None,
+            })
+            .collect()
+    };
+    let run = |inner: &str| format!(r#"<hp:run charPrIDRef="1">{inner}</hp:run>"#);
+    let wrap = |name: &str, text: &str| {
+        let x = xml_of(name);
+        format!("{}<hp:t>{text}</hp:t>{}", x[0], x[1])
+    };
+    let check = xml_of("checkBtn").remove(0);
+    // A link, a click-here field with a formula inside it, and a check box.
+    let click = xml_of("click-here");
+    let body = para(1, &run(&wrap("hyperlink", "옛 주소")))
+        + &para(
+            2,
+            &run(&format!(
+                "{}{}{}",
+                click[0],
+                wrap("formula", "10"),
+                click[1]
+            )),
+        )
+        + &para(3, &run(&format!("{check}<hp:t>동의</hp:t>")));
+    let bytes = document(&body);
+    let write = |fields: Value| {
+        let mut s = open(&bytes);
+        let mut intent = json!({"intent":"SetTableCellRuns","section":0,"index":table_at(&s),"row":0,"col":0,"runs":[{"text":"새 주소\n20\n동의함"}]});
+        if !fields.is_null() {
+            intent["unwrap_fields"] = fields;
+        }
+        let out = apply_intent_json(&mut s, &intent).map(|_| ());
+        (s, out)
+    };
+    let kept = |s: &Session, name: &str| {
+        let saved = export_bytes(s).expect("save");
+        assert_reopens_same(s, &saved, name);
+        let xml = section0(&saved);
+        let n: Vec<usize> = xml_of(name)
+            .iter()
+            .map(|x| xml.matches(&strip_lineseg(x)).count())
+            .collect();
+        assert!(
+            n.iter().all(|c| *c == n[0]),
+            "{name}: half a field {n:?} — {xml}"
+        );
+        n[0] == 1
+    };
+    for (fields, link, formula) in [
+        (Value::Null, true, true),
+        (json!([]), true, true),
+        (json!(["hyperlink"]), false, true),
+        (json!(["formula"]), true, false),
+        (json!(["hyperlink", "formula"]), false, false),
+    ] {
+        let (mut s, out) = write(fields.clone());
+        out.unwrap_or_else(|e| panic!("{fields}: {e}"));
+        assert_eq!(cell_text(&s, 0, 0), "새 주소\n20\n동의함");
+        assert_eq!(kept(&s, "hyperlink"), link, "{fields}");
+        assert_eq!(kept(&s, "formula"), formula, "{fields}");
+        assert!(kept(&s, "click-here") && kept(&s, "checkBtn"), "{fields}");
+        // One undo step brings back both the text and the fields.
+        apply_intent(&mut s, Intent::Undo).expect("undo");
+        assert_eq!(cell_text(&s, 0, 0), "옛 주소\n10\n동의");
+        assert!(kept(&s, "hyperlink") && kept(&s, "formula"));
+    }
+    let (_, out) = write(json!(["bookmark"]));
+    assert!(out.is_err(), "a field kind it does not know is an error");
 }
 
 /// The way to take an element OUT of a cell (a form's sample picture): delete the paragraph that holds it.

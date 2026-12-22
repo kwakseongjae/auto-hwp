@@ -124,6 +124,7 @@ fn rewritten_cell_lines_take_the_shape_of_the_old_paragraph_in_the_same_slot() {
                 ..Default::default()
             }],
             path: None,
+            unwrap_fields: None,
         },
     )
     .expect("칸 다시 쓰기");

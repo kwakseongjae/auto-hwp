@@ -6,7 +6,7 @@ export const STRUCTURAL_ALLOWED_INTENTS: readonly string[] = Object.freeze(["Set
 
 export const descriptions: Record<string, string> = {
   "SetTableCell": "# SetTableCell — replace a cell with a single plain run\n  { \"intent\": \"SetTableCell\", \"section\": uint, \"index\": uint, \"row\": uint, \"col\": uint, \"text\": string }",
-  "SetTableCellRuns": "# SetTableCellRuns — replace a cell with styled runs. For a nested leaf use a full descending path (outer to inner)\n  { \"intent\": \"SetTableCellRuns\", \"section\": uint, \"index\": uint, \"path\"?: CellStep[]|null, \"row\": uint, \"col\": uint, \"runs\": RunSpec[] }",
+  "SetTableCellRuns": "# SetTableCellRuns — replace a cell with styled runs. For a nested leaf use a full descending path (outer to inner)\n  { \"intent\": \"SetTableCellRuns\", \"section\": uint, \"index\": uint, \"path\"?: CellStep[]|null, \"row\": uint, \"col\": uint, \"runs\": RunSpec[], \"unwrap_fields\"?: CellField[]|null }",
   "SetParagraphText": "# SetParagraphText — replace a simple paragraph's text\n  { \"intent\": \"SetParagraphText\", \"section\": uint, \"block\": uint, \"text\": string }",
   "SetCellRangeShade": "# SetCellRangeShade — fill an inclusive rectangle, null clears the background\n  { \"intent\": \"SetCellRangeShade\", \"section\": uint, \"index\": uint, \"r0\": uint, \"c0\": uint, \"r1\": uint, \"c1\": uint, \"shade\"?: string|null }",
   "SetCellRangeFmt": "# SetCellRangeFmt — patch character formatting and alignment over an inclusive rectangle\n  { \"intent\": \"SetCellRangeFmt\", \"section\": uint, \"index\": uint, \"r0\": uint, \"c0\": uint, \"r1\": uint, \"c1\": uint, \"align\"?: \"left\"|\"center\"|\"right\"|\"justify\"|\"distribute\"|\"distribute_space\"|null, \"bold\"?: boolean|null, \"color\"?: string|null, \"font\"?: string|null, \"italic\"?: boolean|null, \"size_pt\"?: number|null }",
@@ -48,6 +48,7 @@ export const shapes: Record<string, string> = {
   "Precondition": "{ \"expect\"?: Expected|null, \"revision\"?: uint|null, \"target_id\"?: string|null }",
   "CellStep": "{ \"block\": uint, \"row\": uint, \"col\": uint }",
   "RunSpec": "{ \"bold\"?: boolean|null, \"color\"?: string|null, \"font\"?: string|null, \"highlight\"?: string|null, \"italic\"?: boolean|null, \"size_pt\"?: number|null, \"strike\"?: boolean|null, \"text\"?: string, \"underline\"?: boolean|null }",
+  "CellField": "\"hyperlink\"|\"formula\"",
   "TableBorderSpec": "{ \"color\"?: string|null, \"type\"?: \"solid\"|\"dash\"|\"dot\"|\"double\"|\"none\"|null, \"width_mm\"?: number|null }",
   "CellSpec": "{ \"bold\"?: boolean, \"col_span\"?: positive int, \"row_span\"?: positive int, \"shade\"?: string|null, \"text\"?: string }",
   "ParaSpec": "{ \"align\"?: \"left\"|\"center\"|\"right\"|\"justify\"|\"distribute\"|\"distribute_space\"|null, \"indent_pt\"?: number|null, \"line_spacing_pct\"?: positive int|null, \"margin_left_pt\"?: number|null, \"margin_right_pt\"?: number|null, \"space_after_pt\"?: number|null, \"space_before_pt\"?: number|null, \"style\"?: string|null }",
@@ -85,6 +86,7 @@ const checkRunSpec = c.object({
     "text": c.string,
     "underline": c.nullable(c.boolean)
   }, []);
+const checkCellField = c.oneOf(["hyperlink","formula"]);
 const checkTableBorderSpec = c.object({
     "color": c.nullable(c.string),
     "type": c.nullable(c.string),
@@ -146,7 +148,8 @@ export const validators: Record<string, c.Check> = {
     "col": c.integer(0, 4294967295),
     "intent_version": c.integer(0, 0),
     "precondition": c.nullable(checkPrecondition),
-    "runs": c.array(checkRunSpec)
+    "runs": c.array(checkRunSpec),
+    "unwrap_fields": c.nullable(c.array(checkCellField))
   }, ["col","index","intent","row","runs","section"]),
   SetParagraphText: c.object({
     "intent": c.oneOf(["SetParagraphText"]),

@@ -25,6 +25,14 @@
       "title": "483 — a top-level block address `(section, block)` on the wire (`InsertParagraphAt.para_like`).",
       "type": "object"
     },
+    "CellField": {
+      "description": "A kind of field a cell write can take apart ([`Op::UnwrapCellFields`]).",
+      "enum": [
+        "hyperlink",
+        "formula"
+      ],
+      "type": "string"
+    },
     "CellSpec": {
       "additionalProperties": false,
       "description": "One cell of an `AppendRichTable`. `col_span`/`row_span` default to 1.\n\n`Deserialize` (issue 051): the wire shape carried inside the `InsertTableAt` Intent's `rows` grid. `#[serde(default)]` lets a cell omit any field (`{}` = an empty plain cell); `deny_unknown_fields` rejects a misspelled cell key (e.g. `colspan`) instead of silently dropping a span — mirroring `RunSpec`'s contract.",
@@ -2082,6 +2090,18 @@
           "maximum": 4294967295,
           "minimum": 0.0,
           "type": "integer"
+        },
+        "unwrap_fields": {
+          "default": null,
+          "description": "so the new text is neither a link to the old address nor a formula's result. Absent = every field stays around the text, like every other element of the cell.",
+          "items": {
+            "$ref": "#/definitions/CellField"
+          },
+          "title": "690 — fields to take apart in this cell with the write (`hyperlink` · `formula`): their markers go,",
+          "type": [
+            "array",
+            "null"
+          ]
         }
       },
       "required": [

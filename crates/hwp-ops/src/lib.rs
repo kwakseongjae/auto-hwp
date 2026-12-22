@@ -274,6 +274,13 @@ pub enum Op {
         path: Vec<CellStep>,
         runs: Vec<RunSpec>,
     },
+    /// #690 — take the markers of the fields in `kinds` out of the cell at `path`; the text inside them stays,
+    /// as plain text. Text boxes in the cell are left alone. Nothing of that kind there = no change.
+    UnwrapCellFields {
+        section: usize,
+        path: Vec<CellStep>,
+        kinds: Vec<CellField>,
+    },
     /// #692 — replace `len` characters at `start` of line `para` of the cell at `path` with `text`, in the
     /// format of the first replaced character. Lines count as the cell caret counts them: a paragraph end
     /// and a forced line break both end one. Every other run and every element of the paragraph stays;
@@ -473,6 +480,28 @@ pub struct CellStep {
     pub block: usize,
     pub row: usize,
     pub col: usize,
+}
+
+/// A kind of field a cell write can take apart ([`Op::UnwrapCellFields`]).
+#[cfg_attr(feature = "intent-schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CellField {
+    // (Plain comments: a doc comment per variant turns the JSON schema's `enum` into a `oneOf`.)
+    // A link: new text written into it would lead to the old address.
+    Hyperlink,
+    // A table formula: a value written into it is a result 한/글 may compute again.
+    Formula,
+}
+
+impl CellField {
+    /// OWPML `<hp:fieldBegin type>`.
+    fn token(self) -> &'static str {
+        match self {
+            CellField::Hyperlink => "HYPERLINK",
+            CellField::Formula => "FORMULA",
+        }
+    }
 }
 
 /// #483 — a top-level block address `(section, block)` on the wire (`InsertParagraphAt.para_like`).
@@ -3060,6 +3089,17 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
             // The nested-table twin (issue 064 Tier-2): walk `path` to the LEAF cell and rebuild it with
             // the SAME non-destructive logic as SetTableCell (a length-1 path is identical to it).
             set_cell_runs_by_path(doc, *section, path, runs)
+        }
+        Op::UnwrapCellFields { section, path, kinds } => {
+            let cell = resolve_cell_mut(doc, *section, path).ok_or_else(|| {
+                Error::Other(format!(
+                    "invalid target: UnwrapCellFields: no active cell at path {path:?}"
+                ))
+            })?;
+            if cell_text::unwrap_fields(cell, kinds) {
+                section_mut(doc, *section)?.dirty.mark();
+            }
+            Ok(())
         }
         Op::ReplaceCellText { section, path, para, start, len, text } => {
             let (p, from) = resolve_cell_mut(doc, *section, path)

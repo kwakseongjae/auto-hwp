@@ -741,6 +741,10 @@ visual affinity**를 쓴다. 반면 아래 `CaretRectBody`는 주소의 canonica
 요소와 강제 줄 나눔은 제자리를 지키고 그 문단은 제 모양을 지킨다. 요소만 든 문단은 줄이 모자라면 건너뛴다. 눈에 보이는 요소의 앞뒤 글을
 한꺼번에 바꾸면 `invalid target` 으로 거절한다 — 한쪽씩 바꾼다.
 
+**필드 벗기기 — `unwrap_fields` (선택 · #690).** 셀에 링크나 계산식이 있으면 새 글도 그 안에 들어간다(링크는 옛 주소로 이어지고, 계산식은
+한/글이 다시 셈할 수 있다). `"unwrap_fields": ["hyperlink", "formula"]` 처럼 적은 종류의 필드는 이 쓰기와 함께 표시를 걷고 글만 남긴다.
+생략하거나 빈 배열이면 모두 남긴다. 누름틀 · 메모 같은 다른 필드와 그림 · 체크 상자는 어느 쪽이든 남는다. 되돌리기는 한 번이다.
+
 #### `SetParagraphRuns` — 단순 문단을 **스타일 run**으로 교체(1 undo 단위)
 ```json
 { "intent": "SetParagraphRuns", "section": 0, "block": 0, "runs": [{"text": "굵게", "bold": true}] }

@@ -364,6 +364,7 @@ fn set_cell(s: &mut Session, path: &[CellStep], text: &str) {
                 ..Default::default()
             }],
             path: (path.len() >= 2).then(|| path.to_vec()),
+            unwrap_fields: None,
         },
     )
     .expect("SetTableCellRuns applies");

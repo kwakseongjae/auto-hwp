@@ -1636,6 +1636,11 @@ pub enum Intent {
         runs: Vec<hwp_ops::RunSpec>,
         #[serde(default)]
         path: Option<Vec<hwp_ops::CellStep>>,
+        /// #690 — fields to take apart in this cell with the write (`hyperlink` · `formula`): their markers go,
+        /// so the new text is neither a link to the old address nor a formula's result. Absent = every
+        /// field stays around the text, like every other element of the cell.
+        #[serde(default)]
+        unwrap_fields: Option<Vec<hwp_ops::CellField>>,
     },
     /// The WYSIWYG commit for a paragraph — replace it with STYLED runs (`SetParagraphRuns`).
     SetParagraphRuns {
@@ -3591,26 +3596,33 @@ fn apply_at_revision(
             col,
             runs,
             path,
+            unwrap_fields,
         } => {
             let doc = session.doc.as_mut().ok_or("no document open")?;
             // A NESTED leaf (path ≥ 2 levels) → walk the CellPath; else the flat quad drives the plain
             // op unchanged (issue 064 Tier-2). A length-1 path is equivalent to the flat quad, so it
             // takes the same back-compat route.
-            let op = match path {
-                Some(p) if p.len() >= 2 => hwp_ops::Op::SetTableCellPath {
-                    section,
-                    path: p,
-                    runs,
-                },
-                _ => hwp_ops::Op::SetTableCell {
-                    section,
-                    index,
+            let path = path.filter(|p| p.len() >= 2).unwrap_or_else(|| {
+                vec![hwp_ops::CellStep {
+                    block: index,
                     row,
                     col,
-                    runs,
-                },
-            };
-            doc.do_op(&op).map_err(|e| e.to_string())?;
+                }]
+            });
+            let mut ops = Vec::new();
+            if let Some(kinds) = unwrap_fields.filter(|k| !k.is_empty()) {
+                ops.push(hwp_ops::Op::UnwrapCellFields {
+                    section,
+                    path: path.clone(),
+                    kinds,
+                });
+            }
+            ops.push(hwp_ops::Op::SetTableCellPath {
+                section,
+                path,
+                runs,
+            });
+            doc.do_ops(&ops).map_err(|e| e.to_string())?; // one undo unit
             let pages = page_count_u32(session).unwrap_or(0);
             Ok(Outcome::Edited { pages })
         }

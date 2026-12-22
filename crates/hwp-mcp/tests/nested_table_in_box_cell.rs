@@ -211,6 +211,7 @@ fn box_cell_text_edits_never_duplicate_the_nested_table() {
         col: 0,
         runs: runs(json),
         path: None,
+        unwrap_fields: None,
     };
     let set_cell = |text: &str| Intent::SetTableCell {
         section: 0,

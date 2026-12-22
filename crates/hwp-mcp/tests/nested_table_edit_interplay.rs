@@ -274,6 +274,7 @@ fn nested_cell_edit_then_outer_col_widths_survives() {
                         col: 0,
                     },
                 ]),
+                unwrap_fields: None,
             },
             Intent::SetTableColWidths {
                 section: 0,
@@ -339,6 +340,7 @@ fn nested_cell_edit_then_outer_row_heights_survives() {
                         col: 0,
                     },
                 ]),
+                unwrap_fields: None,
             },
             Intent::SetTableRowHeights {
                 section: 0,
@@ -399,6 +401,7 @@ fn nested_cell_edit_then_outer_delete_row_reflects_both() {
                         col: 0,
                     },
                 ]),
+                unwrap_fields: None,
             },
             Intent::TableDeleteRows {
                 section: 0,
@@ -523,6 +526,7 @@ fn outer_cell_char_fmt_and_nested_cell_edit_both_survive() {
                         col: 0,
                     },
                 ]),
+                unwrap_fields: None,
             },
         ],
     );
@@ -577,6 +581,7 @@ fn outer_cell_char_fmt_and_nested_cell_edit_both_survive() {
                         col: 0,
                     },
                 ]),
+                unwrap_fields: None,
             },
         ],
     );
