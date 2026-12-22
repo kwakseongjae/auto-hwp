@@ -643,19 +643,14 @@ fn set_per_script_child(s: &str, child: &str, vals: &[String; 7]) -> String {
     const ATTRS: [&str; 7] = [
         "hangul", "latin", "hanja", "japanese", "other", "symbol", "user",
     ];
-    let open = format!("<hh:{child}");
-    let Some(p) = s.find(&open) else {
-        return s.to_string();
+    let mut tag = match child_span(s, child) {
+        Some((start, end)) => s[start..end].to_string(),
+        None => format!("<hh:{child}/>"),
     };
-    let Some(rel) = s[p..].find("/>") else {
-        return s.to_string();
-    };
-    let end = p + rel + 2;
-    let mut tag = s[p..end].to_string();
-    for (i, attr) in ATTRS.iter().enumerate() {
-        tag = set_attr(&tag, attr, &vals[i]);
+    for (attr, val) in ATTRS.iter().zip(vals) {
+        tag = set_open_attr(&tag, attr, val);
     }
-    format!("{}{}{}", &s[..p], tag, &s[end..])
+    put_child(s, child, Some(&tag))
 }
 
 /// Set `type`/`width`/`color` on the `<hh:{child} …/>` element inside a borderFill clone. No-op if
@@ -736,9 +731,100 @@ pub fn max_pool_id(header: &str, container: &str) -> u64 {
     max
 }
 
+/// The children of `<hh:charPr>` in the order Hangul writes them.
+const CHAR_PR_CHILDREN: [&str; 15] = [
+    "fontRef",
+    "ratio",
+    "spacing",
+    "relSz",
+    "offset",
+    "italic",
+    "bold",
+    "underline",
+    "strikeout",
+    "supscript",
+    "subscript",
+    "outline",
+    "shadow",
+    "emboss",
+    "engrave",
+];
+
+/// Byte range of the `<hh:{name} …/>` child (or `<hh:{name}>…</hh:{name}>`) of an element.
+fn child_span(elem: &str, name: &str) -> Option<(usize, usize)> {
+    let open = format!("<hh:{name}");
+    let start = elem.match_indices(&open).map(|(at, _)| at).find(|at| {
+        elem[at + open.len()..].starts_with(|c: char| c == '/' || c == '>' || c.is_whitespace())
+    })?;
+    let gt = start + elem[start..].find('>')?;
+    if elem[..gt].ends_with('/') {
+        return Some((start, gt + 1));
+    }
+    let close = format!("</hh:{name}>");
+    Some((start, gt + elem[gt..].find(&close)? + close.len()))
+}
+
+/// A `<hh:charPr>` with its `name` child replaced by `xml` — or put in at its own place when the element
+/// has none (#705: a document may leave out every child but the ones it needs) — or taken out.
+fn put_child(elem: &str, name: &str, xml: Option<&str>) -> String {
+    let mut s = elem.to_string();
+    if let Some((start, end)) = child_span(&s, name) {
+        s.replace_range(start..end, xml.unwrap_or(""));
+        return s;
+    }
+    let Some(xml) = xml else { return s };
+    if let Some(open) = s.strip_suffix("/>").filter(|open| !open.contains('>')) {
+        s = format!("{open}></hh:charPr>");
+    }
+    let place = CHAR_PR_CHILDREN.iter().position(|c| *c == name);
+    let at = CHAR_PR_CHILDREN[place.map_or(CHAR_PR_CHILDREN.len(), |i| i + 1)..]
+        .iter()
+        .find_map(|later| child_span(&s, later))
+        .map(|(start, _)| start)
+        .or_else(|| s.rfind("</hh:charPr>"));
+    if let Some(at) = at {
+        s.insert_str(at, xml);
+    }
+    s
+}
+
+/// Turn a mark that is a child with a kind attribute on or off: 밑줄 `type`, 취소선 `shape`.
+fn set_line_mark(elem: &str, name: &str, attr: &str, kind: Option<&str>) -> String {
+    let value = kind.unwrap_or("NONE");
+    match (child_span(elem, name), kind) {
+        (Some((start, end)), _) => {
+            let tag = set_open_attr(&elem[start..end], attr, value);
+            format!("{}{tag}{}", &elem[..start], &elem[end..])
+        }
+        (None, None) => elem.to_string(),
+        (None, Some(_)) => {
+            let line = if name == "underline" {
+                r#" shape="SOLID""#
+            } else {
+                ""
+            };
+            let xml = format!(r##"<hh:{name} {attr}="{value}"{line} color="#000000"/>"##);
+            put_child(elem, name, Some(&xml))
+        }
+    }
+}
+
+/// Set an attribute of the element's own open tag, adding it when it is not there.
+fn set_open_attr(elem: &str, name: &str, value: &str) -> String {
+    let Some(gt) = elem.find('>') else {
+        return elem.to_string();
+    };
+    let (open, rest) = elem.split_at(gt);
+    let pat = format!(" {name}=\"");
+    if open.contains(&pat) {
+        return format!("{}{rest}", set_attr(open, &pat[..pat.len() - 2], value));
+    }
+    let (open, slash) = open.strip_suffix('/').map_or((open, ""), |o| (o, "/"));
+    format!("{} {name}=\"{value}\"{slash}{rest}", open.trim_end())
+}
+
 /// Synthesize a `<hh:charPr>` for `shape` by cloning `base` (the default charPr) and patching only
-/// the overridden fields. Bold/italic are inserted as markers before `<hh:underline>` (their schema
-/// position). A `CharShape` that `is_default()` should never reach here (caller reuses the default).
+/// the overridden fields; a child the base leaves out is written at its place ([`put_child`]). A `CharShape` that `is_default()` should never reach here (caller reuses the default).
 pub fn synthesize_char_pr(
     base: &str,
     new_id: u64,
@@ -759,80 +845,50 @@ pub fn synthesize_char_pr(
     ] {
         s = s.replace(marker, "");
     }
-    if let Some(p) = s.find("<hh:underline") {
-        let seg = set_attr(&s[p..], "type", "NONE");
-        s = format!("{}{}", &s[..p], seg);
-    }
-    if let Some(p) = s.find("<hh:strikeout") {
-        let seg = set_attr(&s[p..], "shape", "NONE");
-        s = format!("{}{}", &s[..p], seg);
-    }
+    s = set_line_mark(&s, "underline", "type", shape.underline.then_some("BOTTOM"));
+    s = set_line_mark(&s, "strikeout", "shape", shape.strikeout.then_some("SOLID"));
     // Replace the cloned <hh:fontRef …/> with the interned font's reference, if a font was requested.
-    if let Some(fr) = fontref {
-        if let Some(p) = s.find("<hh:fontRef") {
-            if let Some(rel) = s[p..].find("/>") {
-                s = format!("{}{}{}", &s[..p], fr, &s[p + rel + 2..]);
-            }
-        }
+    if fontref.is_some() {
+        s = put_child(&s, "fontRef", fontref);
     }
     if shape.height != 0 {
-        s = set_attr(&s, "height", &shape.height.to_string());
+        s = set_open_attr(&s, "height", &shape.height.to_string());
     }
     // 장평/자간 (fidelity #8/#9's EMIT half — the .hwp lift already captures them; 054's round-trip
     // page-preservation needs them re-emitted): dense gov-doc tables compress text to ratio 90–98 /
     // spacing −5…−12, and dropping these over-wraps cell text on reopen → extra pages. A 0 ratio
     // slot means "uncaptured" → the neutral 100 (base value); spacing 0 is itself neutral.
-    if shape.ratio.0.iter().any(|&r| r != 0) {
-        let vals: [String; 7] = std::array::from_fn(|i| {
-            if shape.ratio.0[i] == 0 {
-                "100".into()
-            } else {
-                shape.ratio.0[i].to_string()
-            }
-        });
-        s = set_per_script_child(&s, "ratio", &vals);
-    }
-    if shape.spacing.0.iter().any(|&v| v != 0) {
-        let vals: [String; 7] = std::array::from_fn(|i| shape.spacing.0[i].to_string());
-        s = set_per_script_child(&s, "spacing", &vals);
+    // 장평 · 자간 · 상대 크기 · 글자 위치, always the shape's own: a base that is narrowed or tightened (the header's
+    // first charPr need not be plain) must not leak into a shape that is neither (#705). A 0 ratio slot means
+    // "uncaptured" → the neutral 100. A neutral row the base does not have is left out.
+    let percent = |v: [u8; 7]| v.map(|v| if v == 0 { 100 } else { i32::from(v) });
+    let signed = |v: [i8; 7]| v.map(i32::from);
+    for (child, vals, neutral) in [
+        ("ratio", percent(shape.ratio.0), 100),
+        ("spacing", signed(shape.spacing.0), 0),
+        ("relSz", percent(shape.rel_size.0), 100),
+        ("offset", signed(shape.offset.0), 0),
+    ] {
+        if vals.iter().any(|v| *v != neutral) || child_span(&s, child).is_some() {
+            s = set_per_script_child(&s, child, &vals.map(|v| v.to_string()));
+        }
     }
     // Always the shape's own color — `base` may be a blue/red guidance charPr (#340).
-    s = set_attr(&s, "textColor", &shape.text_color.to_hex());
+    s = set_open_attr(&s, "textColor", &shape.text_color.to_hex());
     if shape.shade_color != Color::default() {
-        s = set_attr(&s, "shadeColor", &shape.shade_color.to_hex());
+        s = set_open_attr(&s, "shadeColor", &shape.shade_color.to_hex());
     }
-    // italic then bold, immediately before <hh:underline> — the schema order is
-    // fontRef,ratio,spacing,relSz,offset,[italic],[bold],underline,… (italic precedes bold).
-    let mut markers = String::new();
     if shape.italic {
-        markers.push_str("<hh:italic/>");
+        s = put_child(&s, "italic", Some("<hh:italic/>"));
     }
     if shape.bold {
-        markers.push_str("<hh:bold/>");
+        s = put_child(&s, "bold", Some("<hh:bold/>"));
     }
-    if !markers.is_empty() {
-        s = s.replacen("<hh:underline", &format!("{markers}<hh:underline"), 1);
-    }
-    if shape.underline {
-        s = s.replacen(
-            "<hh:underline type=\"NONE\"",
-            "<hh:underline type=\"BOTTOM\"",
-            1,
-        );
-    }
-    if shape.strikeout {
-        s = s.replacen(
-            "<hh:strikeout shape=\"NONE\"",
-            "<hh:strikeout shape=\"SOLID\"",
-            1,
-        );
-    }
-    // sub/superscript markers sit AFTER <hh:strikeout>, before <hh:outline> (schema order; verified
-    // against real Hancom charPrs). Mutually exclusive — superscript wins if both are set.
+    // Mutually exclusive — superscript wins if both are set.
     if shape.superscript {
-        s = s.replacen("<hh:outline", "<hh:supscript/><hh:outline", 1);
+        s = put_child(&s, "supscript", Some("<hh:supscript/>"));
     } else if shape.subscript {
-        s = s.replacen("<hh:outline", "<hh:subscript/><hh:outline", 1);
+        s = put_child(&s, "subscript", Some("<hh:subscript/>"));
     }
     s
 }
@@ -1404,10 +1460,10 @@ pub fn derive_char_pr(
 ) -> String {
     let mut s = set_attr(root_xml, "id", &new_id.to_string());
     if shape.height != root.height {
-        s = set_attr(&s, "height", &shape.height.to_string());
+        s = set_open_attr(&s, "height", &shape.height.to_string());
     }
     if shape.text_color != root.text_color {
-        s = set_attr(&s, "textColor", &shape.text_color.to_hex());
+        s = set_open_attr(&s, "textColor", &shape.text_color.to_hex());
     }
     if shape.shade_color != root.shade_color {
         let v = if shape.shade_color == Color::default() {
@@ -1415,40 +1471,22 @@ pub fn derive_char_pr(
         } else {
             shape.shade_color.to_hex()
         };
-        s = set_attr(&s, "shadeColor", &v);
+        s = set_open_attr(&s, "shadeColor", &v);
     }
-    if let Some(fr) = fontref {
-        if let Some(p) = s.find("<hh:fontRef") {
-            if let Some(rel) = s[p..].find("/>") {
-                s = format!("{}{}{}", &s[..p], fr, &s[p + rel + 2..]);
-            }
-        }
+    if fontref.is_some() {
+        s = put_child(&s, "fontRef", fontref);
     }
-    if shape.bold != root.bold || shape.italic != root.italic {
-        // italic then bold, immediately before <hh:underline> (schema order, as synthesize_char_pr).
-        s = s.replace("<hh:italic/>", "").replace("<hh:bold/>", "");
-        let mut markers = String::new();
-        if shape.italic {
-            markers.push_str("<hh:italic/>");
-        }
-        if shape.bold {
-            markers.push_str("<hh:bold/>");
-        }
-        if !markers.is_empty() {
-            s = s.replacen("<hh:underline", &format!("{markers}<hh:underline"), 1);
-        }
+    if shape.italic != root.italic {
+        s = put_child(&s, "italic", shape.italic.then_some("<hh:italic/>"));
+    }
+    if shape.bold != root.bold {
+        s = put_child(&s, "bold", shape.bold.then_some("<hh:bold/>"));
     }
     if shape.underline != root.underline {
-        if let Some(p) = s.find("<hh:underline") {
-            let ty = if shape.underline { "BOTTOM" } else { "NONE" };
-            s = format!("{}{}", &s[..p], set_attr(&s[p..], "type", ty));
-        }
+        s = set_line_mark(&s, "underline", "type", shape.underline.then_some("BOTTOM"));
     }
     if shape.strikeout != root.strikeout {
-        if let Some(p) = s.find("<hh:strikeout") {
-            let sh = if shape.strikeout { "SOLID" } else { "NONE" };
-            s = format!("{}{}", &s[..p], set_attr(&s[p..], "shape", sh));
-        }
+        s = set_line_mark(&s, "strikeout", "shape", shape.strikeout.then_some("SOLID"));
     }
     s
 }

@@ -1314,6 +1314,7 @@ fn parse_cell(el: &JsxElement) -> Result<Cell> {
         fill_image: None,
         // Borderless cells carry data-noborder; absence keeps the default (bordered) cell.
         has_border: !el.attrs.contains_key("data-noborder"),
+        borders_recovered: false,
         borders: el
             .attrs
             .get("data-borders")

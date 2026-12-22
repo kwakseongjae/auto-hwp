@@ -830,6 +830,19 @@ fn bf_spec(borders: &[Option<CellEdge>; 4], shade: Option<Color>) -> Option<BfSp
     })
 }
 
+/// [`bf_spec`] of a cell as the FILE holds it. The grid an unruled table is drawn with ([`Cell::borders_recovered`])
+/// is not in the file and must not get there through one edited cell: that cell alone would then be ruled, and
+/// the reopened table — no longer all bare — would lose every other line (#705).
+fn cell_bf_spec(cell: &Cell) -> Option<BfSpec> {
+    let mut borders = cell.borders;
+    if cell.borders_recovered {
+        for edge in borders.iter_mut().flatten() {
+            edge.style = LineStyle::None;
+        }
+    }
+    bf_spec(&borders, cell.shade_color)
+}
+
 /// Canonical, deterministic key for a [`BfSpec`] — computed from the SAME OWPML tokens the
 /// synthesizer emits, so two specs that would synthesize identical XML share one pool entry.
 fn bf_key(spec: &BfSpec) -> String {
@@ -868,7 +881,7 @@ fn collect_bf_specs(doc: &SemanticDoc) -> BTreeMap<String, BfSpec> {
                         out.insert(bf_key(&spec), spec);
                     }
                     for c in t.cells.iter().filter(|c| c.active) {
-                        if let Some(spec) = bf_spec(&c.borders, c.shade_color) {
+                        if let Some(spec) = cell_bf_spec(c) {
                             out.insert(bf_key(&spec), spec);
                         }
                         walk(&c.blocks, out);
@@ -2852,7 +2865,7 @@ fn patch_cell_xml(
     if let Some(id) = cell
         .shade_color
         .filter(|_| repoint_shade)
-        .and_then(|_| bf_spec(&cell.borders, cell.shade_color))
+        .and_then(|_| cell_bf_spec(cell))
         .map(|s| bf_key(&s))
         .and_then(|k| plan.bf_ref.get(&k))
     {
@@ -3894,7 +3907,7 @@ fn placed_cells(t: &Table) -> Vec<PlacedCell> {
             col_span: cell.col_span.max(1),
             row_span: cell.row_span.max(1),
             content: emit_blocks(&cell.blocks),
-            bf_key: bf_spec(&cell.borders, cell.shade_color).map(|s| bf_key(&s)),
+            bf_key: cell_bf_spec(cell).map(|s| bf_key(&s)),
             padding: cell.padding,
             // 이슈 074: 셀 실폭을 그대로 재방출한다 — 열 격자 합으로 바꿔 쓰면 행마다 열 경계가
             // 다른 표(ragged)에서 폭이 최대 2배까지 틀어지고, 재열기 시 셀 글이 더 줄바꿈돼

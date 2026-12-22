@@ -1592,6 +1592,9 @@ pub struct Cell {
     /// cells WITHOUT per-edge data (inserted/test cells, older projects) — it still draws a uniform
     /// solid box so nothing regresses.
     pub has_border: bool,
+    /// The edges below are not the file's: every cell of its table says 선없음, as a conversion that loses the
+    /// lines leaves it, and the reader drew the usual thin grid. The writer keeps saying 선없음 (#705).
+    pub borders_recovered: bool,
     /// Per-edge border styles in `[left, right, top, bottom]` order (HWP's borderFill `borders`
     /// ordering). `None` for an edge means "unspecified" — the renderer then leaves that edge to the
     /// legacy `has_border` box. A specified `Some(edge)` overrides per side; a 선없음 edge becomes
@@ -1791,6 +1794,7 @@ impl Default for Cell {
             shade_color: None,
             fill_image: None,
             has_border: true,
+            borders_recovered: false,
             borders: [None; 4],
             diagonal: None,
             src_span: None,

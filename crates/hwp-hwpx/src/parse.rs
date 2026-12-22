@@ -1231,6 +1231,7 @@ fn recover_stripped_borders(cells: &mut [Cell]) {
         if c.active {
             c.borders = [Some(edge); 4];
             c.has_border = true;
+            c.borders_recovered = true;
         }
     }
 }

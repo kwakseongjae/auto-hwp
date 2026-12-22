@@ -48,6 +48,7 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ### 파괴 변경 (Breaking)
 
+- **`Cell.borders_recovered: bool` 필드가 늘었다 (#705).** 구조체 리터럴로 만드는 Rust 코드는 `false` 를 적는다. *(EN — Breaking, Rust only: new field `Cell.borders_recovered`.)*
 - **`CoreMessages.selection` 이 늘었다.** 고른 글을 지우지 못한 까닭의 문장이다. 마이그레이션: `EditorCore.setMessages` 에 전체 카탈로그를 직접 만들어 주는
   호스트만 `selection` 을 더한다(`coreMessagesKoKR.selection` 을 그대로 써도 된다). `HwpWorkspace` 의 `messages` 는 일부만 덮으므로 고칠 것이 없다.
   *(EN — Breaking, TypeScript: `CoreMessages` has a new required `selection` group. Only hosts passing a full catalog to `EditorCore.setMessages` add it.)*
@@ -122,6 +123,12 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ### 고침 (Fixed)
 
+- **화면에 보이는 서식이 저장본에도 있다 (#705).** 서식 명령마다 「편집 직후 화면 = 저장하고 다시 연 화면」 을 공개 HWPX 견본 전부에서 시험한다. 그러면서 고친 것:
+  - 글자 모양에 밑줄 · 취소선 · 장평 같은 요소가 없는 문서에서 새로 준 굵게 · 기울임 · 밑줄 · 취소선이 저장되지 않았다(본문 · 셀 · 머리말).
+  - `SetCharFmt` · `SetCellRangeFmt` 로 서식을 바꾸면 저장본의 자간 · 장평이 문서 첫 글자 모양의 것으로 바뀔 수 있었다.
+  - 선이 없는 표를 기본 선으로 그려 보이는 문서에서 셀 하나를 칠하거나 고치면, 다시 열었을 때 나머지 셀의 선이 모두 사라졌다.
+  - 표를 담은 문단의 줄 간격이나 글을 바꿔도 화면에서는 표 아래 간격이 그대로였다.
+  / What a formatting command shows is what the saved file holds, checked for every command over the public samples.
 - **표 셀에 줄을 넣거나 지워도 정렬 · 들여쓰기 · 줄 간격이 제 줄에 남는다 (#704).** 전에는 줄의 순번으로 모양을 나눠 줘서 새로 친 줄이 다른 줄의 정렬을 받고 원래 줄은 제 정렬을 잃었다. 저장본에도
   남았다. 이제 글이 그대로인 줄은 제 모양을 지키고, 새 줄은 바로 앞 줄을 따른다. 그대로인 줄이 하나도 없으면(다른 글로 채우기) 전과 같다. 중첩 표를 품은 빈 줄이 고칠 때마다 하나씩 늘던 것도 고쳤다.
   / Editing a table cell keeps each line's paragraph shape on that line; replacing the whole text follows the old slot rule.

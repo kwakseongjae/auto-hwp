@@ -2504,6 +2504,27 @@ fn delete_run_range(runs: &mut Vec<Run>, ri0: usize, b0: usize, ri1: usize, b1: 
     runs.drain(ri0 + 1..ri1); // drop the fully-covered middle runs
 }
 
+/// The body paragraph `at` was given other text or another shape. When a table hangs in its line, the line 한/글
+/// stored for it goes from the file with the edit, and the reader then works the gap under the table out from
+/// the paragraph — so does the document in memory (#705). With text in it the paragraph is no bare holder.
+fn host_line_edited(blocks: &mut [Block], at: usize) {
+    let (before, rest) = blocks.split_at_mut(at.min(blocks.len()));
+    let Some(Block::Paragraph(p)) = rest
+        .first_mut()
+        .filter(|b| matches!(b, Block::Paragraph(p) if p.is_table_anchor))
+    else {
+        return;
+    };
+    p.is_table_anchor = p.runs.iter().all(|r| run_text(r).trim().is_empty());
+    for block in before.iter_mut().rev() {
+        let Block::Table(t) = block else { break };
+        if t.src_span.is_some() && t.in_host_line {
+            t.host_line_stored = false;
+            t.source_anchor_spacing_after = 0;
+        }
+    }
+}
+
 /// Apply an op to the document, marking touched nodes dirty (drives dirty-only export).
 /// MVP: `AppendParagraph` (round-trip-safe append). Other ops land as the editor grows.
 ///
@@ -2860,6 +2881,9 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
                 }
                 p.para_shape = idx;
                 p.dirty.mark();
+            }
+            if patch.align.is_some() || patch.line_spacing_pct.is_some() {
+                host_line_edited(&mut sec.blocks, *block);
             }
             sec.dirty.mark();
             Ok(())
@@ -3384,6 +3408,7 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
             let new = vec![Run { char_shape: cs, content: vec![Inline::Text(text.clone())], ..Default::default() }];
             splice_text_window(p, lo, hi, new);
             p.dirty.mark();
+            host_line_edited(&mut sec.blocks, *block);
             sec.dirty.mark();
             Ok(())
         }
@@ -3448,6 +3473,7 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
             };
             splice_text_window(p, lo, hi, new);
             p.dirty.mark();
+            host_line_edited(&mut sec.blocks, *block);
             sec.dirty.mark();
             Ok(())
         }
@@ -3657,7 +3683,8 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
                         sh.fonts = Vec::new(); // let font_family apply to all scripts (it loses to per-script `fonts`)
                     }
                 }
-                let new = intern_char_shape(doc, sh);
+                let root = char_shape_root(doc, old);
+                let new = intern_derived_char_shape(doc, sh, root);
                 remap.push((old, new));
             }
             // 3) Reassign the target runs (mutable scan).
@@ -3715,7 +3742,8 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
                 let mut sh = doc.char_shapes.get(old).cloned().unwrap_or_default();
                 if let Some(b) = bold { sh.bold = *b; }
                 if let Some(i) = italic { sh.italic = *i; }
-                let new = intern_char_shape(doc, sh);
+                let root = char_shape_root(doc, old);
+                let new = intern_derived_char_shape(doc, sh, root);
                 remap.push((old, new));
             }
             // Pass C: reassign the spanned runs [lo, hi) (the split persisted, so indices still hold).
@@ -3813,7 +3841,8 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
                         sh.fonts = Vec::new();
                     }
                 }
-                cs_remap.push((old, intern_char_shape(doc, sh)));
+                let root = char_shape_root(doc, old);
+                cs_remap.push((old, intern_derived_char_shape(doc, sh, root)));
             }
             let mut ps_remap: Vec<(usize, usize)> = Vec::with_capacity(distinct_ps.len());
             for &old in &distinct_ps {
