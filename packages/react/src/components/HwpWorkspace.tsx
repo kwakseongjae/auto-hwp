@@ -319,8 +319,9 @@ export interface WorkspaceHandle {
   pasteText(text: string): Promise<boolean>;
   /** Split the body paragraph and move to the start of the next one. Returns false in cells. */
   splitParagraph(): Promise<boolean>;
-  /** Select all text of the paragraph (or cell line) the caret is in — what ⌘A does. Returns false without a caret. */
-  selectAll(): Promise<boolean>;
+  /** Select all — what ⌘A does: the whole cell the caret is in, or the whole body. The body selection does not
+   *  cross tables, pictures or paragraphs the edit policy locks; `complete: false` says so, with the reason. */
+  selectAll(): Promise<SelectAllResult>;
   /** What is selected — the glyph caret's range, else the block/cell marks — as plain text, HTML and styled
    *  parts; `null` for nothing (a caret without a range selects nothing) or while the in-place editor or an IME
    *  composition owns the text. Rejects only when the engine fails. */
@@ -545,6 +546,13 @@ function computeMarqueeSlices(canvas: HTMLElement, start: { x: number; y: number
   }
   return slices;
 }
+
+/** What `WorkspaceHandle.selectAll` did. */
+export type SelectAllResult =
+  | { ok: true; complete: true }
+  /** Selected as far as it goes: a table, a picture or a locked paragraph stands before the rest. */
+  | { ok: true; complete: false; reason: string }
+  | { ok: false; code: "no-caret"; reason: string };
 
 interface PagePoint {
   page: number;
@@ -3544,7 +3552,9 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
         e.preventDefault();
         const p =
           k === "a"
-            ? core.caret.selectAll()
+            ? core.caret.selectAll().then((reach) => {
+                if (reach === "part") toast(msg.core.selection.stopped);
+              })
             : core.caret.toggleStyle(k === "b" ? "bold" : k === "i" ? "italic" : "underline");
         void p.catch((err) => {
           if (!onTrap(err, msg.workspace.trapRecovered)) toast(msg.workspace.formatFailed(String(err)));
@@ -4094,7 +4104,14 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
       insertText: (text) => text ? runCaret((caret) => caret.insertText(text), "inputFailed") : Promise.resolve(false),
       pasteText: (text) => text ? runCaret((caret) => caret.pasteText(text), "pasteFailed") : Promise.resolve(false),
       splitParagraph: () => runCaret((caret) => caret.splitParagraph(), "inputFailed"),
-      selectAll: () => runCaret((caret) => caret.selectAll(), "inputFailed"),
+      selectAll: async () => {
+        const live = handleLive.current;
+        const why = live.msg.core.selection;
+        let reach: "all" | "part" | null = null;
+        await runCaret(async (caret) => !!(reach = await caret.selectAll()), "inputFailed");
+        if (reach === null) return { ok: false, code: "no-caret", reason: why["no-caret"] };
+        return reach === "all" ? { ok: true, complete: true } : { ok: true, complete: false, reason: why.stopped };
+      },
       readSelection: async () => {
         const live = handleLive.current;
         if (!live.document || openedDocumentRef.current !== live.document) return null;

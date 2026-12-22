@@ -227,6 +227,23 @@ describe("본문 — 여러 문단을 끌어 고르기", () => {
     expect(doc.texts()).toEqual(["가라"]);
   });
 
+  it("⌘A 는 본문 전체를 고르고, 막히면 갈 수 있는 데까지 고른 뒤 일부라고 알린다", async () => {
+    const doc = new LiveDoc(say("가나", "", "다라", "마", "바사"));
+    const core = await open(doc);
+    expect(await core.caret.selectAll()).toBeNull(); // 커서가 없다
+    await core.caret.clickAt(...at(2, 1));
+    expect(await core.caret.selectAll()).toBe("all");
+    expect(await text(core)).toBe("가나\n\n다라\n마\n바사");
+    await core.caret.insertText("새");
+    expect(doc.texts()).toEqual(["새"]);
+    await core.session.undo();
+
+    const cut = await open(new LiveDoc(say("가", "표", "나", "다", "표", "라")));
+    await cut.caret.clickAt(...at(3, 0));
+    expect(await cut.caret.selectAll()).toBe("part");
+    expect(await text(cut)).toBe("나\n다");
+  });
+
   it("엔진이 거절하면 아무것도 바뀌지 않고 고른 것도 남는다", async () => {
     const doc = new LiveDoc(say("가나", "다라"));
     const core = await open(doc);
@@ -309,6 +326,16 @@ describe("표 셀 — 셀 안의 여러 문단과 셀 경계", () => {
     await core.caret.move(-1);
     expect(core.caret.getTarget()).toMatchObject({ para: 0 });
     expect(core.caret.get()).toMatchObject({ offset: 1, ranged: false });
+  });
+
+  it("⌘A 는 셀의 글 전체를 고른다", async () => {
+    const doc = new LiveTable();
+    const core = await open(doc);
+    await core.caret.clickAt(...cellAt(0, 0, 1));
+    expect(await core.caret.selectAll()).toBe("all");
+    expect(await text(core)).toBe("가나\n\n다라");
+    await core.caret.deleteRange();
+    expect(doc.cells).toEqual([[{ text: "" }], [{ text: "옆" }]]);
   });
 
   it("이웃 셀로 나가면 셀 고르기로 넘기고, 돌아오면 누른 자리부터 글자를 고른다", async () => {

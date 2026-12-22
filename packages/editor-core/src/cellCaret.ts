@@ -544,13 +544,13 @@ export class CellCaretController {
     });
   }
 
-  /** ⌘A — 이 셀 문단 전체를 선택한다(셀 하나가 편집 단위라 문서 전체가 아니다). */
+  /** ⌘A — 이 셀의 글 전체(#703). */
   selectAll(): Promise<CellCaretState | null> {
     return this.enqueue(async () => {
       const a = this.state?.anchor;
-      if (!a || !this.adapter.caretRectCell) return null;
-      const { selPara: _, ...rest } = a;
-      return this.publish({ ...rest, selAnchor: 0, offset: a.paraLen });
+      if (!a || !this.supported) return null;
+      const joined = runsText((await this.readRuns(a)) ?? []);
+      return this.publish(anchorAt(a, joined, joined.length, 0));
     });
   }
 

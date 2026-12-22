@@ -290,7 +290,7 @@ describe("WorkspaceHandle — 서식", () => {
     const sheet = await sheetOf(container);
     await expect(h.readSelection()).resolves.toBeNull();
     await expect(h.deleteSelection()).resolves.toMatchObject({ ok: false, code: "no-selection" });
-    await expect(h.selectAll()).resolves.toBe(false); // 커서가 없다
+    await expect(h.selectAll()).resolves.toMatchObject({ ok: false, code: "no-caret" });
 
     click(sheet, 101, 45);
     await waitFor(() => expect(container.querySelector(".hw-caret")).toBeTruthy());
@@ -299,7 +299,7 @@ describe("WorkspaceHandle — 서식", () => {
     expect(adapter.applied).toHaveLength(0);
 
     await act(async () => {
-      await expect(h.selectAll()).resolves.toBe(true);
+      await expect(h.selectAll()).resolves.toMatchObject({ ok: true });
     });
     await expect(h.readSelection()).resolves.toEqual({
       text: "가나 다",

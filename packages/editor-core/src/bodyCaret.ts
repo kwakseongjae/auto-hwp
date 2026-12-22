@@ -397,6 +397,7 @@ export class BodyCaretController {
   /** 쪽의 띠와 문단의 기하 메모 — 끄는 동안 포인터마다 다시 묻지 않게. 레이아웃이 바뀌면 버린다. */
   private bandMemo = new Map<number, BlockHit[]>();
   private paraMemo = new Map<string, RangePara | null>();
+  private glyphMemo = new Map<number, PageGlyph[]>();
 
   constructor(
     private adapter: EngineAdapter,
@@ -406,6 +407,7 @@ export class BodyCaretController {
       this.focusVersion++;
       this.bandMemo.clear();
       this.paraMemo.clear();
+      this.glyphMemo.clear();
     });
   }
 
@@ -433,6 +435,7 @@ export class BodyCaretController {
     this.paras.clear();
     this.bandMemo.clear();
     this.paraMemo.clear();
+    this.glyphMemo.clear();
     if (this.state) {
       this.state = null;
       this.changed.emit(null);
@@ -490,8 +493,9 @@ export class BodyCaretController {
       const boxes = emptyParaBoxes(band, text.length);
       return boxes.length ? { boxes, runs, text } : null;
     }
-    const svg = await this.adapter.pageSvg(page);
-    const boxes = alignCharBoxes(text, glyphsInBand(parsePageGlyphs(svg), band));
+    let glyphs = this.glyphMemo.get(page);
+    if (!glyphs) this.glyphMemo.set(page, (glyphs = parsePageGlyphs(await this.adapter.pageSvg(page))));
+    const boxes = alignCharBoxes(text, glyphsInBand(glyphs, band));
     if (!boxes) return null;
     return { boxes, runs, text };
   }
@@ -683,13 +687,31 @@ export class BodyCaretController {
     });
   }
 
-  /** ⌘A — 이 문단 전체 선택(캐럿의 편집 단위가 문단 하나라 문서 전체가 아니다). */
-  selectAll(): Promise<BodyCaretState | null> {
+  /** ⌘A — 본문 전체(#703). 표 · 그림이나 고칠 수 없는 문단은 건너지 않으므로 캐럿이 선 자리에서 양쪽으로 갈 수 있는
+   *  데까지다. `"all"` = 문서의 글을 다 골랐다, `"part"` = 막혀서 일부만, `null` = 캐럿이 없다. */
+  selectAll(): Promise<"all" | "part" | null> {
     return this.enqueue(async () => {
       const a = this.state?.anchor;
       if (!a || !this.boxes) return null;
-      this.emit({ ...collapsed(a, a.paraLen), selAnchor: 0 });
-      return this.state;
+      if (!this.adapter.blocksInRect) {
+        this.emit({ ...collapsed(a, a.paraLen), selAnchor: 0 });
+        return "part";
+      }
+      const last = this.session.pages - 1;
+      /** 캐럿에서 `step` 쪽으로 이어진 문단 가운데 끝이 설 수 있는 가장 먼 것. */
+      const reach = async (step: 1 | -1): Promise<number> => {
+        let far = a.block;
+        for (let b = a.block + step; ; b += step) {
+          const p = await this.paraAt(a.section, b, 0, last);
+          if (!p) return far;
+          if (p.boxes) far = b;
+        }
+      };
+      const [from, to] = [await reach(-1), await reach(1)];
+      if (!(await this.stretch(a.section, { block: from, offset: 0 }, to, (p) => p.len, this.page, true))) return null;
+      const outside = (h: BlockHit) => h.section !== a.section || h.block < from || h.block > to;
+      for (let page = 0; page <= last; page++) if ((await this.bandsOf(page)).some(outside)) return "part";
+      return "all";
     });
   }
 

@@ -261,12 +261,13 @@ export class CaretRouter {
     });
   }
 
-  /** ⌘A — 캐럿이 든 문단(셀 문단) 전체 선택. 캐럿이 없으면 false(호출자가 브라우저 기본동작에 양보). */
-  async selectAll(): Promise<boolean> {
+  /** ⌘A — 셀 안이면 그 셀 전체, 본문이면 본문 전체. 본문은 표 · 그림이나 고칠 수 없는 문단을 건너지 않는다:
+   *  `"part"` = 그래서 일부만 골랐다. 캐럿이 없으면 `null`(호출자가 브라우저 기본동작에 양보). */
+  async selectAll(): Promise<"all" | "part" | null> {
     return this.enqueueCommand(async () => {
-      if (this.active === "cell") return !!(await this.cell.selectAll());
-      if (this.active === "body") return !!(await this.body.selectAll());
-      return false;
+      if (this.active === "cell") return (await this.cell.selectAll()) && "all";
+      if (this.active === "body") return this.body.selectAll();
+      return null;
     });
   }
 

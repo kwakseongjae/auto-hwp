@@ -85,6 +85,11 @@ test("본문: 두 문단에 걸쳐 끌어 복사 · 덮어 치기 · 굵게 · �
   await expect.poll(async () => (await lines(page)).map((l) => l.text)).toContain(first.text.slice(0, 2) + second.text.slice(2));
   await undoOnce();
 
+  // ⌘A 는 본문 전체 — 이 문서는 표에서 멈춘다.
+  await page.keyboard.press(`${MOD}+a`);
+  await expect(page.locator(".hw-status")).toContainText("앞까지만 골랐습니다");
+  expect((await copied(page)).split("\n").length).toBeGreaterThan(4);
+
   await select();
   const svg = () => page.locator('.hw-sheet[data-page="0"] svg').first().innerHTML();
   const plain = await svg();
@@ -111,6 +116,9 @@ test("셀: 여러 줄을 끌어 덮어 치고, 이웃 셀로 나가면 셀 고�
   await page.keyboard.type("CD");
   await expect.poll(async () => (await lines(page)).some((l) => l.text.includes("CD"))).toBe(true);
   const typed = await drawn(page);
+
+  await page.keyboard.press(`${MOD}+a`); // ⌘A 는 이 셀 전체
+  expect(await copied(page)).toBe("5AB\nCD");
 
   const find = async (ch: string) => (await lines(page)).flatMap((l) => l.glyphs.map((g, i) => ({ ...g, ch: l.text[i] }))).find((g) => g.ch === ch)!;
   const [a, d, next] = [await find("A"), await find("D"), await find("4")];
