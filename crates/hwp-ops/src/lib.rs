@@ -3097,16 +3097,18 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
                 )));
             }
             // #457 — the template row (the row above; row 0 at the top) lends each new cell the look
-            // of the cell over it and its height slot. Read on the PRE-edit grid.
+            // of the cell over it and its height slot. Read on the PRE-edit grid. The 제목 셀 flag
+            // (`Cell::header`) rides along — the structural re-emit copies the template's `<hp:tc>`
+            // (its `header` too), and the empty-row clones (`TableAppendEmptyRow`) carry it the same way.
             let tpl = at.saturating_sub(1);
             let row_h = row_slot(t, tpl);
             let grow = row_h * n as i64;
-            let looks: Vec<Option<(usize, usize)>> = (0..t.cols)
+            let looks: Vec<(Option<(usize, usize)>, bool)> = (0..t.cols)
                 .map(|col| {
                     t.cells
                         .iter()
                         .find(|c| cell_covers(c, tpl, col))
-                        .and_then(template_of_cell)
+                        .map_or((None, false), |c| (template_of_cell(c), c.header))
                 })
                 .collect();
             // Shift every existing cell at or below the insertion row down by N; a vertical merge
@@ -3132,7 +3134,9 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
                     continue;
                 }
                 c.row += at;
-                c.template_span = looks.get(c.col).copied().flatten();
+                let (look, header) = looks.get(c.col).copied().unwrap_or((None, false));
+                c.template_span = look;
+                c.header = header;
                 t.cells.push(c);
             }
             insert_height_slots(t, at, tpl, n);

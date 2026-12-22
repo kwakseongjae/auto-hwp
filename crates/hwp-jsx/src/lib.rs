@@ -1191,6 +1191,7 @@ fn parse_table(el: &JsxElement) -> Result<Table> {
         // Render-IR only (HWPX `pageBreak="CELL"`) — JSX has no page-break provenance yet.
         split_over_tall_cells: false,
         repeat_first_row: false,
+        title_cells_known: false,
         repeat_header_off: false,
         structure_edited: false,
         height_delta: 0,
@@ -1328,6 +1329,7 @@ fn parse_cell(el: &JsxElement) -> Result<Cell> {
         template_span: None,
         height_delta: 0,
         content_edited: false,
+        header: false,
         dirty: Dirty(el.attrs.contains_key("data-dirty")),
     })
 }

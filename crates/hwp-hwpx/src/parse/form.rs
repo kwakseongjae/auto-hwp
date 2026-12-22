@@ -1,6 +1,6 @@
 //! Read source-only form attributes without changing the model or the writer.
 //! Table and cell spans (including nested ones) address the section's original XML.
-use super::{attr_i32, attr_str, attr_u64, Event, Package, Reader, SOURCE_PART_TAG};
+use super::{attr_flag, attr_i32, attr_str, attr_u64, Event, Package, Reader, SOURCE_PART_TAG};
 use hwp_model::prelude::*;
 use std::collections::BTreeMap;
 
@@ -77,7 +77,7 @@ pub fn cell_attrs(section: &Section, cell: &Cell) -> CellAttrs {
             match (depth, e.local_name().as_ref()) {
                 (0, b"tc") => {
                     a.border_fill = attr_u64(e, b"borderFillIDRef");
-                    a.header = attr_i32(e, b"header") == Some(1);
+                    a.header = attr_flag(e, b"header").unwrap_or(false);
                 }
                 (1, b"subList") => a.vertical_align = attr_str(e, b"vertAlign"),
                 (1, b"cellSz") => a.height = attr_i32(e, b"height"),

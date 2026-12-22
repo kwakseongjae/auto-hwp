@@ -2084,6 +2084,7 @@ fn build_table_patch(
         page_break: false, // in-place re-emit stays inside the original wrapper <hp:p>
         fixed_row_heights: t.fixed_row_heights,
         header_off: table_emit_props(t).1,
+        title_cells_known: t.title_cells_known,
         holder_para: None, // in-place re-emit stays inside the original holder <hp:p>
         treat_as_char: table_emit_props(t).0,
         float: t.float_placement.clone(),
@@ -3129,6 +3130,9 @@ struct PlacedCell {
     padding: Option<[i32; 4]>,
     /// 저장된 셀 실폭(HWPUNIT). `None` = 모름 → 열 격자 합으로 대체 (이슈 074).
     width: Option<i32>,
+    /// OWPML 제목 셀 as parsed ([`Cell::header`]) — written back as is for a source table
+    /// ([`EmitTable::title_cells_known`]).
+    header: bool,
 }
 
 /// One piece of a paragraph's run sequence, in document order. `Text` is a formatted text run;
@@ -3195,6 +3199,10 @@ struct EmitTable {
     /// A-3: the header row was explicitly turned off (`Table::repeat_header_off`) → `repeatHeader="0"`
     /// and no `header="1"` cells. False keeps the legacy header first row.
     header_off: bool,
+    /// A source table ([`Table::title_cells_known`]): its cells' 제목 셀 flags are written as parsed
+    /// instead of the legacy "first row = header" — re-emitting it must not turn a plain first row into
+    /// a repeating title row (or drop real ones).
+    title_cells_known: bool,
     /// #440 — the holder `<hp:p>`'s paragraph shape (`Table::holder_para_shape`); `None` ⇒ the
     /// section fallback `paraPrIDRef` (legacy).
     holder_para: Option<usize>,
@@ -3244,7 +3252,10 @@ fn table_emit_props(t: &Table) -> (bool, bool, &'static str) {
     let o = &t.props_override;
     (
         o.treat_as_char.or(t.treat_as_char).unwrap_or(true),
-        o.repeat_header.map(|on| !on).unwrap_or(t.repeat_header_off),
+        // A source table writes its own `repeatHeader` back (`0` stays `0`).
+        o.repeat_header
+            .map(|on| !on)
+            .unwrap_or(t.repeat_header_off || (t.title_cells_known && !t.repeat_first_row)),
         o.page_break.map(TablePageBreak::token).unwrap_or("CELL"),
     )
 }
@@ -3373,6 +3384,7 @@ fn project_block(b: &Block) -> EmitBlock {
             page_break: false, // set by emit_blocks when an elided anchor carried a break
             fixed_row_heights: t.fixed_row_heights,
             header_off: table_emit_props(t).1,
+            title_cells_known: t.title_cells_known,
             holder_para: t.holder_para_shape,
             treat_as_char: table_emit_props(t).0,
             float: t.float_placement.clone(),
@@ -3520,6 +3532,7 @@ fn placed_cells(t: &Table) -> Vec<PlacedCell> {
             // 그때는 `None` 을 내보내 열 격자(`col_widths`) 합으로 방출한다. 조판기도 같은 규칙을
             // 쓰므로(`place::cell_boxes`) 화면·저장 바이트가 어긋나지 않는다.
             width: (!t.geometry_edited).then_some(cell.width).flatten(),
+            header: cell.header,
         })
         .collect()
 }
@@ -4025,7 +4038,17 @@ fn emit_table(out: &mut String, tid: u64, t: &EmitTable, ctx: &BodyCtx, next_id:
                 .and_then(|k| bf_ref.get(k))
                 .map(String::as_str)
                 .unwrap_or(bf);
-            let header = if r == 0 && !t.header_off { "1" } else { "0" };
+            let header = if t.title_cells_known {
+                if cell.header {
+                    "1"
+                } else {
+                    "0"
+                }
+            } else if r == 0 && !t.header_off {
+                "1"
+            } else {
+                "0"
+            };
             // Cell padding: its OWN margins when declared (hasMargin="1"), else the table default.
             let has_margin = if cell.padding.is_some() { "1" } else { "0" };
             let [cml, cmr, cmt, cmb] = cell.padding.unwrap_or([iml, imr, imt, imb]);
