@@ -136,3 +136,24 @@ fn a_new_row_looks_like_the_row_above() {
     assert_eq!(look(0), look(2));
     assert!(pages(&s) == pages(&reopened(&s)));
 }
+
+/// Between a table and the paragraph that holds it there is no room in the file: the block goes after both,
+/// before the save as after it.
+#[test]
+fn a_block_put_between_a_table_and_its_holder_goes_after_them() {
+    let mut s = open(&corpus("hwpx/FormattingShowcase.hwpx"));
+    let holder = &doc(&s).sections[0].blocks[7];
+    assert!(matches!(&doc(&s).sections[0].blocks[6], Block::Table(_)));
+    assert!(matches!(holder, Block::Paragraph(p) if p.is_table_anchor));
+    apply_intent_json(
+        &mut s,
+        &json!({"intent":"InsertParagraphAt","section":0,"index":7,"runs":[{"text":"끼운 글"}]}),
+    )
+    .expect("insert");
+    for s in [&s, &reopened(&s)] {
+        let Block::Paragraph(p) = &doc(s).sections[0].blocks[8] else {
+            panic!("a paragraph");
+        };
+        assert!(matches!(&p.runs[0].content[0], Inline::Text(t) if t == "끼운 글"));
+    }
+}
