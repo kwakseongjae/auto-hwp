@@ -278,7 +278,7 @@ export class TauriAdapter implements EngineAdapter {
   }
 
   /** Find (issue 045) — the desktop `find_text` command (same op-bus `do_find` the wasm `Find` Intent
-   *  uses, so identical matches). Its `FindMatchDto` (node/start/len/section/block) matches `FindMatch`
+   *  uses, so identical matches). Its `FindMatchDto` (node/start/len/section/block, path/para) matches `FindMatch`
    *  verbatim — no remap. `caseSensitive`/`wholeWord` are the command's camelCase param keys. Read-only,
    *  no undo unit. */
   find(query: string, opts: FindOptions): Promise<FindMatch[]> {

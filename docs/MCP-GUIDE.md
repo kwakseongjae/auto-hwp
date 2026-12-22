@@ -34,7 +34,7 @@ claude mcp add auto-hwp -- hwp-mcp          # Claude Code
 | `get_context` | 구조 보존 Markdown(표=그리드, `[s/b]` 앵커) — LLM이 문서를 읽는 창 |
 | `extract_text` / `page_count` / `render_page` | 평문 추출 · 쪽수 · 페이지 SVG |
 | `apply_content` / `propose_content` / `commit_proposal` | 편집 적용(1 undo) · 프리뷰 제안 · 승인 커밋 |
-| `find_text` / `replace_text` | 찾기 / 찾아바꾸기(서식 보존) |
+| `find_text` / `replace_text` | 찾기 / 찾아바꾸기(본문 · 표 셀, 서식 보존) |
 | `undo` / `redo` | 편집 취소/재실행 (스냅샷, 메모리 버짓 071) |
 | `export_hwpx` / `export_pdf` | HWPX 저장(무편집 영역 바이트 보존) · 레이아웃 보존 PDF |
 

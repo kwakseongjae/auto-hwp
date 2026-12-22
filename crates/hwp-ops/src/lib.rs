@@ -274,6 +274,19 @@ pub enum Op {
         path: Vec<CellStep>,
         runs: Vec<RunSpec>,
     },
+    /// #692 — replace `len` characters at `start` of line `para` of the cell at `path` with `text`, in the
+    /// format of the first replaced character. Lines count as the cell caret counts them: a paragraph end
+    /// and a forced line break both end one. Every other run and every element of the paragraph stays;
+    /// refused (`invalid target: …`) when something visible sits between the replaced characters. ONE undo
+    /// unit. Emitted by [`find::replace_all_ops`].
+    ReplaceCellText {
+        section: usize,
+        path: Vec<CellStep>,
+        para: usize,
+        start: usize,
+        len: usize,
+        text: String,
+    },
     /// Insert one or more BODY rows into the EXISTING `index`-th table at logical row `at`
     /// (`at == t.rows` appends). Existing cells at row >= `at` shift down by `rows.len()`; the new
     /// cells take `col_span`/`shade`/`bold`/text from each `CellSpec` (HTML-table coverage per row).
@@ -3047,6 +3060,18 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
             // The nested-table twin (issue 064 Tier-2): walk `path` to the LEAF cell and rebuild it with
             // the SAME non-destructive logic as SetTableCell (a length-1 path is identical to it).
             set_cell_runs_by_path(doc, *section, path, runs)
+        }
+        Op::ReplaceCellText { section, path, para, start, len, text } => {
+            let (p, from) = resolve_cell_mut(doc, *section, path)
+                .and_then(|cell| cell_text::line_in_mut(cell, *para))
+                .ok_or_else(|| {
+                    Error::Other(format!(
+                        "invalid target: ReplaceCellText: no line {para} in a cell at path {path:?}"
+                    ))
+                })?;
+            cell_text::replace_text(p, from + start, *len, &sanitize_text(text))?;
+            section_mut(doc, *section)?.dirty.mark();
+            Ok(())
         }
         Op::TableInsertRows { section, index, at, rows } => {
             if rows.is_empty() {

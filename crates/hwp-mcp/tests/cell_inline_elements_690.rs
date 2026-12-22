@@ -403,6 +403,48 @@ fn an_element_beside_blanks_stays_on_its_side_of_the_new_text() {
     }
 }
 
+/// The way to take an element OUT of a cell (a form's sample picture): delete the paragraph that holds it.
+#[test]
+fn deleting_the_paragraph_of_an_element_takes_it_out() {
+    for e in elements() {
+        let mut s = open(&document(&cell_body(&e, Place::ParagraphBefore)));
+        let block = table_at(&s);
+        let index = {
+            let Block::Table(t) = &doc(&s).sections[0].blocks[block] else {
+                unreachable!()
+            };
+            t.cells[0]
+                .blocks
+                .iter()
+                .position(|b| {
+                    matches!(b, Block::Paragraph(p) if p.cell_source.as_ref().is_some_and(|c| !c.elements.is_empty()))
+                })
+                .expect("the element's paragraph")
+        };
+        let cell = hwp_ops::CellStep {
+            block,
+            row: 0,
+            col: 0,
+        };
+        apply_intent(
+            &mut s,
+            Intent::DeleteNestedBlock {
+                section: 0,
+                path: vec![cell],
+                index,
+            },
+        )
+        .unwrap_or_else(|x| panic!("{}: {x}", e.name));
+        let xml = section0(&export_bytes(&s).expect("save"));
+        for piece in &e.pieces {
+            if let Piece::Xml(x) = piece {
+                assert!(!xml.contains(x.as_str()), "{}: still there", e.name);
+            }
+        }
+        assert!(xml.contains("앞글뒷글"), "{}: {xml}", e.name);
+    }
+}
+
 #[test]
 fn clearing_or_adding_lines_keeps_every_element() {
     each(|e, _, what, bytes| {

@@ -7,7 +7,7 @@
 //! sides of something visible is replaced by one new text — the edit is refused with `invalid target: …`
 //! and nothing changes.
 
-use super::run_text;
+use super::{delete_run_range, resolve_caret, run_text};
 use hwp_model::prelude::*;
 
 /// A piece of new text in one char shape.
@@ -569,4 +569,122 @@ pub(crate) fn rewrite_cell(
     }
     carry_to(cell.blocks.len(), &mut taken, &mut blocks);
     Ok(Some(blocks))
+}
+
+/// Replace `len` characters at `start` of a cell paragraph's text with `text`, in the format of the
+/// character at `start`. Runs elsewhere in the paragraph keep theirs, and so does every element.
+pub(crate) fn replace_text(p: &mut Paragraph, start: usize, len: usize, text: &str) -> Result<()> {
+    let end = start + len;
+    can_replace(p, start, len)?;
+    let mut elems = elements_of(p);
+    if elems.is_empty() {
+        let (r0, b0) = resolve_caret(p, start)?;
+        // A caret on a run boundary attaches LEFT; the replaced text starts in the run on its right.
+        let (r0, b0) = (r0..p.runs.len())
+            .find(|&r| r > r0 && !run_text(&p.runs[r]).is_empty())
+            .filter(|_| b0 == run_text(&p.runs[r0]).len())
+            .map_or((r0, b0), |r| (r, 0));
+        let (r1, b1) = resolve_caret(p, end)?;
+        delete_run_range(&mut p.runs, r0, b0, r1, b1);
+        let mut t = run_text(&p.runs[r0]);
+        t.insert_str(b0, text);
+        p.runs[r0].content = vec![Inline::Text(t)];
+        p.dirty.mark();
+        return Ok(());
+    }
+    move_elements(&mut elems, &chars_of(p), start, end, text.chars().count())
+        .map_err(|name| Error::Other(format!("invalid target: <{name}> sits inside the text")))?;
+    let mut segs: Vec<Seg> = Vec::new();
+    let mut pos = 0usize;
+    let mut text = Some(text.to_string());
+    for run in &p.runs {
+        let mut kept = String::new();
+        for c in run_text(run).chars() {
+            if pos == start {
+                kept.push_str(&text.take().unwrap_or_default());
+            }
+            if !(start..end).contains(&pos) {
+                kept.push(c);
+            }
+            pos += 1;
+        }
+        if !kept.is_empty() {
+            segs.push(Seg {
+                shape: run.char_shape,
+                char_ref: run.char_ref.clone(),
+                text: kept,
+            });
+        }
+    }
+    let empty_shape = p.runs.first().map_or(0, |r| r.char_shape);
+    p.runs = build_runs(segs, &elems, empty_shape);
+    if let Some(src) = p.cell_source.as_mut() {
+        src.elements = elems.into_iter().map(|e| e.el).collect();
+    }
+    p.dirty.mark();
+    Ok(())
+}
+
+/// Whether [`replace_text`] can take this range (the reason, when it cannot).
+pub(crate) fn can_replace(p: &Paragraph, start: usize, len: usize) -> Result<()> {
+    let text = chars_of(p);
+    let total = text.len();
+    if len == 0 || start + len > total {
+        return Err(Error::Other(format!(
+            "text range {start}+{len} is past the paragraph end {total}"
+        )));
+    }
+    if p.cell_source.as_ref().is_some_and(|s| s.nested) {
+        return Err(Error::Other(
+            "invalid target: text inside a text box or a caption of this cell cannot be edited as cell text"
+                .into(),
+        ));
+    }
+    match elements_of(p)
+        .into_iter()
+        .find(|e| parts_text(&e.el, &text, start, start + len))
+    {
+        Some(e) => Err(Error::Other(format!(
+            "invalid target: <{}> sits inside the text being replaced",
+            e.el.name
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// Where line `para` of a cell's text starts — a paragraph end and a forced line break both end a line —
+/// as `(block index in the cell, characters before it in that paragraph)`.
+fn line_at(cell: &Cell, para: usize) -> Option<(usize, usize)> {
+    let mut left = para;
+    for (i, b) in cell.blocks.iter().enumerate() {
+        let Block::Paragraph(p) = b else { continue };
+        let text: String = p.runs.iter().map(run_text).collect();
+        let mut from = 0usize;
+        for line in text.split('\n') {
+            if left == 0 {
+                return Some((i, from));
+            }
+            left -= 1;
+            from += line.chars().count() + 1;
+        }
+    }
+    None
+}
+
+/// The paragraph holding line `para` of a cell's text, and the line's first character in it.
+pub(crate) fn line_in(cell: &Cell, para: usize) -> Option<(&Paragraph, usize)> {
+    let (i, from) = line_at(cell, para)?;
+    match cell.blocks.get(i)? {
+        Block::Paragraph(p) => Some((p, from)),
+        Block::Table(_) => None,
+    }
+}
+
+/// [`line_in`], to edit.
+pub(crate) fn line_in_mut(cell: &mut Cell, para: usize) -> Option<(&mut Paragraph, usize)> {
+    let (i, from) = line_at(cell, para)?;
+    match cell.blocks.get_mut(i)? {
+        Block::Paragraph(p) => Some((p, from)),
+        Block::Table(_) => None,
+    }
 }

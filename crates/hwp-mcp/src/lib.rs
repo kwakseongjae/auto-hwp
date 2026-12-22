@@ -43,6 +43,12 @@ pub struct FindMatch {
     pub len: usize,
     pub section: usize,
     pub block: usize,
+    /// #692 — the cell holding the match (the path `SetTableCellRuns` takes) and the line of its text;
+    /// both absent for a body match. `node` is 0 for a cell match.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub path: Vec<hwp_ops::CellStep>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub para: Option<usize>,
 }
 
 impl From<&hwp_ops::find::Match> for FindMatch {
@@ -53,6 +59,8 @@ impl From<&hwp_ops::find::Match> for FindMatch {
             len: m.len,
             section: m.section,
             block: m.block,
+            path: m.path.clone(),
+            para: (!m.path.is_empty()).then_some(m.para),
         }
     }
 }
@@ -450,7 +458,7 @@ fn tools() -> Value {
         },
         {
             "name": "find_text",
-            "description": "Find occurrences of `query` in the open document's editable simple paragraphs (read-only). Searches top-level simple body paragraphs only (table cells / headers/footers / notes are out). Returns a count + one line per match.",
+            "description": "Find occurrences of `query` in the open document (read-only): editable simple body paragraphs and table cells, nested tables included (headers/footers / notes are out). Returns a count + one line per match.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -463,7 +471,7 @@ fn tools() -> Value {
         },
         {
             "name": "replace_text",
-            "description": "Replace `query` with `replacement` in the open document's editable simple paragraphs as ONE undo unit. With `all` true replaces every occurrence; otherwise only the first. Returns how many were replaced.",
+            "description": "Replace `query` with `replacement` in the open document's editable simple paragraphs and table cells as ONE undo unit. With `all` true replaces every occurrence; otherwise only the first. Returns how many were replaced, and how many were left because a picture or the like sits inside them.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1045,37 +1053,38 @@ fn do_find(
     Ok(hwp_ops::find::find_matches(doc, query, opts))
 }
 
-/// Replace `query` → `replacement` as ONE undo unit (replace-all when `all`, else the FIRST match).
-/// Returns the number replaced. Reused by `Intent::Replace` and the `replace_text` JSON tool.
+/// Replace `query` → `replacement` as ONE undo unit (replace-all when `all`, else the FIRST match that can
+/// be replaced). Returns the number replaced and the number of matches that cannot be
+/// ([`hwp_ops::find::replaceable`]). Reused by `Intent::Replace` and the `replace_text` JSON tool.
 fn do_replace(
     session: &mut Session,
     query: &str,
     replacement: &str,
     opts: hwp_ops::find::FindOptions,
     all: bool,
-) -> Result<usize, String> {
+) -> Result<(usize, usize), String> {
     let sess = session
         .doc
         .as_mut()
         .ok_or("no document open (call open_document first)")?;
     // Read matches/build ops against an immutable borrow first; ops own their data, so the mutable
     // `do_ops` borrow below is borrow-checker-safe.
-    let ops = if all {
-        hwp_ops::find::replace_all_ops(sess.doc(), query, replacement, opts)
-    } else {
-        match hwp_ops::find::find_matches(sess.doc(), query, opts).first() {
-            Some(m) => hwp_ops::find::replace_one_ops(sess.doc(), m, replacement),
-            None => Vec::new(),
-        }
-    };
-    // Count distinct matches replaced (robust against the op-builder's ops-per-match ratio).
-    let replaced = if all {
-        hwp_ops::find::find_count(sess.doc(), query, opts)
-    } else {
-        (!ops.is_empty()) as usize
+    let (ok, left): (Vec<_>, Vec<_>) = hwp_ops::find::find_matches(sess.doc(), query, opts)
+        .into_iter()
+        .partition(|m| hwp_ops::find::replaceable(sess.doc(), m));
+    let (ops, replaced) = match ok.first() {
+        None => (Vec::new(), 0),
+        Some(_) if all => (
+            hwp_ops::find::replace_all_ops(sess.doc(), query, replacement, opts),
+            ok.len(),
+        ),
+        Some(m) => (
+            hwp_ops::find::replace_one_ops(sess.doc(), m, replacement),
+            1,
+        ),
     };
     sess.do_ops(&ops).map_err(|e| e.to_string())?; // one undo unit; no-op if empty
-    Ok(replaced)
+    Ok((replaced, left.len()))
 }
 
 /// Insert `text` at a char-offset caret inside one simple paragraph as ONE undo unit (`do_op`). The
@@ -1426,7 +1435,7 @@ pub enum Intent {
     },
     /// Drop the pending proposal without applying it.
     DiscardProposal,
-    /// Read-only search of the open document's editable simple paragraphs.
+    /// Read-only search of the open document's editable simple paragraphs and table cells.
     Find {
         query: String,
         case_sensitive: bool,
@@ -2006,9 +2015,12 @@ pub enum Outcome {
         matches: Vec<FindMatch>,
     },
     /// Replace result: number of occurrences replaced + the new page count (0 if no rhwp render).
+    /// `skipped` = matches that stay as they are because something visible sits between their letters or
+    /// the text belongs to a text box in a cell (#692).
     Replaced {
         replaced: usize,
         pages: u32,
+        skipped: usize,
     },
     /// Hit-test result: the editable model target, or `None` for a click off any text line.
     Hit(Option<HitResult>),
@@ -2076,8 +2088,16 @@ pub fn outcome_to_json(o: &Outcome) -> Value {
         Outcome::Found { matches } => {
             json!({ "kind": "found", "matches": serde_json::to_value(matches).unwrap_or(Value::Null) })
         }
-        Outcome::Replaced { replaced, pages } => {
-            json!({ "kind": "replaced", "replaced": replaced, "pages": pages })
+        Outcome::Replaced {
+            replaced,
+            pages,
+            skipped,
+        } => {
+            let mut v = json!({ "kind": "replaced", "replaced": replaced, "pages": pages });
+            if *skipped > 0 {
+                v["skipped"] = json!(skipped);
+            }
+            v
         }
         Outcome::Hit(hit) => {
             json!({ "kind": "hit", "hit": serde_json::to_value(hit).unwrap_or(Value::Null) })
@@ -3168,10 +3188,14 @@ fn apply_at_revision(
                 case_sensitive,
                 whole_word,
             };
-            let replaced = do_replace(session, &query, &replacement, opts, all)?;
+            let (replaced, skipped) = do_replace(session, &query, &replacement, opts, all)?;
             // Live page count via OUR engine after the edit (P1: edited docs count from the IR).
             let pages = page_count_u32(session).unwrap_or(0);
-            Ok(Outcome::Replaced { replaced, pages })
+            Ok(Outcome::Replaced {
+                replaced,
+                pages,
+                skipped,
+            })
         }
         Intent::PageCount => Ok(Outcome::PageCount(page_count_u32(session)?)),
         Intent::Render { page } => Ok(Outcome::Rendered(render_current(session, page)?)),
@@ -4053,10 +4077,20 @@ fn call_tool(name: &str, args: &Value, session: &mut Session) -> Result<String, 
             let matches = do_find(session, &query, opts)?;
             let mut out = format!("{} match(es) for {query:?}", matches.len());
             for m in &matches {
-                out.push_str(&format!(
-                    "\nsection {} block {} node {} @ char {} len {}",
-                    m.section, m.block, m.node.0, m.start, m.len
-                ));
+                out.push_str(&format!("\nsection {} block {}", m.section, m.block));
+                match m.path.as_slice() {
+                    [] => out.push_str(&format!(" node {}", m.node.0)),
+                    path => {
+                        for (i, step) in path.iter().enumerate() {
+                            if i > 0 {
+                                out.push_str(&format!(" > table in block {}", step.block));
+                            }
+                            out.push_str(&format!(" cell ({}, {})", step.row, step.col));
+                        }
+                        out.push_str(&format!(" line {}", m.para));
+                    }
+                }
+                out.push_str(&format!(" @ char {} len {}", m.start, m.len));
             }
             Ok(out)
         }
@@ -4068,8 +4102,12 @@ fn call_tool(name: &str, args: &Value, session: &mut Session) -> Result<String, 
                 case_sensitive: arg_bool("case_sensitive"),
                 whole_word: arg_bool("whole_word"),
             };
-            let replaced = do_replace(session, &query, &replacement, opts, arg_bool("all"))?;
-            Ok(format!("replaced {replaced} occurrence(s)"))
+            let (replaced, skipped) =
+                do_replace(session, &query, &replacement, opts, arg_bool("all"))?;
+            Ok(match skipped {
+                0 => format!("replaced {replaced} occurrence(s)"),
+                n => format!("replaced {replaced} occurrence(s), {n} cannot be replaced"),
+            })
         }
         other => Err(format!("unknown tool: {other}")),
     }

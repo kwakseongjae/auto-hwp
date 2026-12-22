@@ -799,7 +799,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "Read-only search of the open document's editable simple paragraphs.",
+      "description": "Read-only search of the open document's editable simple paragraphs and table cells.",
       "properties": {
         "case_sensitive": {
           "type": "boolean"
@@ -3683,7 +3683,7 @@
       ],
       [
         "Replace",
-        "find and replace in simple paragraphs, all five fields required. Set all to true for every match, false for the first. Preserve untouched runs"
+        "find and replace in simple body paragraphs and table cells, all five fields required. Set all to true for every match, false for the first. Preserve untouched runs"
       ],
       [
         "SetCharFmt",

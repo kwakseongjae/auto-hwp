@@ -43,10 +43,11 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 - **표 셀의 글 편집이 이제 거절될 수 있다 (#690).** `SetTableCell` · `SetTableCellRuns` 의 새 글이 그림 · 체크 상자 · 수식 · 각주처럼
   눈에 보이는 요소의 **앞뒤 글을 한꺼번에** 바꾸면 `invalid target: SetTableCell: <요소 이름> …` 으로 거절하고 문서는 그대로 둔다(wasm 코드
   `invalid_target`). 셀 안 글상자 · 그림 캡션의 글을 셀 글로 고치는 것도 같다. 전에는 성공하면서 그 요소를 지웠다. 그 밖의 편집은 요소를
-  남기고 성공한다. 마이그레이션: 요소 한쪽의 글만 바꾸는 명령으로 나누거나, 원자 묶음 안에서는 이 오류를 처리한다.
+  남기고 성공한다. 마이그레이션: 요소 한쪽의 글만 바꾸는 명령으로 나누거나, 원자 묶음 안에서는 이 오류를 처리한다. 셀 글을 써서 견본 그림을 지우던 호스트는
+  그 그림의 문단을 `DeleteNestedBlock` 으로 지운다.
   *(EN — Breaking: a cell text edit is refused with `invalid target: …` when it replaces the text on both sides of a visible element at
   once, or changes the text of a text box / caption inside the cell. Before, it succeeded and dropped the element. Split the edit, or handle
-  the error.)*
+  the error. A host that relied on a cell write to drop a sample picture deletes that paragraph with `DeleteNestedBlock`.)*
 - **`TableMergeCells` 가 요소만 든 셀을 빈 셀로 보지 않는다 (#690).** 체크 상자 · 글자 겹침처럼 모델에 형이 없는 것만 든 셀을 삼키는 합치기는
   `non-empty cell outside top left` 로 거절한다. 전에는 요소가 함께 없어졌다. 마이그레이션: 그 셀이 왼쪽 위가 되게 합친다.
   *(EN — Breaking: merging no longer treats a cell holding only an unmodeled element as empty.)*
@@ -55,6 +56,19 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
   `..Default::default()` 를 쓴다. Rust 크레이트 전용.
   *(EN — Breaking: new field `Paragraph.cell_source` (export provenance of a table-cell paragraph). Struct-literal constructors add
   `cell_source: None`. Rust only.)*
+- **`Find` 결과에 표 셀에서 찾은 것이 함께 온다 (#692).** 셀에서 찾은 것은 `path`(셀 경로) · `para`(셀 글의 줄 순번)를 갖고 `node` 가 0이다. 본문에서
+  찾은 것의 꼴은 그대로다. `Replace` 도 셀 글을 바꾼다. 마이그레이션: `node` 로 자리를 찾던 호스트는 `path` 가 있으면 셀 캐럿(`CaretRectCell`)으로
+  찾는다(`FindController.locate` 는 이미 그렇게 한다). 본문만 바꾸려면 `Find` 결과에서 `path` 없는 것만 골라 문단 명령으로 바꾼다.
+  Rust 크레이트: `find::Match` 에 `path` · `para`, `Outcome::Replaced` 에 `skipped`, `FindMatch` 에 `path` · `para`, `Op::ReplaceCellText` 가 늘었다.
+  *(EN — Breaking: `Find` also returns matches in table cells — they carry `path` and `para`, and `node` is 0 — and `Replace` changes them.
+  Hosts that locate a match by `node` use the cell caret when `path` is present. Body matches are unchanged.)*
+
+### 추가 (Added)
+
+- **찾기 · 바꾸기가 표 셀과 중첩 표까지 간다 (#692).** 병합 셀 · 1×1 틀 안의 표도 읽는 순서대로 찾고, 바꾼 글은 그 자리 글자 모양을 따르며 같은
+  문단의 다른 런과 요소는 그대로다. 전체가 되돌리기 한 번이다. 찾은 글자 사이에 눈에 보이는 요소가 있거나 셀 안 글상자의 글이면 바꾸지 않고
+  그 수를 `skipped`(`ReplaceResult.skipped`)로 알린다. 찾기 막대의 표시도 셀 안의 자리를 가리킨다. / Find and replace reach table cells and
+  nested tables; matches that cannot be replaced are counted in `skipped`.
 
 ### 고침 (Fixed)
 

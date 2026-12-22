@@ -322,7 +322,7 @@ Proposal v1 계약으로 컴파일되고 live revision을 다시 확인하므로
 
 ### 6.3 찾기 / 바꾸기
 
-#### `Find` — 편집 가능한 단순 문단에서 검색(읽기 전용)
+#### `Find` — 편집 가능한 단순 문단 · 표 셀에서 검색(읽기 전용)
 ```json
 { "intent": "Find", "query": "문서", "case_sensitive": false, "whole_word": false }
 ```
@@ -331,6 +331,15 @@ Proposal v1 계약으로 컴파일되고 live revision을 다시 확인하므로
 | `query` | string | 검색어 | ● |
 | `case_sensitive` | bool | 대소문자 구분 | ● |
 | `whole_word` | bool | 온전한 단어 | ● |
+
+본문의 단순 문단과 모든 표 셀(병합 셀 · 1×1 틀 안의 표 · 중첩 표)을 읽는 순서로 찾는다(#692). 머리말 · 꼬리말 · 각주와 그림 · 필드를 품은
+본문 문단은 찾지 않는다. 결과 `{ kind: "found", matches: [...] }` 의 한 건:
+
+| 필드 | 뜻 |
+|------|----|
+| `section` · `block` | 구역 · 최상위 블록 순번(셀에서 찾았으면 가장 바깥 표) |
+| `node` · `start` · `len` | 본문: 문단 NodeId 와 문단 글의 글자 위치 · 길이. 셀: `node` 는 0, `start` 는 그 줄의 첫 글자부터 센다 |
+| `path` · `para` | 셀에서 찾았을 때만 — 셀 경로(`SetTableCellRuns` · `CaretRectCell` 의 `path` 와 같다)와 셀 글을 `"\n"` 으로 나눈 줄 순번 |
 
 #### `Replace` — 찾아 바꾸기(1 undo 단위)
 ```json
@@ -342,7 +351,10 @@ Proposal v1 계약으로 컴파일되고 live revision을 다시 확인하므로
 | `replacement` | string | 대체 텍스트 | ● |
 | `case_sensitive` | bool | 대소문자 구분 | ● |
 | `whole_word` | bool | 온전한 단어 | ● |
-| `all` | bool | `true`=전체, `false`=첫 매치만 | ● |
+| `all` | bool | `true`=전체, `false`=바꿀 수 있는 첫 매치만 | ● |
+
+`Find` 가 찾는 곳을 모두 바꾼다. 셀에서는 바꾼 글이 첫 글자의 글자 모양을 따르고, 같은 문단의 다른 run · 그림 · 필드 · 체크 상자는 그대로다.
+찾은 글자 사이에 눈에 보이는 요소가 있거나 셀 안 글상자의 글이면 바꾸지 않고 결과의 `skipped` 에 그 수를 싣는다(0이면 필드가 없다).
 
 ### 6.4 WYSIWYG 캐럿 지오메트리
 

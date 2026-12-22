@@ -461,7 +461,7 @@ export type Outcome =
   | { kind: 'committed'; ops: number }
   | { kind: 'discarded'; discarded: boolean }
   | { kind: 'found'; matches: unknown[] }
-  | { kind: 'replaced'; replaced: number; pages: number }
+  | { kind: 'replaced'; replaced: number; pages: number; skipped?: number }
   | { kind: 'hit'; hit: BlockHit | null }
   | { kind: 'caret'; caret: unknown | null }
   | { kind: 'edited'; pages: number }

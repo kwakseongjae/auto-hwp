@@ -125,6 +125,33 @@ describe("FindController — geometry (caretRect resolution, no new engine query
     await expect(find.locateAll(3)).resolves.toEqual([null]);
   });
 
+  it("locate answers a match in a table cell through the cell caret, on the page IT names (#692)", async () => {
+    const path = [{ block: 4, row: 1, col: 2 }, { block: 0, row: 0, col: 1 }];
+    const asked: unknown[] = [];
+    const { find } = controller({
+      find: [M({ node: 0, block: 4, start: 3, path, para: 2 })],
+      caret: () => {
+        throw new Error("the body caret must not be asked");
+      },
+      cellCaret: (section, block, row, col, para, offset) => {
+        asked.push([section, block, row, col, para, offset]);
+        return { page: 2, x: 10 + offset * 8, top: 50, height: 12 };
+      },
+    });
+    await find.search("찾기");
+    expect(await find.locate(find.current!, 3)).toEqual({ page: 2, box: { x: 34, y: 50, w: 16, h: 12 } });
+    expect(asked).toEqual([[0, 4, 1, 2, 2, 3], [0, 4, 1, 2, 2, 5]]);
+  });
+
+  it("locate returns null for a cell match when the backend has no cell caret", async () => {
+    const { find } = controller({
+      find: [M({ node: 0, path: [{ block: 0, row: 0, col: 0 }], para: 0 })],
+      caret: { x: 1, top: 1, height: 1 },
+    });
+    await find.search("찾기");
+    expect(await find.locate(find.current!, 1)).toBeNull();
+  });
+
   it("locateAll returns index-aligned boxes for every match", async () => {
     const { find } = controller({ find: [M({ node: 1, start: 0, len: 2 }), M({ node: 2, start: 3, len: 2 })], caret, pages: 3 });
     await find.search("가");

@@ -20,7 +20,7 @@ const DEFAULT: &[(&str, &str)] = &[
     ("DeleteBlock", "delete the block at (section, index). DESTRUCTIVE. Explicit user request only"),
     ("MoveBlock", "move a block to a block index (length = end)"),
     ("MoveImage", "move an image preserving its dimensions in HWPUNIT"),
-    ("Replace", "find and replace in simple paragraphs, all five fields required. Set all to true for every match, false for the first. Preserve untouched runs"),
+    ("Replace", "find and replace in simple body paragraphs and table cells, all five fields required. Set all to true for every match, false for the first. Preserve untouched runs"),
     ("SetCharFmt", "patch paragraph or cell runs, preserving unnamed attributes. Cell is [row,col]"),
     ("SetTableColWidths", "set positive relative ratios, one per column"),
     ("SetPageMargins", "replace all four section margins in mm"),
