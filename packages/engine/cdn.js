@@ -18,7 +18,7 @@
 
 /** The version this build of the JS ships with — the CDN pin. Kept in lockstep with package.json by
  *  `scripts/build-wasm.mjs` (the prepack hook), which fails the pack when the two disagree. */
-export const ENGINE_VERSION = "0.0.33";
+export const ENGINE_VERSION = '0.0.33';
 
 /** UNCOMPRESSED size of `pkg/hwp_wasm_bg.wasm` as published in ENGINE_VERSION (measured: 0.0.17 publish workflow,
  *  binaryen 119 `wasm-opt -Oz` with the binary's own target_features — #364 → 8,860,621 B; 0.0.25 publish dry-run 49290449912 → 8,865,428 B).
@@ -28,7 +28,7 @@ export const ENGINE_VERSION = "0.0.33";
  *  `scripts/build-wasm.mjs` warns when the local artifact drifts from this number. */
 export const WASM_BYTES = 9137807;
 
-const CDN_ORIGIN = "https://cdn.jsdelivr.net";
+const CDN_ORIGIN = 'https://cdn.jsdelivr.net';
 
 /** Base URL of the published package on jsDelivr, pinned to `version` (default: this build's). */
 export function cdnBase(version = ENGINE_VERSION) {
@@ -56,7 +56,7 @@ export function defaultWorkerUrl(version) {
 /** True when `href` resolves to the page's own origin (or there is no browser origin at all, e.g. in
  *  Node/jsdom tests — nothing to violate there). */
 export function isSameOriginUrl(href) {
-  if (typeof location === "undefined" || !location?.href) return true;
+  if (typeof location === 'undefined' || !location?.href) return true;
   try {
     return new URL(String(href), location.href).origin === location.origin;
   } catch {
@@ -74,30 +74,26 @@ function codedError(message, code) {
  *  compiled `WebAssembly.Module` are already in memory; a caller-supplied `Response`/`Request` is the
  *  caller's own transfer. */
 function isUrlish(input) {
-  return (
-    input == null ||
-    typeof input === "string" ||
-    (typeof URL !== "undefined" && input instanceof URL)
-  );
+  return input == null || typeof input === 'string' || (typeof URL !== 'undefined' && input instanceof URL);
 }
 
 // A content-encoded response reports the COMPRESSED length in Content-Length while `body` yields
 // DECOMPRESSED bytes — the two cannot be divided. (jsDelivr answers `access-control-expose-headers: *`
 // so this header IS readable cross-origin; a host that hides it just lands on the estimate lane.)
 function isEncoded(value) {
-  return !!value && value.toLowerCase() !== "identity";
+  return !!value && value.toLowerCase() !== 'identity';
 }
 
 // A static host that answers missing assets with its SPA index.html is the classic embed footgun: the
 // bytes then fail to COMPILE with an opaque error. Fail early and name the cause instead.
 function assertWasmContentType(res, url) {
-  const ct = (res.headers.get("content-type") || "").toLowerCase();
+  const ct = (res.headers.get('content-type') || '').toLowerCase();
   if (!ct) return; // no claim — let the compiler judge the bytes
   if (/wasm|octet-stream|binary/.test(ct)) return;
   throw codedError(
     `engine wasm URL served "${ct}" (expected application/wasm) — ${url}\n` +
-      "The asset is probably missing and your host answered with an HTML fallback page.",
-    "wasm_fetch",
+      'The asset is probably missing and your host answered with an HTML fallback page.',
+    'wasm_fetch',
   );
 }
 
@@ -108,15 +104,12 @@ function assertWasmContentType(res, url) {
 export async function fetchWasmResponse(url, onProgress, expectedBytes) {
   const res = await fetch(url);
   if (!res.ok) {
-    throw codedError(
-      `engine wasm fetch failed: ${res.status} ${res.statusText || ""} — ${url}`.trim(),
-      "wasm_fetch",
-    );
+    throw codedError(`engine wasm fetch failed: ${res.status} ${res.statusText || ''} — ${url}`.trim(), 'wasm_fetch');
   }
   assertWasmContentType(res, url);
 
-  const encoded = isEncoded(res.headers.get("content-encoding"));
-  const declared = Number(res.headers.get("content-length") || 0);
+  const encoded = isEncoded(res.headers.get('content-encoding'));
+  const declared = Number(res.headers.get('content-length') || 0);
   let total = 0;
   let estimated = false;
   if (expectedBytes > 0) {
@@ -131,27 +124,16 @@ export async function fetchWasmResponse(url, onProgress, expectedBytes) {
   const emit = (loaded, done) => {
     // An estimated denominator must never claim 100% before the stream actually ends.
     const raw = total > 0 ? loaded / total : null;
-    const ratio = done
-      ? 1
-      : raw == null
-        ? null
-        : Math.min(raw, estimated ? 0.999 : 1);
+    const ratio = done ? 1 : raw == null ? null : Math.min(raw, estimated ? 0.999 : 1);
     try {
-      onProgress({
-        loaded,
-        total: total || null,
-        ratio,
-        done,
-        estimated,
-        url: String(url),
-      });
+      onProgress({ loaded, total: total || null, ratio, done, estimated, url: String(url) });
     } catch {
       /* a broken progress observer must never fail the load */
     }
   };
 
   const headers = new Headers();
-  headers.set("Content-Type", "application/wasm");
+  headers.set('Content-Type', 'application/wasm');
 
   emit(0, false);
   if (!res.body) {
@@ -162,7 +144,7 @@ export async function fetchWasmResponse(url, onProgress, expectedBytes) {
   }
 
   let loaded = 0;
-  if (typeof TransformStream === "function") {
+  if (typeof TransformStream === 'function') {
     const counter = new TransformStream({
       transform(chunk, controller) {
         loaded += chunk.byteLength ?? chunk.length ?? 0;
@@ -206,14 +188,7 @@ export function resolveWasmInput(input, options = {}) {
     // Bytes / compiled Module / caller-owned Response — nothing to download.
     if (onProgress) {
       try {
-        onProgress({
-          loaded: 0,
-          total: null,
-          ratio: 1,
-          done: true,
-          estimated: false,
-          url: null,
-        });
+        onProgress({ loaded: 0, total: null, ratio: 1, done: true, estimated: false, url: null });
       } catch {
         /* observer error */
       }
@@ -221,7 +196,7 @@ export function resolveWasmInput(input, options = {}) {
     return input;
   }
   const url = input == null ? defaultWasmUrl() : String(input);
-  if (!onProgress || typeof fetch !== "function") return url;
+  if (!onProgress || typeof fetch !== 'function') return url;
   return fetchWasmResponse(url, onProgress, expectedBytes);
 }
 
