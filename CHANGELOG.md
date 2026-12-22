@@ -65,6 +65,9 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ### 고침 (Fixed)
 
+- **HWPX 의 숨은 설명이 본문으로 읽히지 않는다 (#707).** 숨은 설명 안의 문단이 화면에 빈 줄로 나오고, 거기에 쓴 글은 새 본문 문단으로 저장됐다. 이제 화면에 나오지 않고 저장본에 그대로 남는다. 숨은 설명이 든 문서는
+  그 뒤 블록 번호가 설명의 문단 수만큼 앞당겨지므로, 블록 주소를 저장해 둔 호스트는 다시 읽는다. *(EN — Paragraphs inside a HWPX hidden comment are no longer read as body text; they stay in the saved
+  file. In such a document the block numbers after the comment move down by its paragraph count.)*
 - **표를 품은 1×1 셀의 글을 모두 지우고 다시 써도 안쪽 표의 글을 덮어쓰지 않는다 (#710).** 글이 비는 순간 그 셀의 주소가 안쪽 표의 첫 셀로 바뀌어, 다음에 쓴 글이 그 셀에 들어가고 바깥 셀은 화면에서 사라졌다. 이제 문서를 연 뒤 셀의 주소는
   편집으로 바뀌지 않는다. 빈 1×1 셀에 표를 넣거나 안쪽 표를 한 행으로 줄일 때도 같다. 글을 비운 채 저장해 다시 열면 전처럼 안쪽 표로 읽는다. / Emptying a 1×1 cell that holds a table no longer sends the next write into that table: a
   cell keeps its address while the document is open.
