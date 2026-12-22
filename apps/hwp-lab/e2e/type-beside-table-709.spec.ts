@@ -18,6 +18,7 @@ async function fixture() {
   text(1, Array(10).fill("옆").join("\n"));
   const { block, row, col } = CELL;
   doc.applyIntent({ intent: "InsertTableAt", section: 0, index: 0, path: [{ block, row, col }], rows: [[{ text: "속" }]] });
+  doc.applyIntent({ intent: "DeleteNestedBlock", section: 0, path: [{ block, row, col }], index: 2 }); // 셀에 있던 빈 줄
   const bytes = doc.toHwpx();
   const saved = HwpDoc.open(bytes, "t.hwpx");
   const box = saved.cellBoxes(0).find((b) => b.path.length === 1 && b.block === block && b.row === row && b.col === col)!;

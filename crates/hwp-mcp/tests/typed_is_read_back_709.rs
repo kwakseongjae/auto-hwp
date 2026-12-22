@@ -307,10 +307,15 @@ fn every_cell_of_the_samples_that_holds_an_object_reads_as_written() {
                     typed += 1;
                 }
             }
-            if write(&mut s, &path, &["새".into()]).is_ok() {
-                assert_eq!(read(&s, &path), ["새"], "{name} {path:?}");
-                undo(&mut s, 1);
+            let mut written = 0;
+            for lines in [vec!["새"], vec!["새", "", "줄"], vec!["줄", "새"]] {
+                let lines: Vec<String> = lines.into_iter().map(String::from).collect();
+                if write(&mut s, &path, &lines).is_ok() {
+                    assert_eq!(read(&s, &path), lines, "{name} {path:?}");
+                    written += 1;
+                }
             }
+            undo(&mut s, written);
         }
     }
     eprintln!("{cells_seen} cells, {typed} lines typed into, {refused} refused");
