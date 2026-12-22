@@ -4046,7 +4046,7 @@ fn apply_at_revision(
             let sess = session.doc.as_mut().ok_or("no document open")?;
             // Resolve the insert index from the anchor (same "after / section-end" semantics the desktop
             // drop uses): `Some(b)` → after block b (clamped to the section end); `None` → the section end.
-            let path = path.unwrap_or_default();
+            let path = insert_path(path, "InsertImage")?;
             let end = resolve_insert_end(sess, section, &path)?;
             let index = match (index, block) {
                 (Some(i), _) => i,
@@ -4090,7 +4090,7 @@ fn apply_at_revision(
             // `None` → the section (or cell) END (resolved here so the op's `index == len` append semantics
             // absorb the end-append); `Some(i)` passes through — past-end stays an honest op error.
             let sess = session.doc.as_mut().ok_or("no document open")?;
-            let path = path.unwrap_or_default();
+            let path = insert_path(path, "InsertTableAt")?;
             let index = match index {
                 Some(i) => i,
                 None => resolve_insert_end(sess, section, &path)?,
@@ -4260,6 +4260,20 @@ fn each_section(
     doc.do_ops(&ops).map_err(|e| e.to_string())?;
     let pages = page_count_u32(session).unwrap_or(0);
     Ok(Outcome::Edited { pages })
+}
+
+/// The cell an insert goes into, empty for the body. An explicitly empty path is refused: the caller meant a
+/// cell and lost its address, and `index` would land on a body block instead.
+fn insert_path(
+    path: Option<Vec<hwp_ops::CellStep>>,
+    intent: &str,
+) -> Result<Vec<hwp_ops::CellStep>, String> {
+    match path {
+        Some(path) if path.is_empty() => Err(format!(
+            "invalid intent: {intent}.path is empty (name a cell, or leave path out for the body)"
+        )),
+        path => Ok(path.unwrap_or_default()),
+    }
 }
 
 /// The block index that appends: at the end of the cell `path` reaches, or of the section without one.

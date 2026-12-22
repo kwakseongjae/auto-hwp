@@ -388,6 +388,11 @@ fn what_cannot_be_done_is_refused_by_name() {
             json!({"intent":"InsertTableAt","section":0,"index":null,"path":nowhere,"rows":[[{}]]}),
             "out of range",
         ),
+        // A lost cell address is not the body.
+        (table(&[], Some(0), true), "InsertTableAt.path is empty"),
+        (table(&[], None, true), "InsertTableAt.path is empty"),
+        (picture(&[], Some(0)), "InsertImage.path is empty"),
+        (with(json!({"path":[],"para":0})), "invalid intent:"),
     ] {
         let e = apply_intent_json(&mut s, &intent).err().expect("refused");
         assert!(e.contains(why), "{intent}: {e}");

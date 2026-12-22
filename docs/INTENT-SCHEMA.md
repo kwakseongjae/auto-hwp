@@ -890,7 +890,7 @@ visual affinity**를 쓴다. 반면 아래 `CaretRectBody`는 주소의 canonica
 | `treat_as_char` | bool/null | **#441 추가(0.0.15).** HWPX `<hp:pos treatAsChar>`. 생략/`true` = 글자처럼 취급(지금까지와 같음 — 한/글은 쪽에서 나누지 않는다), `false` = 문단 기준 표 — 한/글이 행 경계에서 쪽을 나눈다(`pageBreak="CELL"`) | ○ |
 | `path` | CellStep[]/null | **#695 추가.** 표 셀 안에 넣기 — 셀까지의 경로(`DeleteNestedBlock` 과 같은 주소). 있으면 `index` 는 그 셀 안의 블록 순번(생략 = 셀 끝)이고 `col_widths` 는 셀 안쪽 폭에 맞춘다 | ○ |
 
-**표 셀 안에 넣기(#695).** `{"intent":"InsertTableAt","section":0,"path":[{"block":6,"row":1,"col":2}],"index":null,"rows":[[{},{}]]}`.
+**표 셀 안에 넣기(#695).** `{"intent":"InsertTableAt","section":0,"path":[{"block":6,"row":1,"col":2}],"index":null,"rows":[[{},{}]]}`. 빈 `path`(`[]`)는 `invalid intent:` 로 거절한다(셀 주소를 잃은 것으로 본다). 본문이면 `path` 를 뺀다.
 새 표의 폭은 셀 안쪽 폭이고 글자 모양은 그 셀 글(없으면 이웃 본문)을 따른다. 셀에 있던 글 · 표 · 그림 · 필드는 원본 바이트로 남는다. 셀 안에서는
 표 뒤에 담는 문단 블록이 바로 붙어(블록 둘) 다시 연 문서와 순번이 같고, `DeleteNestedBlock` 으로 그 표를 지우면 함께 없어진다. 메뉴 같은 화면 요소는
 없다 — 쓰는 쪽이 정한다.

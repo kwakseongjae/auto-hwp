@@ -107,7 +107,7 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 - **쪽 번호 · 머리말 · 꼬리말을 넣고 바꾸고 지우는 명령 (#701).** `SetPageNumber`(위치 · 모양 · 줄표 · 시작 번호) · `RemovePageNumber` · `SetHeaderFooter` ·
   `RemoveHeaderFooter`. 구역을 적지 않으면 문서 전체다. AI 스키마에도 있다. 메뉴는 더하지 않았다. / Commands to set, replace and remove page numbers, headers and
   footers.
-- **표 셀 안에 표 · 그림을 넣는다 (#695).** `InsertTableAt` · `InsertImage` 의 `path` 가 셀을 가리키면 그 셀 안에 넣는다. 표는 셀 안쪽 폭에 맞고, 셀에 있던
+- **표 셀 안에 표 · 그림을 넣는다 (#695).** `InsertTableAt` · `InsertImage` 의 `path` 가 셀을 가리키면 그 셀 안에 넣는다. 빈 `path` 는 본문으로 보지 않고 거절한다. 표는 셀 안쪽 폭에 맞고, 셀에 있던
   것은 원본 바이트로 남는다. `InsertImage.index` 로 맨 앞에도 넣는다. TS 도우미 `insertTable` · `insertImage` 는 마지막 인자로 `path` 를 받는다. 메뉴는 더하지 않았다.
   / Tables and pictures can be inserted inside a table cell (`path`); no new UI.
 - **표 셀 안 문단의 줄 간격 · 정렬 · 나눔 (#490).** `SetParagraphShape` 가 `path` + `para` 를 받는다. / `SetParagraphShape` reaches a paragraph in a table cell.
