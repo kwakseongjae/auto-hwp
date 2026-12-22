@@ -522,6 +522,7 @@ fn collect_used_shapes(doc: &SemanticDoc, chars: &mut IdxSet, paras: &mut IdxSet
                     if let Some(h) = t.holder_para_shape {
                         paras.insert(h);
                     }
+                    chars.extend(t.holder_char_shape);
                     for c in &t.cells {
                         walk_all(&c.blocks, chars, paras);
                     }
@@ -1256,7 +1257,8 @@ fn patch_section_xml(
                     .and_then(|i| plan.para_id(i))
                     .unwrap_or_else(|| base_para_ref.to_string());
                 piece.push_str(&format!(
-                    "<hp:p id=\"{pid}\" paraPrIDRef=\"{holder_ref}\" styleIDRef=\"0\" pageBreak=\"{pb}\" columnBreak=\"0\" merged=\"0\"><hp:run charPrIDRef=\"{plain_ref}\">"
+                    "<hp:p id=\"{pid}\" paraPrIDRef=\"{holder_ref}\" styleIDRef=\"0\" pageBreak=\"{pb}\" columnBreak=\"0\" merged=\"0\"><hp:run charPrIDRef=\"{}\">",
+                    tbl.holder_char.map_or_else(|| plain_ref.to_string(), &cref)
                 ));
                 emit_table(&mut piece, tid, tbl, &body_ctx, &mut next_id);
                 piece.push_str("<hp:t></hp:t></hp:run></hp:p>");
@@ -1265,6 +1267,8 @@ fn patch_section_xml(
                 bin_ref,
                 width,
                 height,
+                para_shape,
+                char_shape,
             } => {
                 let pid = next_id;
                 let picid = next_id + 1;
@@ -1276,8 +1280,8 @@ fn patch_section_xml(
                     bin_ref,
                     *width,
                     *height,
-                    base_para_ref,
-                    &plain_ref,
+                    &pref(*para_shape),
+                    &cref(*char_shape),
                 );
             }
             EmitBlock::Equation(eq) => {
@@ -2085,6 +2089,7 @@ fn build_table_patch(
         fixed_row_heights: t.fixed_row_heights,
         header_off: table_emit_props(t).1,
         title_cells_known: t.title_cells_known,
+        holder_char: None,
         holder_para: None, // in-place re-emit stays inside the original holder <hp:p>
         treat_as_char: table_emit_props(t).0,
         float: t.float_placement.clone(),
@@ -3206,6 +3211,8 @@ struct EmitTable {
     /// #440 — the holder `<hp:p>`'s paragraph shape (`Table::holder_para_shape`); `None` ⇒ the
     /// section fallback `paraPrIDRef` (legacy).
     holder_para: Option<usize>,
+    /// #696 — the holder run's char shape (`Table::holder_char_shape`); `None` ⇒ the section fallback.
+    holder_char: Option<usize>,
     /// #441 — `<hp:pos treatAsChar>`; `true` = the legacy inline table.
     treat_as_char: bool,
     /// #467 — floating placement (`Table::float_placement`); `None` = the legacy inline `<hp:pos>`.
@@ -3275,11 +3282,14 @@ enum EmitBlock {
     },
     Table(Box<EmitTable>),
     /// An image, emitted as a `<hp:pic>` wrapped in its own paragraph. `bin_ref` is the manifest
-    /// item id + `binaryItemIDRef`; width/height are the display size in HWPUNIT.
+    /// item id + `binaryItemIDRef`; width/height are the display size in HWPUNIT. The paragraph and its
+    /// run keep their own shapes (#696) — the line a picture stands in is spaced and aligned by them.
     Image {
         bin_ref: String,
         width: i32,
         height: i32,
+        para_shape: usize,
+        char_shape: usize,
     },
     /// A 수식, emitted as `<hp:equation>` wrapped in its own paragraph (the script is verbatim).
     Equation(EquationRef),
@@ -3321,12 +3331,12 @@ fn project_block(b: &Block) -> EmitBlock {
                 .any(|i| matches!(i, Inline::Image(_)))
                 && !paragraph_has_visible_text(p) =>
         {
-            let im = p
+            let (im, char_shape) = p
                 .runs
                 .iter()
-                .flat_map(|r| &r.content)
-                .find_map(|i| match i {
-                    Inline::Image(im) => Some(im),
+                .flat_map(|r| r.content.iter().map(|i| (i, r.char_shape)))
+                .find_map(|(i, shape)| match i {
+                    Inline::Image(im) => Some((im, shape)),
                     _ => None,
                 })
                 .expect("guard guarantees an image");
@@ -3334,6 +3344,8 @@ fn project_block(b: &Block) -> EmitBlock {
                 bin_ref: im.bin_ref.clone(),
                 width: im.width,
                 height: im.height,
+                para_shape: p.para_shape,
+                char_shape,
             }
         }
         // An equation-ONLY paragraph → EmitBlock::Equation (also before the text path). The .hwp lift
@@ -3386,6 +3398,7 @@ fn project_block(b: &Block) -> EmitBlock {
             header_off: table_emit_props(t).1,
             title_cells_known: t.title_cells_known,
             holder_para: t.holder_para_shape,
+            holder_char: t.holder_char_shape,
             treat_as_char: table_emit_props(t).0,
             float: t.float_placement.clone(),
             tbl_page_break: table_emit_props(t).2,
@@ -3691,7 +3704,8 @@ fn emit_cell_content(out: &mut String, blocks: &[EmitBlock], ctx: &BodyCtx, next
                     .unwrap_or_else(|| base_para_ref.to_string());
                 out.push_str(&format!(
                     "<hp:p id=\"{pid}\" paraPrIDRef=\"{holder_ref}\" styleIDRef=\"0\" pageBreak=\"{pb}\" columnBreak=\"0\" merged=\"0\"><hp:run charPrIDRef=\"{}\">",
-                    ctx.plain_ref
+                    tbl.holder_char
+                        .map_or_else(|| ctx.plain_ref.to_string(), ctx.cref)
                 ));
                 emit_table(out, tid, tbl, ctx, next_id);
                 out.push_str("<hp:t></hp:t></hp:run></hp:p>");
@@ -3700,6 +3714,8 @@ fn emit_cell_content(out: &mut String, blocks: &[EmitBlock], ctx: &BodyCtx, next
                 bin_ref,
                 width,
                 height,
+                para_shape,
+                char_shape,
             } => {
                 let pid = *next_id;
                 let picid = *next_id + 1;
@@ -3711,8 +3727,8 @@ fn emit_cell_content(out: &mut String, blocks: &[EmitBlock], ctx: &BodyCtx, next
                     bin_ref,
                     *width,
                     *height,
-                    base_para_ref,
-                    ctx.plain_ref,
+                    &(ctx.pref)(*para_shape),
+                    &(ctx.cref)(*char_shape),
                 );
             }
             EmitBlock::Equation(eq) => {
@@ -3922,7 +3938,7 @@ fn emit_paragraph(
 fn emit_table(out: &mut String, tid: u64, t: &EmitTable, ctx: &BodyCtx, next_id: &mut u64) {
     let (bf, bf_ref) = (ctx.bf, ctx.bf_ref);
     const W_DEFAULT: u64 = 42520; // standard A4 text width in HWPUNIT (fallback when widths unknown)
-    const RH: u64 = 2200; // ~7.7mm per row (fallback when stored heights unknown)
+    const RH: u64 = hwp_model::document::NEW_TABLE_ROW_HEIGHT as u64; // when stored heights are unknown
     let (rows, cols) = (t.rows, t.cols);
     // Use the CAPTURED per-column widths when they're present and valid (one positive entry per
     // column) — this preserves a .hwp table's real proportions (e.g. a narrow label column + wide
@@ -3972,7 +3988,7 @@ fn emit_table(out: &mut String, tid: u64, t: &EmitTable, ctx: &BodyCtx, next_id:
     let w = w_total; // table box width = sum of column widths
                      // Outer margins: unknown (editor tables) → the legacy 283 box. See `emit_outer_margin`.
     let [oml, omr, omt, omb] = t.outer_margin.map_or([283; 4], |m| m.map(|v| v.max(0)));
-    let [iml, imr, imt, imb] = t.padding.unwrap_or([510, 510, 141, 141]);
+    let [iml, imr, imt, imb] = t.padding.unwrap_or(hwp_model::document::NEW_TABLE_PADDING);
     // Table OUTLINE borderFill (표 외곽): the synthesized faithful entry, else the reused document bf.
     // 이슈 247: 저장 높이가 정확값이면 HWPX 에도 그렇게 적는다(자동 맞춤 안 함).
     let no_adjust = u8::from(t.fixed_row_heights);

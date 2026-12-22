@@ -2483,12 +2483,13 @@ pub(crate) fn host_line_spacing(
             && stores
             && outer.holder_para_shape.is_some() =>
         {
-            let size = blocks
-                .iter()
-                .rev()
-                .find_map(|b| match b {
-                    Block::Paragraph(p) => p.runs.last().map(|r| r.char_shape),
-                    Block::Table(_) => None,
+            let size = outer
+                .holder_char_shape
+                .or_else(|| {
+                    blocks.iter().rev().find_map(|b| match b {
+                        Block::Paragraph(p) => p.runs.last().map(|r| r.char_shape),
+                        Block::Table(_) => None,
+                    })
                 })
                 .and_then(|i| doc.char_shapes.get(i))
                 .map(|c| c.height.max(0))

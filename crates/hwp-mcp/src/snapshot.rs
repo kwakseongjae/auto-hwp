@@ -359,7 +359,7 @@ impl Snapshot {
             t.split_over_tall_cells,
             t.repeat_first_row,
             t.repeat_header_off,
-            t.holder_para_shape,
+            (t.holder_para_shape, t.holder_char_shape),
             t.treat_as_char,
         ));
         let patch = &t.props_override;

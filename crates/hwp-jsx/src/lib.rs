@@ -1196,6 +1196,7 @@ fn parse_table(el: &JsxElement) -> Result<Table> {
         structure_edited: false,
         height_delta: 0,
         holder_para_shape: None,
+        holder_char_shape: None,
         treat_as_char: None,
         float_placement: None,
         props_override: Default::default(),

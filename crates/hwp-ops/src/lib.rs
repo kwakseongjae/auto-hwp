@@ -1454,10 +1454,71 @@ fn template_of_cell(c: &Cell) -> Option<(usize, usize)> {
     c.src_span.or(c.template_span)
 }
 
-/// An empty body paragraph carrying a template cell's first char/para shape (typing inherits the look).
-fn empty_cell_body(template: &Cell) -> Vec<Block> {
-    let (cs, ps) = template
-        .blocks
+/// Give fresh cells the look of the row they are made from: each takes the margins, lines, fill, 제목 셀 flag
+/// and text shapes of the cell covering its column on row `tpl` of table `index`; what the spec itself says
+/// (text, shade, bold) stays. The saved file copies that cell too (`Cell::template_span`), so what is drawn now
+/// is what reopens (#696).
+fn borrow_row_look(
+    doc: &mut SemanticDoc,
+    section: usize,
+    index: usize,
+    tpl: usize,
+    cells: &mut [Cell],
+) {
+    let Some(Block::Table(t)) = doc.sections.get(section).and_then(|s| s.blocks.get(index)) else {
+        return;
+    };
+    let looks: Vec<Option<Cell>> = cells
+        .iter()
+        .map(|c| {
+            let t = t.edit_target();
+            t.cells.iter().find(|l| cell_covers(l, tpl, c.col)).cloned()
+        })
+        .collect();
+    for (c, look) in cells.iter_mut().zip(looks) {
+        let Some(look) = look else { continue };
+        let (plain, para_shape) = first_cell_shapes(&look);
+        for b in &mut c.blocks {
+            let Block::Paragraph(p) = b else { continue };
+            p.para_shape = para_shape;
+            for r in &mut p.runs {
+                let bold = doc.char_shapes.get(r.char_shape).is_some_and(|s| s.bold);
+                r.char_shape = match doc.char_shapes.get(plain) {
+                    Some(s) if bold && !s.bold => {
+                        let shape = CharShape {
+                            bold: true,
+                            ..s.clone()
+                        };
+                        let root = char_shape_root(doc, plain);
+                        intern_derived_char_shape(doc, shape, root)
+                    }
+                    _ => plain,
+                };
+            }
+        }
+        *c = Cell {
+            row: c.row,
+            col: c.col,
+            row_span: c.row_span,
+            col_span: c.col_span,
+            blocks: std::mem::take(&mut c.blocks),
+            shade_color: c.shade_color.or(look.shade_color),
+            template_span: template_of_cell(&look),
+            src_span: None,
+            width: None,
+            source_page_segments: 0,
+            stored_line_extent: None,
+            height_delta: 0,
+            content_edited: false,
+            dirty: Dirty(true),
+            ..look
+        };
+    }
+}
+
+/// The char and paragraph shape a cell's text starts with.
+fn first_cell_shapes(cell: &Cell) -> (usize, usize) {
+    cell.blocks
         .iter()
         .find_map(|b| match b {
             Block::Paragraph(p) => Some((
@@ -1466,7 +1527,12 @@ fn empty_cell_body(template: &Cell) -> Vec<Block> {
             )),
             _ => None,
         })
-        .unwrap_or((0, 0));
+        .unwrap_or((0, 0))
+}
+
+/// An empty body paragraph carrying a template cell's first char/para shape (typing inherits the look).
+fn empty_cell_body(template: &Cell) -> Vec<Block> {
+    let (cs, ps) = first_cell_shapes(template);
     vec![Block::Paragraph(Paragraph {
         runs: vec![Run {
             char_shape: cs,
@@ -2863,66 +2929,21 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
             Ok(())
         }
         Op::InsertTableAt { section, index, rows, opts } => {
-            // Validate everything BEFORE touching the doc — a bad option is an honest no-op error.
-            let edge = opts.border.as_ref().map(TableBorderSpec::to_edge).transpose()?;
             let text_w = section_text_width(doc, *section)?;
-            block_insert_index(section_ref(doc, *section)?, *index)?;
-            let body = body_cell_shapes(doc, *section, *index);
-            let cell_para = cell_para_shape(doc, *section, *index);
-            let mut table = build_rich_table(doc, rows, body, text_w)?;
-            set_cell_para_shape(&mut table.cells, cell_para);
-            table.holder_para_shape = Some(holder_para_shape(doc));
-            table.treat_as_char = opts.treat_as_char;
-            // 글자처럼 취급 표는 다시 열면 호스트 줄에 실린 표(저장 줄 없음)로 읽힌다 — 메모리도 같게.
-            if opts.treat_as_char != Some(false) {
-                table.in_host_line = true;
-            }
-            if let Some(ratios) = &opts.col_widths {
-                table.col_widths = scale_col_widths(ratios, table.cols, text_w)?;
-            }
-            if let Some(edge) = edge {
-                table.borders = [Some(edge); 4];
-                for c in &mut table.cells {
-                    c.borders = [Some(edge); 4];
-                }
-            }
-            match opts.header_row {
-                Some(false) => table.repeat_header_off = true,
-                // The export has always written `repeatHeader="1"` + a header first row for a new
-                // table; the render now agrees (the row repeats on continuation pages).
-                _ => table.repeat_first_row = true,
-            }
+            let at = block_insert_index(section_ref(doc, *section)?, *index)?;
+            let body = body_cell_shapes(doc, *section, at);
+            let table = inserted_table(doc, *section, at, rows, opts, body, text_w)?;
             let sec = section_mut(doc, *section)?;
-            let at = block_insert_index(sec, *index)?;
             sec.blocks.insert(at, Block::Table(table));
             sec.dirty.mark();
             Ok(())
         }
         Op::InsertImageAt { section, index, bytes, kind, width, height } => {
-            if bytes.is_empty() {
-                return Err(Error::Other("InsertImageAt: image bytes are empty".into()));
-            }
-            // A stable, collision-free bin_ref: the next free "imgN" not already in the store.
-            let bin_ref = {
-                let mut n = doc.bin_data.len() + 1;
-                while doc.bin_data.iter().any(|b| b.bin_ref == format!("img{n}")) {
-                    n += 1;
-                }
-                format!("img{n}")
-            };
-            doc.bin_data.push(BinData { bin_ref: bin_ref.clone(), bytes: bytes.clone(), kind: kind.clone() });
-            let plain = intern_char_shape(doc, CharShape::default());
+            let at = block_insert_index(section_ref(doc, *section)?, *index)?;
+            let body = body_cell_shapes(doc, *section, at);
+            let picture = inserted_picture(doc, bytes, kind, *width, *height, body)?;
             let sec = section_mut(doc, *section)?;
-            let at = block_insert_index(sec, *index)?;
-            sec.blocks.insert(at, Block::Paragraph(Paragraph {
-                runs: vec![Run {
-                    char_shape: plain,
-                    content: vec![Inline::Image(ImageRef { bin_ref, width: *width, height: *height, ..Default::default() })],
-                    ..Default::default()
-                }],
-                dirty: Dirty(true),
-                ..Default::default()
-            }));
+            sec.blocks.insert(at, picture);
             sec.dirty.mark();
             Ok(())
         }
@@ -3119,7 +3140,8 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
             }
             // Build the new cells (interning shades/shapes) BEFORE the mutable table borrow.
             let text_w = section_text_width(doc, *section)?;
-            let new_cells = build_rich_table(doc, rows, None, text_w)?.cells;
+            let mut new_cells = build_rich_table(doc, rows, None, text_w)?.cells;
+            borrow_row_look(doc, *section, *index, at.saturating_sub(1), &mut new_cells);
             let n = rows.len();
             let at = *at;
             let sec = section_mut(doc, *section)?;
@@ -3137,20 +3159,10 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
                 )));
             }
             // #457 — the template row (the row above; row 0 at the top) lends each new cell the look
-            // of the cell over it and its height slot. Read on the PRE-edit grid. The 제목 셀 flag
-            // (`Cell::header`) rides along — the structural re-emit copies the template's `<hp:tc>`
-            // (its `header` too), and the empty-row clones (`TableAppendEmptyRow`) carry it the same way.
+            // of the cell over it ([`borrow_row_look`]) and its height slot. Read on the PRE-edit grid.
             let tpl = at.saturating_sub(1);
             let row_h = row_slot(t, tpl);
             let grow = row_h * n as i64;
-            let looks: Vec<(Option<(usize, usize)>, bool)> = (0..t.cols)
-                .map(|col| {
-                    t.cells
-                        .iter()
-                        .find(|c| cell_covers(c, tpl, col))
-                        .map_or((None, false), |c| (template_of_cell(c), c.header))
-                })
-                .collect();
             // Shift every existing cell at or below the insertion row down by N; a vertical merge
             // CROSSING the insertion row extends over the new rows (it used to keep its span and
             // overlap them).
@@ -3174,11 +3186,10 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
                     continue;
                 }
                 c.row += at;
-                let (look, header) = looks.get(c.col).copied().unwrap_or((None, false));
-                c.template_span = look;
-                c.header = header;
                 t.cells.push(c);
             }
+            // In grid order, as the file lists them (and a reopened document draws them).
+            t.cells.sort_by_key(|c| (c.row, c.col));
             insert_height_slots(t, at, tpl, n);
             t.rows += n;
             t.height_delta += grow;
@@ -3855,7 +3866,8 @@ fn scale_col_widths(ratios: &[f64], cols: usize, text_w: i32) -> Result<Vec<HwpU
 /// text to inherit from (then the engine default shape, as before).
 fn body_cell_shapes(doc: &mut SemanticDoc, section: usize, at: usize) -> Option<(usize, usize)> {
     let (nb_char, _) = neighbour_shapes(doc, section, at);
-    let idx = nb_char?;
+    // A document that is all tables has no text beside the insert — its cells' text is what there is.
+    let idx = nb_char.or_else(|| first_cell_text_shape(doc))?;
     let shape = doc.char_shapes.get(idx)?.clone();
     let plain_shape = CharShape {
         bold: false,
@@ -4021,6 +4033,126 @@ fn set_cell_para_shape(cells: &mut [Cell], para_shape: usize) {
     }
 }
 
+/// The line a new table is drawn with when the insert names none: the document's own first table's (its
+/// outline), as the HWPX writer has always given new tables — or a thin solid one when there is no table
+/// to follow or that one shows no line at all.
+fn new_table_edges(doc: &SemanticDoc) -> [Option<CellEdge>; 4] {
+    fn first(blocks: &[Block]) -> Option<&Table> {
+        blocks.iter().find_map(|b| match b {
+            Block::Table(t) => Some(t),
+            Block::Paragraph(_) => None,
+        })
+    }
+    let visible = |e: &Option<CellEdge>| e.is_some_and(|e| e.style != LineStyle::None);
+    doc.sections
+        .iter()
+        .find_map(|s| first(&s.blocks))
+        .map(|t| t.borders)
+        .filter(|b| b.iter().any(visible))
+        .unwrap_or_else(|| {
+            let thin = TableBorderSpec::default().to_edge().ok();
+            [thin; 4]
+        })
+}
+
+/// A new table for `at` (section, block) — the body and the cell insert share it. Everything the saved file
+/// will say about the table is decided HERE (#696): rows' height, cell margins, lines, the paragraph shapes.
+/// A value left open would be drawn one way now and another way once the writer's default is read back.
+fn inserted_table(
+    doc: &mut SemanticDoc,
+    section: usize,
+    at: usize,
+    rows: &[Vec<CellSpec>],
+    opts: &TableInsertOpts,
+    body: Option<(usize, usize)>,
+    text_w: i32,
+) -> Result<Table> {
+    // Validate everything BEFORE touching the doc — a bad option is an honest no-op error.
+    let edge = opts
+        .border
+        .as_ref()
+        .map(TableBorderSpec::to_edge)
+        .transpose()?;
+    let edges = edge.map_or_else(|| new_table_edges(doc), |e| [Some(e); 4]);
+    let cell_para = cell_para_shape(doc, section, at);
+    let mut table = build_rich_table(doc, rows, body, text_w)?;
+    set_cell_para_shape(&mut table.cells, cell_para);
+    table.holder_para_shape = Some(holder_para_shape(doc));
+    table.treat_as_char = opts.treat_as_char;
+    // 글자처럼 취급 표는 다시 열면 호스트 줄에 실린 표(저장 줄 없음)로 읽힌다 — 메모리도 같게.
+    if opts.treat_as_char != Some(false) {
+        table.in_host_line = true;
+    } else {
+        table.para_anchor_vert_offset = saved_para_anchor_vert_offset(None, None, false);
+    }
+    table.holder_char_shape = body.map(|(plain, _)| plain);
+    if let Some(ratios) = &opts.col_widths {
+        table.col_widths = scale_col_widths(ratios, table.cols, text_w)?;
+    }
+    table.stored_row_heights = vec![NEW_TABLE_ROW_HEIGHT; table.rows];
+    table.padding = Some(NEW_TABLE_PADDING);
+    table.borders = edges;
+    for c in &mut table.cells {
+        c.borders = edges;
+    }
+    match opts.header_row {
+        Some(false) => table.repeat_header_off = true,
+        // The export has always written `repeatHeader="1"` + a header first row for a new
+        // table; the render now agrees (the row repeats on continuation pages).
+        _ => table.repeat_first_row = true,
+    }
+    Ok(table)
+}
+
+/// A new picture in a paragraph of its own — shared like [`inserted_table`], and decided here for the same
+/// reason: its line takes the holder's paragraph shape (the one a new table's host has) and the size of the
+/// text around it.
+fn inserted_picture(
+    doc: &mut SemanticDoc,
+    bytes: &[u8],
+    kind: &str,
+    width: HwpUnit,
+    height: HwpUnit,
+    body: Option<(usize, usize)>,
+) -> Result<Block> {
+    if bytes.is_empty() {
+        return Err(Error::Other("InsertImageAt: image bytes are empty".into()));
+    }
+    // A stable, collision-free bin_ref: the next free "imgN" not already in the store.
+    let bin_ref = {
+        let mut n = doc.bin_data.len() + 1;
+        while doc.bin_data.iter().any(|b| b.bin_ref == format!("img{n}")) {
+            n += 1;
+        }
+        format!("img{n}")
+    };
+    doc.bin_data.push(BinData {
+        bin_ref: bin_ref.clone(),
+        bytes: bytes.to_vec(),
+        kind: kind.to_string(),
+    });
+    let char_shape = match body {
+        Some((plain, _)) => plain,
+        None => intern_char_shape(doc, CharShape::default()),
+    };
+    let para_shape = holder_para_shape(doc);
+    Ok(Block::Paragraph(Paragraph {
+        runs: vec![Run {
+            char_shape,
+            content: vec![Inline::Image(ImageRef {
+                bin_ref,
+                width,
+                height,
+                ..Default::default()
+            })],
+            ..Default::default()
+        }],
+        para_shape,
+        dirty: Dirty(true),
+        ..Default::default()
+    }))
+}
+
 /// Build a rich table node from per-row cell specs (shared by `AppendRichTable`/`InsertTableAt`).
 /// Cells use HTML-table coverage: each logical row lists only the *uncovered* cells. `body` =
 /// the `(plain, bold)` cell char shapes (else the engine default); `text_w` = the width the equal
@@ -4116,7 +4248,32 @@ fn build_rich_table(
     })
 }
 
+/// The char shape of the first text (with a real size) in any table cell, in document order.
+fn first_cell_text_shape(doc: &SemanticDoc) -> Option<usize> {
+    fn walk(doc: &SemanticDoc, blocks: &[Block]) -> Option<usize> {
+        blocks.iter().find_map(|b| match b {
+            Block::Paragraph(p) => p
+                .runs
+                .iter()
+                .find(|r| {
+                    !run_text(r).trim().is_empty()
+                        && doc
+                            .char_shapes
+                            .get(r.char_shape)
+                            .is_some_and(|s| s.height > 0)
+                })
+                .map(|r| r.char_shape),
+            Block::Table(t) => t.cells.iter().find_map(|c| walk(doc, &c.blocks)),
+        })
+    }
+    doc.sections.iter().find_map(|s| walk(doc, &s.blocks))
+}
+
 /// Resolve a positional block-insert index, allowing `index == len` (append). Errors past the end.
+///
+/// A parsed table comes right before the paragraph that holds it, and a new block cannot be saved inside that
+/// paragraph: an index between the two means "after the table", so it lands after the holder — where the file
+/// puts it (#696).
 fn block_insert_index(sec: &Section, index: usize) -> Result<usize> {
     if index > sec.blocks.len() {
         return Err(Error::Other(format!(
@@ -4124,7 +4281,30 @@ fn block_insert_index(sec: &Section, index: usize) -> Result<usize> {
             sec.blocks.len()
         )));
     }
-    Ok(index)
+    Ok(past_table_holder(&sec.blocks, index))
+}
+
+fn past_table_holder(blocks: &[Block], index: usize) -> usize {
+    let Some(Block::Table(before)) = index.checked_sub(1).and_then(|i| blocks.get(i)) else {
+        return index;
+    };
+    let holder = blocks[index..]
+        .iter()
+        .enumerate()
+        .find_map(|(k, b)| match b {
+            Block::Paragraph(p) => Some((index + k, p)),
+            Block::Table(_) => None,
+        });
+    match (before.src_span, holder) {
+        (Some((s, e)), Some((at, p)))
+            if p.source
+                .as_ref()
+                .is_some_and(|h| h.span.0 <= s && e <= h.span.1) =>
+        {
+            at + 1
+        }
+        _ => index,
+    }
 }
 
 /// A document plus its undo/redo history — the **stateful** edit surface the UI/AI drive.

@@ -62,6 +62,13 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
   Rust 크레이트: `find::Match` 에 `path` · `para`, `Outcome::Replaced` 에 `skipped`, `FindMatch` 에 `path` · `para`, `Op::ReplaceCellText` 가 늘었다.
   *(EN — Breaking: `Find` also returns matches in table cells — they carry `path` and `para`, and `node` is 0 — and `Replace` changes them.
   Hosts that locate a match by `node` use the cell caret when `path` is present. Body matches are unchanged.)*
+- **표와 그 표를 품은 문단 사이에 넣은 블록은 그 문단 뒤로 간다 (#696).** HWPX 의 본문 표는 자기를 품은 문단 바로 앞 블록이다. `InsertTableAt` ·
+  `InsertImage` · `InsertParagraphAt` · `InsertChartAt` 에 그 사이 자리(표 순번 + 1)를 주면 저장본에서는 늘 그 문단 뒤에 놓였는데, 이제 편집
+  직후의 문서도 같다. 마이그레이션: 넣은 블록의 순번을 `index` 로 짐작하지 말고 넣은 뒤의 문서에서 찾는다.
+  *(EN — Breaking: a block inserted between a parsed table and the paragraph that holds it lands after that paragraph, where the saved file has
+  always put it. Look the new block up instead of assuming `index`.)*
+- **`Table.holder_char_shape: Option<usize>` 필드가 늘었다 (#696).** 구조체 리터럴로 만드는 Rust 코드는 `None` 을 적는다.
+  *(EN — Breaking, Rust only: new field `Table.holder_char_shape`.)*
 
 ### 추가 (Added)
 
@@ -76,6 +83,10 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ### 고침 (Fixed)
 
+- **새 표 · 그림 · 행을 넣은 직후의 화면이 저장 → 다시 연 화면과 같다 (#696).** 전에는 행 높이 · 셀 여백 · 테두리 · 그림 문단의 모양을 비워 두고
+  그렸다가 저장할 때 기본값을 채워서, 다시 열면 쪽 나눔이 달라지기도 했다. 이제 넣는 순간 정한다. 저장한 새 그림의 문단은 구역 마지막 문단의
+  모양 대신 새 표의 호스트 문단과 같은 모양을 쓴다. `TableInsertRows` 의 새 행은 위 행의 테두리 · 채움 · 글자 모양을 화면에서도 따른다. / Right after
+  inserting a table, picture or rows the document is drawn as the saved file reopens; row heights, margins, lines and shapes are decided at the insert.
 - **표 셀을 고쳐도 그 셀의 그림 · 필드(링크 · 누름틀 · 계산식 · 메모) · 각주 · 책갈피 · 쪽 번호 제어 · 수식 · 도형 · 덧말 · 글자 겹침 · 양식 개체가
   저장본에 원본 바이트 그대로 남는다 (#690).** 글 편집뿐 아니라 셀 서식 · 음영 · 이웃 셀 편집에서도 같다. 고친 셀 문단은 원래 여는 태그(스타일 · id)도
   지킨다. / Editing a table cell keeps every non-text element of the cell byte for byte in the saved file.

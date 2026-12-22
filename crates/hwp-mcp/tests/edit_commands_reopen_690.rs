@@ -2,8 +2,7 @@
 //! shows after an edit must be what the file holds.
 //!
 //! Compared: text and its format, the grid, sizes and fills of every table, pictures, page margins — and the
-//! drawn pages, except where the command makes a new table, picture or bare row (the writer gives those the
-//! heights and borders they leave open, so they are drawn a little differently once reopened).
+//! drawn pages.
 //!
 //! The commands that do not hold this yet are listed in [`KNOWN_GAPS`] and asserted to still differ, so a
 //! fix has to take its line out.
@@ -379,14 +378,8 @@ fn every_edit_command_reopens_the_same() {
         let edited = pages(&s);
         let saved = export_bytes(&s).expect("save");
         let again = open(&saved);
-        let made = intents.iter().any(|i| {
-            matches!(
-                i["intent"].as_str(),
-                Some("InsertTableAt" | "InsertImage" | "TableInsertRows")
-            )
-        });
         let (a, b) = (content(doc(&s)), content(doc(&again)));
-        let same = same_content(&a, &b) && (made || edited == pages(&again));
+        let same = same_content(&a, &b) && edited == pages(&again);
         let gap = KNOWN_GAPS.iter().any(|(g, _)| *g == name);
         assert!(
             gap || edited != before,

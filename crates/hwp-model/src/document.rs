@@ -865,6 +865,9 @@ pub struct Table {
     /// section-fallback `paraPrIDRef` (parsed tables keep their original holder byte-verbatim and never
     /// read this). Fixed at insert time, so the holder's look does not depend on what else was edited.
     pub holder_para_shape: Option<usize>,
+    /// EXPORT ONLY (#696): the char shape of that wrapper's run — with [`Table::holder_para_shape`] it sets
+    /// the spacing of the line the table stands in. `None` = the section's last `charPrIDRef` (legacy).
+    pub holder_char_shape: Option<usize>,
     /// EXPORT ONLY (#441): `<hp:pos treatAsChar>` for a table the serializer synthesizes. `None` = the
     /// legacy `"1"`; parsed tables keep their original `<hp:pos>` byte-verbatim and never read this.
     pub treat_as_char: Option<bool>,
@@ -1095,6 +1098,12 @@ pub struct TableCaption {
 /// The vertical padding (HWPUNIT, top + bottom) the typesetter gives a table cell that declares none.
 /// Shared so the HWPX writer's #537 row growth uses the same value as layout.
 pub const CELL_PAD_DEFAULT: f64 = 280.0;
+
+/// What a new table gets when nothing says otherwise: each row's height and the cells' margins (left, right,
+/// top, bottom), HWPUNIT. The insert ops put them in the model and the HWPX writer falls back to the same
+/// numbers, so a table is drawn as it will reopen (#696).
+pub const NEW_TABLE_ROW_HEIGHT: HwpUnit = 2200; // ~7.7mm
+pub const NEW_TABLE_PADDING: [HwpUnit; 4] = [510, 510, 141, 141];
 
 /// #537 — the stored extent of a cell's lines from its stored `(vertical position, line height)` pairs, in
 /// order (positions run on across the cell's paragraphs): the last line's bottom minus the first line's
