@@ -218,7 +218,7 @@ fn an_edited_cell_keeps_the_elements_and_its_paragraphs() {
 
 /// #642 — which paragraph shape a new line takes is a rule every fill relies on: line i takes the shape of
 /// the cell's i-th paragraph, further lines the first one's. A forced line break in the text that is being
-/// replaced does not change that; only text that stays, or a cell read back line for line, keeps it.
+/// replaced does not change that; only an edit of this text (a line of it stayed) keeps each line its own.
 #[test]
 fn replacing_the_text_of_a_cell_with_a_line_break_follows_the_slot_rule() {
     let shaped = |shape: u32, t: &str| {
@@ -264,7 +264,7 @@ fn replacing_the_text_of_a_cell_with_a_line_break_follows_the_slot_rule() {
         [
             p("2", "안내<hp:lineBreak/>둘"),
             p("3", "셋째"),
-            p("2", "넷")
+            p("3", "넷") // #704 — a line put into this text looks like the one before it
         ]
     );
 }

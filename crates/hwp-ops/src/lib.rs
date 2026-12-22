@@ -2053,34 +2053,6 @@ fn set_cell_runs_by_path(
         Some(cell) => cell_text::rewrite_cell(cell, &paras, empty_shape, para_shape_for)?,
         None => None,
     };
-    let rebuilt: Vec<Block> = paras
-        .into_iter()
-        .enumerate()
-        .map(|(i, group)| {
-            let runs = if group.is_empty() {
-                vec![Run {
-                    char_shape: empty_shape,
-                    content: vec![Inline::Text(String::new())],
-                    ..Default::default()
-                }]
-            } else {
-                group
-                    .into_iter()
-                    .map(|(char_shape, text)| Run {
-                        char_shape,
-                        content: vec![Inline::Text(text)],
-                        ..Default::default()
-                    })
-                    .collect()
-            };
-            Block::Paragraph(Paragraph {
-                runs,
-                para_shape: para_shape_for(i),
-                dirty: Dirty(true),
-                ..Default::default()
-            })
-        })
-        .collect();
     // Mutable walk to the LEAF cell → NON-DESTRUCTIVE splice: replace only the PARAGRAPH slots (in order)
     // with the rebuilt paragraphs, leaving any `Block::Table` (a nested table) + every other non-paragraph
     // block intact and in place. For a paragraph-only cell this is the byte-identical block list the
@@ -2089,32 +2061,12 @@ fn set_cell_runs_by_path(
         .ok_or_else(|| Error::Other(format!("SetTableCell: no active cell at path {path:?}")))?;
     cell.blocks = match rewritten {
         Some(blocks) => blocks,
-        None => {
-            let mut rebuilt = rebuilt.into_iter();
-            let mut new_blocks: Vec<Block> = Vec::with_capacity(cell.blocks.len());
-            for b in std::mem::take(&mut cell.blocks) {
-                match b {
-                    Block::Paragraph(old) if cell_text::is_table_host(&old) => {
-                        new_blocks.push(Block::Paragraph(old));
-                        new_blocks.extend(rebuilt.next().filter(|b| {
-                            matches!(b, Block::Paragraph(p) if p.runs.iter().any(|r| !run_text(r).is_empty()))
-                        }));
-                    }
-                    Block::Paragraph(old) => match rebuilt.next() {
-                        // The slot keeps its place in the source XML (its open tag, its tab widths, a
-                        // nested table in the middle of its text).
-                        Some(Block::Paragraph(p)) => {
-                            new_blocks.push(Block::Paragraph(cell_text::rewrite_slot(&old, p)))
-                        }
-                        Some(p) => new_blocks.push(p),
-                        None => {}
-                    },
-                    other => new_blocks.push(other),
-                }
-            }
-            new_blocks.extend(rebuilt);
-            new_blocks
-        }
+        None => cell_text::replace_lines(
+            std::mem::take(&mut cell.blocks),
+            &paras,
+            empty_shape,
+            para_shape_for,
+        ),
     };
     host_new_tables(&mut cell.blocks);
     cell.dirty.mark();

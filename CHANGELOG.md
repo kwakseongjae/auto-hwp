@@ -122,6 +122,9 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ### 고침 (Fixed)
 
+- **표 셀에 줄을 넣거나 지워도 정렬 · 들여쓰기 · 줄 간격이 제 줄에 남는다 (#704).** 전에는 줄의 순번으로 모양을 나눠 줘서 새로 친 줄이 다른 줄의 정렬을 받고 원래 줄은 제 정렬을 잃었다. 저장본에도
+  남았다. 이제 글이 그대로인 줄은 제 모양을 지키고, 새 줄은 바로 앞 줄을 따른다. 그대로인 줄이 하나도 없으면(다른 글로 채우기) 전과 같다. 중첩 표를 품은 빈 줄이 고칠 때마다 하나씩 늘던 것도 고쳤다.
+  / Editing a table cell keeps each line's paragraph shape on that line; replacing the whole text follows the old slot rule.
 - **⌘C 가 끌어 고른 글만 복사한다.** 전에는 글자를 끌어 골라도 그 자리의 선택 표시(표 전체 · 셀 전체 · 문단 전체)를 복사했다. 서식이 있는 HTML 도 함께
   쓴다. 중첩 표를 고르고 복사하면 바깥 표의 글이 들어가던 것도 고쳤다(중첩 표를 통째로 복사하는 것은 아직 안 된다). / ⌘C copies the dragged text instead of the
   whole marked table, cell or paragraph, and puts HTML on the clipboard too.

@@ -414,6 +414,155 @@ fn split_lines(paras: &[&Paragraph]) -> Vec<OldLine> {
     out
 }
 
+/// Where a line of a cell's new text comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LineFrom {
+    /// The cell's old line of this number, reworded or not.
+    Old(usize),
+    /// A line put in. It looks like this old line — the one the line before it comes from.
+    Like(usize),
+}
+
+/// Match a cell's new lines with its old ones. A line whose text is still there keeps its own place, however many
+/// lines were put in or taken out around it; what changed between two such lines pairs in order. When no line of
+/// text stayed it is another text, not an edit of this one: `None`, and the caller's slot rule applies (#642 — what
+/// every fill relies on).
+fn match_lines(old: &[&[char]], new: &[Vec<char>]) -> Option<Vec<LineFrom>> {
+    let same = |o: usize, n: usize| old[o] == new[n].as_slice();
+    let (head, tail) = common_ends(old, new, |a, b| *a == b.as_slice());
+    let (old_end, new_end) = (old.len() - tail, new.len() - tail);
+    // Longest common run of the unchanged, non-blank lines in between.
+    let (rows, cols) = (old_end - head, new_end - head);
+    let mut stayed: Vec<(usize, usize)> = (0..head).map(|i| (i, i)).collect();
+    if rows * cols <= 4_000_000 {
+        let mut best = vec![0u32; (rows + 1) * (cols + 1)];
+        let at = |o: usize, n: usize| o * (cols + 1) + n;
+        let fits = |o: usize, n: usize| same(head + o, head + n) && !blank(&new[head + n]);
+        for o in (0..rows).rev() {
+            for n in (0..cols).rev() {
+                best[at(o, n)] = if fits(o, n) {
+                    best[at(o + 1, n + 1)] + 1
+                } else {
+                    best[at(o + 1, n)].max(best[at(o, n + 1)])
+                };
+            }
+        }
+        let (mut o, mut n) = (0, 0);
+        while o < rows && n < cols {
+            if fits(o, n) {
+                stayed.push((head + o, head + n));
+                (o, n) = (o + 1, n + 1);
+            } else if best[at(o + 1, n)] >= best[at(o, n + 1)] {
+                o += 1;
+            } else {
+                n += 1;
+            }
+        }
+    }
+    stayed.extend((0..tail).map(|i| (old_end + i, new_end + i)));
+    if stayed.iter().all(|&(_, n)| blank(&new[n])) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(new.len());
+    let mut next = 0; // the first old line not passed yet
+    for (o, n) in stayed.into_iter().chain([(old.len(), new.len())]) {
+        while out.len() < n {
+            out.push(if next < o {
+                next += 1;
+                LineFrom::Old(next - 1)
+            } else {
+                // Nothing before it: put in above the first line, it looks like that one.
+                LineFrom::Like(next.saturating_sub(1).min(old.len() - 1))
+            });
+        }
+        if n < new.len() {
+            out.push(LineFrom::Old(o));
+            next = o + 1;
+        }
+    }
+    Some(out)
+}
+
+fn chars_of_lines(lines: &[Vec<(usize, String)>]) -> Vec<Vec<char>> {
+    let text = |segs: &Vec<(usize, String)>| segs.iter().flat_map(|(_, t)| t.chars()).collect();
+    lines.iter().map(text).collect()
+}
+
+/// The blocks of a cell that holds only lines of text (and tables), one paragraph per new line. The paragraph a
+/// line comes from keeps its place among the tables; the others go right after the line before them.
+pub(crate) fn replace_lines(
+    blocks: Vec<Block>,
+    lines: &[Vec<(usize, String)>],
+    empty_shape: usize,
+    para_shape_for: impl Fn(usize) -> usize,
+) -> Vec<Block> {
+    let paras = || {
+        blocks.iter().filter_map(|b| match b {
+            Block::Paragraph(p) => Some(p),
+            Block::Table(_) => None,
+        })
+    };
+    let shapes: Vec<usize> = paras().map(|p| p.para_shape).collect();
+    let old: Vec<Vec<char>> = paras().map(chars_of).collect();
+    let old: Vec<&[char]> = old.iter().map(Vec::as_slice).collect();
+    let matched = match_lines(&old, &chars_of_lines(lines));
+    // `(the old paragraph it replaces, its shape)` of each new line.
+    let new = lines.iter().enumerate().map(|(i, segs)| {
+        let (from, para_shape) = match matched.as_ref().map(|m| m[i]) {
+            Some(LineFrom::Old(k)) => (Some(k), shapes[k]),
+            Some(LineFrom::Like(k)) => (None, shapes[k]),
+            None => (Some(i).filter(|&i| i < shapes.len()), para_shape_for(i)),
+        };
+        let segs = segs.iter().map(|(shape, text)| Seg {
+            shape: *shape,
+            char_ref: None,
+            text: text.clone(),
+        });
+        let p = Paragraph {
+            runs: build_runs(segs.collect(), &[], empty_shape),
+            para_shape,
+            dirty: Dirty(true),
+            ..Default::default()
+        };
+        (from, p)
+    });
+    let mut new = new.peekable();
+    // Lines of another text that find no slot go after everything the cell holds.
+    let edit = matched.is_some();
+    let mut out: Vec<Block> = Vec::with_capacity(blocks.len() + lines.len());
+    let mut k = 0;
+    for b in blocks {
+        let Block::Paragraph(old) = b else {
+            out.push(b);
+            continue;
+        };
+        // Lines put in above the first one.
+        while let Some((_, p)) = new.next_if(|(from, _)| edit && from.is_none()) {
+            out.push(Block::Paragraph(p));
+        }
+        let line = new.next_if(|(from, _)| *from == Some(k)).map(|(_, p)| p);
+        k += 1;
+        if is_table_host(&old) {
+            let own = chars_of(&old);
+            let typed = |p: &Paragraph| {
+                !p.runs.iter().all(|r| run_text(r).is_empty()) && chars_of(p) != own
+            };
+            let line = line.filter(typed);
+            out.push(Block::Paragraph(old));
+            out.extend(line.map(Block::Paragraph));
+        } else if let Some(p) = line {
+            // The slot keeps its place in the source XML (its open tag, its tab widths, a nested table in the
+            // middle of its text).
+            out.push(Block::Paragraph(rewrite_slot(&old, p)));
+        }
+        while let Some((_, p)) = new.next_if(|(from, _)| edit && from.is_none()) {
+            out.push(Block::Paragraph(p));
+        }
+    }
+    out.extend(new.map(|(_, p)| Block::Paragraph(p)));
+    out
+}
+
 /// Pair the lines of a changed region: `pairs[i]` = the new line that replaces old line `i`. Equal counts
 /// pair in order. Otherwise text that is not the cell's own is passed over, and — when there are fewer new
 /// lines than old — so are lines holding only elements (a picture's own line), from the end.
@@ -438,8 +587,8 @@ fn pair_lines(old: &[OldLine], new: usize) -> Vec<Option<usize>> {
 /// The new block list of a cell whose paragraphs hold more than plain lines, or `None` when they do not
 /// (the caller's plain slot-by-slot rewrite applies). `lines` = the new text, one entry per line.
 ///
-/// `para_shape_for(i)` = the paragraph shape line `i` of a new text takes (#642 — the slot rule every fill
-/// relies on). It decides here too, except for a paragraph with a line that reads as it did, or when the
+/// `para_shape_for(i)` = the paragraph shape line `i` of another text takes (#642 — the slot rule every fill
+/// relies on; an edit of this text goes by [`match_lines`]). It decides here too, except for a paragraph with a line that reads as it did, or when the
 /// cell is edited line for line: those keep their own shape. Likewise a forced line break stays one beside a
 /// line that stayed, or in a cell edited line for line; otherwise every new line is a paragraph.
 pub(crate) fn rewrite_cell(
@@ -462,10 +611,17 @@ pub(crate) fn rewrite_cell(
     }
     let paras: Vec<&Paragraph> = slots.iter().map(|(_, p)| *p).collect();
     let mut old = split_lines(&paras);
-    let texts: Vec<Vec<char>> = lines
-        .iter()
-        .map(|segs| segs.iter().flat_map(|(_, t)| t.chars()).collect())
-        .collect();
+    let texts = chars_of_lines(lines);
+    let was: Vec<&[char]> = old.iter().map(|l| l.text.as_slice()).collect();
+    let shapes: Option<Vec<usize>> = match_lines(&was, &texts).map(|m| {
+        m.into_iter()
+            .map(|(LineFrom::Old(k) | LineFrom::Like(k))| paras[old[k].para].para_shape)
+            .collect()
+    });
+    let para_shape_for = |i: usize| match &shapes {
+        Some(shapes) => shapes[i],
+        None => para_shape_for(i),
+    };
     let (head, tail) = common_ends(&old, &texts, |a, b| a.text == *b);
     let (old_end, new_end) = (old.len() - tail, texts.len() - tail);
     let pairs = pair_lines(&old[head..old_end], new_end - head);
@@ -626,8 +782,14 @@ pub(crate) fn rewrite_cell(
         }
         if is_table_host(paras[k]) && (len > 0 || paras[k].cell_source.is_none()) {
             // See `rewrite_slot`.
+            let same = runs
+                .iter()
+                .map(run_text)
+                .collect::<String>()
+                .chars()
+                .eq(chars_of(paras[k]));
             blocks.push(Block::Paragraph(paras[k].clone()));
-            if len == 0 {
+            if len == 0 || same {
                 continue;
             }
             blocks.push(Block::Paragraph(Paragraph {
