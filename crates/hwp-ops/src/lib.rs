@@ -2504,6 +2504,37 @@ fn delete_run_range(runs: &mut Vec<Run>, ri0: usize, b0: usize, ri1: usize, b1: 
     runs.drain(ri0 + 1..ri1); // drop the fully-covered middle runs
 }
 
+/// Whether the writer can give the first picture of body block `index` another size. A picture of a grouped object
+/// (`<hp:container>`) states none of its own — it is drawn by the group's matrix — so the edit would show on
+/// screen and be gone from the file (#706). A picture an edit put there is always written whole.
+fn picture_size_is_saved(sec: &Section, index: usize) -> bool {
+    let Some(Block::Paragraph(p)) = sec.blocks.get(index) else {
+        return true; // refused as what it is
+    };
+    let images: Vec<&ImageRef> = (p.runs.iter().flat_map(|r| &r.content))
+        .filter_map(|i| match i {
+            Inline::Image(im) => Some(im),
+            _ => None,
+        })
+        .collect();
+    let source = p.source.as_ref().map(|s| s.span);
+    let xml = source
+        .and_then(|(a, b)| std::str::from_utf8(sec.provenance.raw.as_deref()?.get(a..b)?).ok());
+    let (Some(first), Some(xml)) = (images.first(), xml) else {
+        return true;
+    };
+    let pics: Vec<&str> = (xml.split("<hp:pic ").skip(1))
+        .filter_map(|rest| rest.split_once("</hp:pic>").map(|(pic, _)| pic))
+        .collect();
+    let name = format!("binaryItemIDRef=\"{}\"", first.bin_ref);
+    let own = if pics.len() == images.len() {
+        pics.first().copied()
+    } else {
+        pics.into_iter().find(|pic| pic.contains(&name))
+    };
+    own.is_none_or(|pic| pic.contains("<hp:sz "))
+}
+
 /// The body paragraph `at` was given other text or another shape. When a table hangs in its line, the line 한/글
 /// stored for it goes from the file with the edit, and the reader then works the gap under the table out from
 /// the paragraph — so does the document in memory (#705). With text in it the paragraph is no bare holder.
@@ -3158,6 +3189,12 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
                 )));
             }
             let sec = section_mut(doc, *section)?;
+            if !picture_size_is_saved(sec, *index) {
+                return Err(Error::Other(format!(
+                    "invalid target: SetImageSize: the picture of block {index} is part of a grouped object, whose \
+                     size cannot be changed picture by picture"
+                )));
+            }
             let block = sec.blocks.get_mut(*index).ok_or_else(|| {
                 Error::Other(format!("SetImageSize: block index {index} out of range"))
             })?;

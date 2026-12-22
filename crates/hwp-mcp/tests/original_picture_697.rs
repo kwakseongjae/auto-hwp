@@ -180,3 +180,17 @@ fn a_picture_beside_text_is_not_moved_out_of_it() {
     assert!(e.starts_with("invalid target:"), "{e}");
     assert_eq!(at(&s), (block, w, h));
 }
+
+/// #706 — a picture inside a grouped object has no size of its own in the file.
+#[test]
+fn a_picture_of_a_group_is_refused_not_resized_on_screen_only() {
+    let path = "corpus/hwpxlib_corpus/reader_writer/SimpleContainer.hwpx";
+    let bytes =
+        std::fs::read(format!("{}/../../{path}", env!("CARGO_MANIFEST_DIR"))).expect("corpus file");
+    let mut s = open(&bytes);
+    let before = (pages(&s), save(&s));
+    let resize = json!({"intent":"SetImageSize","section":0,"index":0,"width":5000,"height":4000});
+    let e = apply_intent_json(&mut s, &resize).err().expect("refused");
+    assert!(e.starts_with("invalid target: SetImageSize:"), "{e}");
+    assert!((pages(&s), save(&s)) == before, "nothing changed");
+}

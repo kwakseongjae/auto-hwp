@@ -129,6 +129,8 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
   - 선이 없는 표를 기본 선으로 그려 보이는 문서에서 셀 하나를 칠하거나 고치면, 다시 열었을 때 나머지 셀의 선이 모두 사라졌다.
   - 표를 담은 문단의 줄 간격이나 글을 바꿔도 화면에서는 표 아래 간격이 그대로였다.
   / What a formatting command shows is what the saved file holds, checked for every command over the public samples.
+- **묶음 개체 안의 그림은 크기 바꾸기를 거절한다 (#706).** 전에는 화면에서만 바뀌고 저장되지 않았다. `invalid target: SetImageSize: …` 이고 문서는 그대로다. / `SetImageSize` refuses a picture inside
+  a grouped object instead of resizing it on screen only.
 - **표 셀에 줄을 넣거나 지워도 정렬 · 들여쓰기 · 줄 간격이 제 줄에 남는다 (#704).** 전에는 줄의 순번으로 모양을 나눠 줘서 새로 친 줄이 다른 줄의 정렬을 받고 원래 줄은 제 정렬을 잃었다. 저장본에도
   남았다. 이제 글이 그대로인 줄은 제 모양을 지키고, 새 줄은 바로 앞 줄을 따른다. 그대로인 줄이 하나도 없으면(다른 글로 채우기) 전과 같다. 중첩 표를 품은 빈 줄이 고칠 때마다 하나씩 늘던 것도 고쳤다.
   / Editing a table cell keeps each line's paragraph shape on that line; replacing the whole text follows the old slot rule.
