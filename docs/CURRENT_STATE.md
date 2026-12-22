@@ -1,5 +1,7 @@
 # CURRENT STATE — 단일 복원 지점
 
+- 2026-12-22 · #688 밑줄 없는 charPr의 굵게·기울임 저장을 수정했다. 전체 로컬 검증 통과, PR 필수 CI 확인 대기.
+
 - 2026-12-19 · **#675 WorkspaceHandle 글자 입력** (`feat/675-handle-text`).
   · 기존 CaretRouter에 insertText·pasteText·splitParagraph를 위임하고 문서 교체 중 이전 캐럿이 남는 구간을 차단했다. splitParagraph는 본문 전용, 한 줄 셀은 호스트가 개행을 공백으로 바꿔 붙인다.
   · React 520건(신규 17건)·editor-core 310건·빌드·공개 타입 사용 검사·i18n 통과. React typecheck는 기존 테스트 5개 파일 오류 16건 그대로다. 전체 릴리스 검증은 미실행. 다음은 리드 검토와 커밋이다.

@@ -714,6 +714,26 @@ pub fn max_pool_id(header: &str, container: &str) -> u64 {
     max
 }
 
+// Insert before the first following child, even when underline is absent.
+fn insert_emphasis(s: &str, markers: &str) -> String {
+    let pos = [
+        "<hh:underline",
+        "<hh:strikeout",
+        "<hh:outline",
+        "<hh:shadow",
+        "<hh:supscript",
+        "<hh:subscript",
+        "</hh:charPr>",
+    ]
+    .iter()
+    .filter_map(|tag| s.find(tag))
+    .min();
+    match pos {
+        Some(p) => format!("{}{}{}", &s[..p], markers, &s[p..]),
+        None => s.to_string(),
+    }
+}
+
 /// Synthesize a `<hh:charPr>` for `shape` by cloning `base` (the default charPr) and patching only
 /// the overridden fields. Bold/italic are inserted as markers before `<hh:underline>` (their schema
 /// position). A `CharShape` that `is_default()` should never reach here (caller reuses the default).
@@ -789,7 +809,7 @@ pub fn synthesize_char_pr(
         markers.push_str("<hh:bold/>");
     }
     if !markers.is_empty() {
-        s = s.replacen("<hh:underline", &format!("{markers}<hh:underline"), 1);
+        s = insert_emphasis(&s, &markers);
     }
     if shape.underline {
         s = s.replacen(
@@ -1413,7 +1433,7 @@ pub fn derive_char_pr(
             markers.push_str("<hh:bold/>");
         }
         if !markers.is_empty() {
-            s = s.replacen("<hh:underline", &format!("{markers}<hh:underline"), 1);
+            s = insert_emphasis(&s, &markers);
         }
     }
     if shape.underline != root.underline {
@@ -1539,6 +1559,22 @@ mod tests {
             "exactly one bold: {bold}"
         );
         assert!(!bold.contains("<hh:italic/>"));
+    }
+
+    #[test]
+    fn emphasis_without_underline_is_preserved() {
+        let base = BASE.to_string();
+        let start = base.find("<hh:underline").unwrap();
+        let end = start + base[start..].find("/>").unwrap() + 2;
+        let base = format!("{}{}", &base[..start], &base[end..]);
+        let shape = CharShape {
+            bold: true,
+            italic: true,
+            ..Default::default()
+        };
+        let out = synthesize_char_pr(&base, 100, &shape, None);
+        assert!(out.contains("<hh:italic/><hh:bold/>"), "{out}");
+        assert!(out.find("<hh:bold/>").unwrap() < out.find("<hh:strikeout").unwrap());
     }
 
     #[test]
