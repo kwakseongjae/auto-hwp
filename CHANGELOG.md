@@ -38,6 +38,33 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ## [Unreleased]
 
+### 파괴 변경 (Breaking)
+
+- **표 셀의 글 편집이 이제 거절될 수 있다 (#690).** `SetTableCell` · `SetTableCellRuns` 의 새 글이 그림 · 체크 상자 · 수식 · 각주처럼
+  눈에 보이는 요소의 **앞뒤 글을 한꺼번에** 바꾸면 `invalid target: SetTableCell: <요소 이름> …` 으로 거절하고 문서는 그대로 둔다(wasm 코드
+  `invalid_target`). 셀 안 글상자 · 그림 캡션의 글을 셀 글로 고치는 것도 같다. 전에는 성공하면서 그 요소를 지웠다. 그 밖의 편집은 요소를
+  남기고 성공한다. 마이그레이션: 요소 한쪽의 글만 바꾸는 명령으로 나누거나, 원자 묶음 안에서는 이 오류를 처리한다.
+  *(EN — Breaking: a cell text edit is refused with `invalid target: …` when it replaces the text on both sides of a visible element at
+  once, or changes the text of a text box / caption inside the cell. Before, it succeeded and dropped the element. Split the edit, or handle
+  the error.)*
+- **`TableMergeCells` 가 요소만 든 셀을 빈 셀로 보지 않는다 (#690).** 체크 상자 · 글자 겹침처럼 모델에 형이 없는 것만 든 셀을 삼키는 합치기는
+  `non-empty cell outside top left` 로 거절한다. 전에는 요소가 함께 없어졌다. 마이그레이션: 그 셀이 왼쪽 위가 되게 합친다.
+  *(EN — Breaking: merging no longer treats a cell holding only an unmodeled element as empty.)*
+- **`Paragraph.cell_source: Option<CellParaSource>` 필드가 늘었다 (#690).** 셀 문단이 원본 구역 XML 의 어디에서 왔고 글 말고 무엇을 품는지다.
+  저장 · 편집용이라 조판 · 화면은 보지 않는다. 마이그레이션: `Paragraph` 를 구조체 리터럴로 만드는 Rust 코드는 `cell_source: None` 을 적거나
+  `..Default::default()` 를 쓴다. Rust 크레이트 전용.
+  *(EN — Breaking: new field `Paragraph.cell_source` (export provenance of a table-cell paragraph). Struct-literal constructors add
+  `cell_source: None`. Rust only.)*
+
+### 고침 (Fixed)
+
+- **표 셀을 고쳐도 그 셀의 그림 · 필드(링크 · 누름틀 · 계산식 · 메모) · 각주 · 책갈피 · 쪽 번호 제어 · 수식 · 도형 · 덧말 · 글자 겹침 · 양식 개체가
+  저장본에 원본 바이트 그대로 남는다 (#690).** 글 편집뿐 아니라 셀 서식 · 음영 · 이웃 셀 편집에서도 같다. 고친 셀 문단은 원래 여는 태그(스타일 · id)도
+  지킨다. / Editing a table cell keeps every non-text element of the cell byte for byte in the saved file.
+- **열 너비 · 행 높이 편집이 표를 새로 쓰지 않는다 (#690 · #343).** 셀 크기 속성만 바꿔서, 셀 안의 요소 · 표의 배치 · 테두리 · 안쪽 표의 글자 모양이
+  그대로다. 다시 연 문서의 화면도 고친 화면과 같다. / Column-width and row-height edits patch only the size attributes instead of
+  re-emitting the table.
+
 ---
 
 ## [0.0.32] — 2026-12-21

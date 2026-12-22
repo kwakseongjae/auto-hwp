@@ -464,6 +464,10 @@ pub struct Paragraph {
     /// re-emit: if this paragraph is edited (dirty) the serializer replaces exactly its byte span;
     /// untouched paragraphs ride along byte-verbatim. `None` ⇒ synthesized/appended (legacy path).
     pub source: Option<ParaSource>,
+    /// Where a TABLE-CELL paragraph read from HWPX sits in its section XML, and the elements it holds
+    /// besides text ([`CellParaSource`]). `None` for every other paragraph (body paragraphs use `source`)
+    /// and for a paragraph an op created. Export provenance only — layout and rendering ignore it.
+    pub cell_source: Option<CellParaSource>,
     pub provenance: Provenance,
     pub passthrough: Passthrough,
     pub dirty: Dirty,
@@ -559,6 +563,63 @@ pub struct TextZone {
     /// paragraph's body BYTE-VERBATIM — a structural paragraph can also be marked dirty by an
     /// open-tag-only edit (SetParaPr/ApplyStyle), and that must not rewrite its runs.
     pub text_edited: bool,
+}
+
+/// A table-cell paragraph's place in its section XML. A cell edit rewrites only the paragraph's TEXT: every
+/// element that is not text (a picture, a check box, a field marker, …) is copied back from these bytes at
+/// the character position it was read at — including the ones the model has no type for.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CellParaSource {
+    /// Byte range of `<hp:p …>…</hp:p>` in the section XML (same buffer as [`Table::src_span`]).
+    pub span: (usize, usize),
+    /// The paragraph belongs to an element of ANOTHER paragraph of the same cell (a text box's or a
+    /// picture caption's text, which the parser lists beside the cell's own paragraphs). Its bytes ride
+    /// inside that element, so its text cannot be edited through the cell.
+    pub nested: bool,
+    /// The non-text elements, in document order.
+    pub elements: Vec<CellElement>,
+}
+
+/// One non-text element of a table-cell paragraph.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CellElement {
+    /// Characters of the paragraph's text before it — the coordinate every cell text edit keeps up to date.
+    pub at: usize,
+    /// Byte range of the element in the section XML.
+    pub span: (usize, usize),
+    /// OWPML element name (`pic`, `checkBtn`, …; for `<hp:ctrl>` the control inside it; a field start
+    /// carries its type: `fieldBegin:HYPERLINK`).
+    pub name: String,
+    pub role: CellElementRole,
+    /// `charPrIDRef` of the run it was read in.
+    pub char_ref: Option<String>,
+    pub place: CellElementPlace,
+    /// How many of the paragraph's non-text [`Inline`]s model this element (0 = not modeled).
+    pub inlines: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CellElementRole {
+    /// A nested table — also a [`Block::Table`] of the same cell.
+    Table,
+    /// Start / end of a field range; the id pairs them.
+    FieldBegin(u32),
+    FieldEnd(u32),
+    /// Nothing visible of its own (a bookmark, a page-number control, a highlight boundary, …).
+    Marker,
+    /// Something the reader sees at this position (a picture, a check box, an equation, a note, …).
+    Object,
+}
+
+/// Which element directly holds a [`CellElement`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CellElementPlace {
+    /// `<hp:run>`.
+    Run,
+    /// `<hp:t>`.
+    Text,
+    /// `<hp:p>` itself.
+    Paragraph,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1818,6 +1879,14 @@ impl SemanticDoc {
                 + p.source
                     .as_ref()
                     .map_or(0, |src| os(&src.para_pr) + os(&src.style) + os(&src.id))
+                + p.cell_source.as_ref().map_or(0, |src| {
+                    src.elements.len() * size_of::<CellElement>()
+                        + src
+                            .elements
+                            .iter()
+                            .map(|e| e.name.len() + os(&e.char_ref))
+                            .sum::<usize>()
+                })
                 + prov(&p.provenance)
                 + pass(&p.passthrough)
                 + p.runs.len() * size_of::<Run>()

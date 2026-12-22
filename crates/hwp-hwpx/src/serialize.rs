@@ -1968,7 +1968,10 @@ fn build_table_patch(
     // #442 — rows deleted / columns inserted or deleted: the cells' grid addresses changed, so the
     // per-cell patch below would leave stale `cellAddr`s. Rebuild the rows from each cell's ORIGINAL
     // `<hp:tc>` (body verbatim, addresses re-written) — the whole-table re-emit is the fallback only.
-    if t.structure_edited {
+    // #690 — a width/height edit takes the same road: only the size attributes change, so a cell keeps
+    // everything else it holds. The stored line layout goes with it (`drop_stale_stored_lines` clears the
+    // model's copy for a table whose geometry was edited).
+    if t.structure_edited || t.geometry_edited {
         if let Some(xml) = structural_table_xml(
             original,
             (s0, e0),
@@ -1981,6 +1984,11 @@ fn build_table_patch(
             sec_plain_ref,
             next_id,
         ) {
+            let xml = if t.rewrites_whole() {
+                strip_linesegarray(&xml)
+            } else {
+                xml
+            };
             return TablePatch::Whole(s0, e0, xml);
         }
     }
@@ -2009,9 +2017,10 @@ fn build_table_patch(
                 }
             }
             match patch_cell_xml(
-                &original[cs..ce],
-                cs,
+                original,
+                (cs, ce),
                 cell,
+                table_ref,
                 plan,
                 bf,
                 sec_para_ref,
@@ -2226,16 +2235,19 @@ fn structural_table_xml(
     let (prefix, tail) = (&body[..first_tr], &body[last_tr..]);
     let (rows, cols) = (t.rows.max(1), t.cols.max(1));
 
-    // Per-row heights: the fixed floors, else the stored auto-fit floors (the parser keeps one per row).
-    let rh: Option<&[HwpUnit]> = if t.fixed_row_heights && t.row_heights.len() == rows {
-        Some(&t.row_heights)
-    } else if t.stored_row_heights.len() == rows {
-        Some(&t.stored_row_heights)
-    } else if t.row_heights.len() == rows {
-        Some(&t.row_heights)
-    } else {
-        None
-    };
+    // Per-row heights: the heights an op set, else the fixed floors, else the stored auto-fit floors (the
+    // parser keeps one per row).
+    let heights_set = t.row_heights_edited && t.row_heights.len() == rows;
+    let rh: Option<&[HwpUnit]> =
+        if heights_set || (t.fixed_row_heights && t.row_heights.len() == rows) {
+            Some(&t.row_heights)
+        } else if t.stored_row_heights.len() == rows {
+            Some(&t.stored_row_heights)
+        } else if t.row_heights.len() == rows {
+            Some(&t.row_heights)
+        } else {
+            None
+        };
     let span_h = |r: usize, n: usize| -> Option<i64> {
         rh.map(|h| {
             h[r.min(rows)..(r + n.max(1)).min(rows)]
@@ -2260,7 +2272,9 @@ fn structural_table_xml(
         let mut el = head[i..j].to_string();
         // #457 — ORIGINAL height + the rows the ops added/removed. Re-summing the derived per-row
         // floors would rewrite the height of a table whose stored `height` differs from that sum.
-        if t.height_delta != 0 {
+        if let Some(h) = span_h(0, rows).filter(|_| heights_set) {
+            el = synth::set_attr(&el, "height", &h.to_string());
+        } else if t.height_delta != 0 {
             if let Some(h) = first_attr(&el, "height").and_then(|v| v.trim().parse::<i64>().ok()) {
                 el = synth::set_attr(&el, "height", &(h + t.height_delta).max(0).to_string());
             }
@@ -2333,9 +2347,10 @@ fn structural_table_xml(
                 ) {
                     Some(nested) => splice_cells(original, (cs, ce), &nested),
                     None => patch_cell_xml(
-                        &original[cs..ce],
-                        cs,
+                        original,
+                        (cs, ce),
                         cell,
+                        table_ref,
                         plan,
                         bf,
                         sec_para_ref,
@@ -2356,9 +2371,10 @@ fn structural_table_xml(
                                 .find(|c| c.src_span == cell.template_span)
                                 .is_none_or(|tpl| tpl.shade_color != cell.shade_color)));
                 patch_cell_xml(
-                    &original[cs..ce],
-                    cs,
+                    original,
+                    (cs, ce),
                     cell,
+                    table_ref,
                     plan,
                     bf,
                     sec_para_ref,
@@ -2397,7 +2413,10 @@ fn structural_table_xml(
                 ],
             )?;
             let mut sz: Vec<(&str, String)> = Vec::new();
-            if let Some(w) = cell.width.filter(|&w| w > 0) {
+            // After a geometry edit a cell's own stored width is stale — the column grid decides, as in
+            // `placed_cells` and the typesetter (`place::cell_boxes`).
+            let own_width = cell.width.filter(|&w| w > 0 && !t.geometry_edited);
+            if let Some(w) = own_width {
                 sz.push(("width", w.to_string()));
             } else if widths_ok {
                 sz.push(("width", span_w(cell.col, col_span).to_string()));
@@ -2406,7 +2425,11 @@ fn structural_table_xml(
             // (`Cell::height_delta`); a fresh cell spanning as many rows as its template keeps the
             // template's height. Only without either does the derived per-row sum decide.
             let keeps_shape = orig_row_span == Some(row_span);
-            if cell.height_delta != 0 && orig_h.is_some() {
+            if heights_set {
+                if let Some(h) = span_h(r, row_span) {
+                    sz.push(("height", h.to_string()));
+                }
+            } else if cell.height_delta != 0 && orig_h.is_some() {
                 let h = orig_h.unwrap_or(0) + cell.height_delta;
                 sz.push(("height", h.max(0).to_string()));
             } else if !keeps_shape {
@@ -2437,9 +2460,10 @@ fn structural_table_xml(
 /// `<hp:tc>` fill as is (#457 — a cloned row's cell keeps its template's fill).
 #[allow(clippy::too_many_arguments)]
 fn patch_cell_xml(
-    cell_orig: &str,
-    cell_at: usize,
+    original: &str,
+    (cell_at, cell_end): (usize, usize),
     cell: &Cell,
+    table_ref: Option<&str>,
     plan: &SynthPlan,
     bf: &str,
     sec_para_ref: &str,
@@ -2447,6 +2471,7 @@ fn patch_cell_xml(
     next_id: &mut u64,
     repoint_shade: bool,
 ) -> Option<String> {
+    let cell_orig = original.get(cell_at..cell_end)?;
     if !cell_orig.starts_with("<hp:tc") {
         return None;
     }
@@ -2492,9 +2517,53 @@ fn patch_cell_xml(
             }
             verbatim_nested_table(cell_orig, cell_at, open_end, close, nt)
         };
+        // #690 — the cell's own paragraphs that still have their place in these bytes: each is written back
+        // from them (text rewritten when edited, every element copied), together with what sits INSIDE its
+        // elements — a nested table, a text box's paragraphs — which the parser lists as blocks of their own.
+        let hosts: Vec<(&Paragraph, &CellParaSource)> = cell
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Paragraph(p) if own_span => p.cell_source.as_ref().map(|s| (p, s)),
+                _ => None,
+            })
+            .filter(|(_, s)| {
+                !s.nested && valid_cell_para(original, (cell_at + open_end, cell_at + close), s)
+            })
+            .collect();
+        let hosted = |b: &Block| {
+            let span = match b {
+                Block::Paragraph(p) => p.cell_source.as_ref().map(|s| s.span),
+                Block::Table(t) => t.src_span,
+            };
+            span.is_some_and(|x| hosts.iter().any(|(_, h)| h.span.0 < x.0 && x.1 < h.span.1))
+        };
         let mut body = String::new();
         let mut pending: Vec<EmitBlock> = Vec::new();
         for b in &cell.blocks {
+            if hosted(b) {
+                continue;
+            }
+            if let Block::Paragraph(p) = b {
+                if let Some((_, src)) = hosts.iter().find(|(h, _)| std::ptr::eq(*h, p)) {
+                    if !pending.is_empty() {
+                        emit_cell_content(&mut body, &pending, &ctx, next_id);
+                        pending.clear();
+                    }
+                    let nested = nested_table_edits(
+                        original,
+                        src,
+                        &cell.blocks,
+                        table_ref,
+                        plan,
+                        sec_para_ref,
+                        sec_plain_ref,
+                        next_id,
+                    );
+                    body.push_str(&rewrite_cell_paragraph(original, p, src, &nested, &ctx));
+                    continue;
+                }
+            }
             match verbatim(b) {
                 Some((holder, tbl)) => {
                     if !pending.is_empty() {
@@ -2539,6 +2608,188 @@ fn patch_cell_xml(
         out = format!("{patched}{}", &out[tc_open_end..]);
     }
     Some(out)
+}
+
+/// Whether a cell paragraph's recorded place still addresses a `<hp:p>` inside `[lo, hi)` of the section XML,
+/// with its elements in order inside it. A stale place falls back to rebuilding from the model.
+fn valid_cell_para(original: &str, (lo, hi): (usize, usize), src: &CellParaSource) -> bool {
+    let (a, b) = src.span;
+    let Some(xml) = original.get(a..b).filter(|_| lo <= a && b <= hi) else {
+        return false;
+    };
+    let mut from = a;
+    xml.starts_with("<hp:p")
+        && xml.ends_with("</hp:p>")
+        && src.elements.iter().all(|e| {
+            let ok = from < e.span.0
+                && e.span.0 < e.span.1
+                && original.get(e.span.0..e.span.1).is_some();
+            from = e.span.1;
+            ok && from < b
+        })
+}
+
+/// #690 — the edits to make inside a cell paragraph's elements: every nested table it hosts that was
+/// edited (patched in place, like [`patch_nested_tables_in_cell`]) or deleted (cut).
+#[allow(clippy::too_many_arguments)]
+fn nested_table_edits(
+    original: &str,
+    src: &CellParaSource,
+    blocks: &[Block],
+    table_ref: Option<&str>,
+    plan: &SynthPlan,
+    sec_para_ref: &str,
+    sec_plain_ref: &str,
+    next_id: &mut u64,
+) -> Vec<(usize, usize, String)> {
+    let mut out = Vec::new();
+    let mut kept = Vec::new();
+    for b in blocks {
+        let Block::Table(t) = b else { continue };
+        let Some(span) = t.src_span.filter(|x| src.span.0 < x.0 && x.1 < src.span.1) else {
+            continue;
+        };
+        kept.push(span);
+        if !b.any_dirty() || !valid_tbl_span(original, span) {
+            continue;
+        }
+        match build_table_patch(
+            original,
+            span,
+            t,
+            table_ref,
+            plan,
+            sec_para_ref,
+            sec_plain_ref,
+            next_id,
+        ) {
+            TablePatch::Cells(edits) => out.extend(edits),
+            TablePatch::Whole(a, z, xml) => out.push((a, z, xml)),
+        }
+    }
+    out.extend(
+        src.elements
+            .iter()
+            .filter(|e| e.role == CellElementRole::Table && !kept.contains(&e.span))
+            .map(|e| (e.span.0, e.span.1, String::new())),
+    );
+    out
+}
+
+/// #690 — a cell paragraph written back from its original bytes. The open tag stays (its `paraPrIDRef`
+/// follows the model); an untouched body is copied; an edited one gets its text from the model with every
+/// element copied at its character position. `nested` = edits inside the elements. The layout cache
+/// (`<hp:linesegarray>`) goes, as for every paragraph of an edited cell — but an untouched nested table
+/// keeps its own (`drop_stale_stored_lines` follows the same rule).
+fn rewrite_cell_paragraph(
+    original: &str,
+    p: &Paragraph,
+    src: &CellParaSource,
+    nested: &[(usize, usize, String)],
+    ctx: &BodyCtx,
+) -> String {
+    let (a, b) = src.span;
+    let element = |e: &CellElement| {
+        let edits: Vec<_> = nested
+            .iter()
+            .filter(|(x, y, _)| e.span.0 <= *x && *y <= e.span.1)
+            .cloned()
+            .collect();
+        let xml = splice_cells(original, e.span, &edits);
+        match e.role {
+            CellElementRole::Table => xml,
+            _ => strip_linesegarray(&xml),
+        }
+    };
+    if !p.dirty.is_dirty() {
+        let mut out = String::with_capacity(b - a);
+        let mut at = a;
+        for e in &src.elements {
+            out.push_str(&strip_linesegarray(&original[at..e.span.0]));
+            out.push_str(&element(e));
+            at = e.span.1;
+        }
+        out.push_str(&strip_linesegarray(&original[at..b]));
+        return out;
+    }
+    let open_end = original[a..b].find('>').map_or(b, |i| a + i + 1);
+    let mut out = synth::set_attr(
+        &original[a..open_end],
+        "paraPrIDRef",
+        &(ctx.pref)(p.para_shape),
+    );
+    let mut elements = src.elements.iter().peekable();
+    let push_element = |out: &mut String, e: &CellElement| {
+        let xml = element(e);
+        if xml.is_empty() {
+            return; // a deleted nested table
+        }
+        // The run around it follows the model's (a format edit covers the element's own run too).
+        let run = p
+            .runs
+            .iter()
+            .find(|r| r.char_ref == e.char_ref)
+            .map(|r| (ctx.cref)(r.char_shape))
+            .or_else(|| e.char_ref.clone())
+            .unwrap_or_else(|| "0".into());
+        match e.place {
+            CellElementPlace::Paragraph => out.push_str(&xml),
+            CellElementPlace::Run => {
+                out.push_str(&format!("<hp:run charPrIDRef=\"{run}\">{xml}</hp:run>"))
+            }
+            CellElementPlace::Text => out.push_str(&format!(
+                "<hp:run charPrIDRef=\"{run}\"><hp:t>{xml}</hp:t></hp:run>"
+            )),
+        }
+    };
+    let body_at = out.len();
+    let mut pos = 0usize;
+    for run in &p.runs {
+        let text: String = run
+            .content
+            .iter()
+            .filter_map(|i| match i {
+                Inline::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect();
+        // Beside elements an empty run is only the element's own; without any it is the blank line itself.
+        if text.is_empty() && !src.elements.is_empty() {
+            continue;
+        }
+        let cref = (ctx.cref)(run.char_shape);
+        let mut rest = text.as_str();
+        loop {
+            while let Some(e) = elements.next_if(|e| e.at <= pos) {
+                push_element(&mut out, e);
+            }
+            let cut = elements
+                .peek()
+                .and_then(|e| rest.char_indices().nth(e.at - pos))
+                .map_or(rest.len(), |(i, _)| i);
+            let (head, tail) = rest.split_at(cut);
+            out.push_str(&format!(
+                "<hp:run charPrIDRef=\"{cref}\"><hp:t>{}</hp:t></hp:run>",
+                xml_escape(head)
+            ));
+            pos += head.chars().count();
+            rest = tail;
+            if rest.is_empty() {
+                break;
+            }
+        }
+    }
+    for e in elements {
+        push_element(&mut out, e);
+    }
+    if out.len() == body_at {
+        let cref = (ctx.cref)(p.runs.first().map_or(0, |r| r.char_shape));
+        out.push_str(&format!(
+            "<hp:run charPrIDRef=\"{cref}\"><hp:t></hp:t></hp:run>"
+        ));
+    }
+    out.push_str("</hp:p>");
+    out
 }
 
 /// The original bytes of an untouched nested table inside a cell being rebuilt: `(holder, tbl)` —

@@ -157,6 +157,7 @@ if (snapshot.kind === "intentTarget") {
 | 블록 인덱스 범위 밖 | `SetTableCell: block index {i} out of range` 등 op별 |
 | 주소는 맞는데 대상 종류가 다름(#483) | `invalid target: SetTableProps: block {i} is not a table` 등 |
 | 바꿀 값이 없음 · 허용 밖 값 · 함께 줄 수 없는 필드(#483) | `invalid intent: …` |
+| 셀 글 편집이 요소의 앞뒤를 한꺼번에 바꿈 · 셀 안 글상자 글을 고침(#690) | `invalid target: SetTableCell: <checkBtn> sits inside the text being replaced …` |
 | 구조 문단 in-place 편집 | `paragraph N has structural content and cannot be edited in place` |
 | 대기 제안 없이 Commit | `대기 중인 제안이 없습니다 (propose first)` |
 | 오래된/다른 Proposal v1 커밋 | `stale Proposal v1 (...)` |
@@ -723,6 +724,10 @@ visual affinity**를 쓴다. 반면 아래 `CaretRectBody`는 주소의 canonica
 뜻을 모른다 — 양식의 머리 줄(가운데 정렬 · 어절 단위 등) 자리에 본문 줄을 쓰면 본문 줄이 그 머리 줄 모양을 받는다. 본문 모양을
 바꾸려면 호출자가 명시한다: 정렬은 이어서 `SetCellRangeFmt { align }`, 그 밖의 문단 모양은 이 명령으로 바꾸지 않으므로 줄을 원래
 문단 자리에 맞춰 보낸다. 이 짝은 모든 채움 결과를 정하므로 바꾸지 않는다(`crates/hwp-mcp/tests/cell_runs_para_shape_slots.rs`).
+
+**글 말고 든 것 (#690 · #691).** 셀의 그림 · 필드 · 체크 상자 · 각주 같은 요소는 글이 바뀌어도 남는다. 새 줄을 옛 줄과 맞춰, 그대로인 줄 옆의
+요소와 강제 줄 나눔은 제자리를 지키고 그 문단은 제 모양을 지킨다. 요소만 든 문단은 줄이 모자라면 건너뛴다. 눈에 보이는 요소의 앞뒤 글을
+한꺼번에 바꾸면 `invalid target` 으로 거절한다 — 한쪽씩 바꾼다.
 
 #### `SetParagraphRuns` — 단순 문단을 **스타일 run**으로 교체(1 undo 단위)
 ```json

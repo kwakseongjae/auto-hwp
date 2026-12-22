@@ -7,6 +7,7 @@
 
 use hwp_model::prelude::*;
 
+mod cell_text;
 /// FIND / REPLACE engine: pure `find_matches` over the doc model + replace-op builders that the
 /// caller hands to [`EditSession::do_ops`] (replace-all = one undo unit). See [`find`].
 pub mod find;
@@ -1835,6 +1836,12 @@ fn set_cell_runs_by_path(
             }
         }
     }
+    // #690 — a cell that holds more than lines of text (a picture, a field, a forced line break, …): line
+    // the new text up with the old so that everything beside it stays, or refuse.
+    let rewritten = match resolve_cell(doc, section, path) {
+        Some(cell) => cell_text::rewrite_cell(cell, &paras, empty_shape, para_shape_for)?,
+        None => None,
+    };
     let rebuilt: Vec<Block> = paras
         .into_iter()
         .enumerate()
@@ -1869,20 +1876,29 @@ fn set_cell_runs_by_path(
     // wholesale replace produced (before == after — gate/pagination unaffected).
     let cell = resolve_cell_mut(doc, section, path)
         .ok_or_else(|| Error::Other(format!("SetTableCell: no active cell at path {path:?}")))?;
-    let mut rebuilt = rebuilt.into_iter();
-    let mut new_blocks: Vec<Block> = Vec::with_capacity(cell.blocks.len());
-    for b in std::mem::take(&mut cell.blocks) {
-        match b {
-            Block::Paragraph(_) => {
-                if let Some(p) = rebuilt.next() {
-                    new_blocks.push(p);
+    cell.blocks = match rewritten {
+        Some(blocks) => blocks,
+        None => {
+            let mut rebuilt = rebuilt.into_iter();
+            let mut new_blocks: Vec<Block> = Vec::with_capacity(cell.blocks.len());
+            for b in std::mem::take(&mut cell.blocks) {
+                match b {
+                    Block::Paragraph(old) => match rebuilt.next() {
+                        // The slot keeps its place in the source XML (its open tag, its tab widths, a
+                        // nested table in the middle of its text).
+                        Some(Block::Paragraph(p)) => {
+                            new_blocks.push(Block::Paragraph(cell_text::rewrite_slot(&old, p)))
+                        }
+                        Some(p) => new_blocks.push(p),
+                        None => {}
+                    },
+                    other => new_blocks.push(other),
                 }
             }
-            other => new_blocks.push(other),
+            new_blocks.extend(rebuilt);
+            new_blocks
         }
-    }
-    new_blocks.extend(rebuilt);
-    cell.blocks = new_blocks;
+    };
     cell.dirty.mark();
     // Mark the section + top-level table dirty (layout/cache invalidation) — the leaf walk consumed the
     // intermediate handles.
@@ -1906,7 +1922,9 @@ fn is_formattable_para(p: &Paragraph) -> bool {
         .runs
         .iter()
         .any(|r| r.content.iter().any(|i| !matches!(i, Inline::Text(_))));
-    simple && !has_nontext
+    // #690 — text of a text box (or caption) inside a cell rides in its element's own bytes.
+    let nested = p.cell_source.as_ref().is_some_and(|s| s.nested);
+    simple && !has_nontext && !nested
 }
 
 /// Resolve the FORMATTABLE paragraphs an [`Op::SetCharFmt`] targets: the block's own paragraph

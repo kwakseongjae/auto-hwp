@@ -19,6 +19,8 @@ fn empty(c: &Cell) -> bool {
         && c.blocks.iter().all(|b| {
             let Block::Paragraph(p) = b else { return false };
             is_simple_para(p)
+                // #690 — a check box, a field, … the model has no type for: merging would drop it.
+                && p.cell_source.as_ref().is_none_or(|s| s.elements.is_empty())
                 && p.page_number_marks.is_empty()
                 && p.runs
                     .iter()
