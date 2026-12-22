@@ -375,6 +375,33 @@ fn replacing_the_whole_text_keeps_the_element_or_is_refused_by_name() {
     assert_eq!(refused, visible);
 }
 
+/// Elements side by side, nothing between them — in one run, in runs of their own, at the paragraph's start.
+#[test]
+fn neighbouring_elements_all_stay() {
+    let all = elements();
+    let xml = |name: &str| {
+        let Piece::Xml(x) = &all.iter().find(|e| e.name == name).unwrap().pieces[0] else {
+            unreachable!()
+        };
+        x.clone()
+    };
+    let e = Element {
+        name: "neighbours",
+        pieces: ["checkBtn", "compose", "pageNum", "dutmal"]
+            .map(|n| Piece::Xml(xml(n)))
+            .into(),
+        visible: true,
+    };
+    for place in PLACES {
+        let mut s = open(&document(&cell_body(&e, place)));
+        for _ in 0..2 {
+            let text = format!("{}가", cell_text(&s, 0, 0));
+            set_cell(&mut s, 0, 0, &text).unwrap_or_else(|x| panic!("{place:?}: {x}"));
+            assert_kept(&s, &e, &format!("{place:?}"));
+        }
+    }
+}
+
 /// Only blanks on one side of it (a check box set off by spaces before its label): the new text takes the
 /// place of the text, on that side.
 #[test]

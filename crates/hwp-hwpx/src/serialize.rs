@@ -2631,11 +2631,11 @@ fn valid_cell_para(original: &str, (lo, hi): (usize, usize), src: &CellParaSourc
     let Some(xml) = original.get(a..b).filter(|_| lo <= a && b <= hi) else {
         return false;
     };
-    let mut from = a;
+    let mut from = a + 1; // elements may touch each other, not the open tag
     xml.starts_with("<hp:p")
         && xml.ends_with("</hp:p>")
         && src.elements.iter().all(|e| {
-            let ok = from < e.span.0
+            let ok = from <= e.span.0
                 && e.span.0 < e.span.1
                 && original.get(e.span.0..e.span.1).is_some();
             from = e.span.1;
