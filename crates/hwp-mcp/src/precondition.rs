@@ -300,6 +300,33 @@ fn target(
                 },
             ))
         }
+        // What the pages of these sections carry above and below the text now.
+        SetPageNumber { section, .. }
+        | RemovePageNumber { section }
+        | SetHeaderFooter { section, .. }
+        | RemoveHeaderFooter { section, .. } => {
+            let sections = match section {
+                Some(s) => std::slice::from_ref(section_at(*s)?),
+                None => &doc.sections[..],
+            };
+            Ok((
+                format!("page-controls:{}", section.map_or(-1, |s| s as i64)),
+                Expected {
+                    digest: digest.then(|| {
+                        Snapshot::digest(|h| {
+                            for s in sections {
+                                h.add(format!("{:?}{:?}", s.page_number, s.page_number_off));
+                                for d in &s.decorations {
+                                    h.add(format!("{:?}{:?}", d.kind, d.apply));
+                                    d.blocks.iter().for_each(|b| h.block(b));
+                                }
+                            }
+                        })
+                    }),
+                    ..Expected::default()
+                },
+            ))
+        }
         InsertTableAt {
             section,
             index,

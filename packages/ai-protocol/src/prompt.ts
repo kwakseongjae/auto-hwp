@@ -138,7 +138,7 @@ function examplesFor(order: readonly string[]): string[] {
   if (has("Replace")) examples.push(
     // 문서 전역 편집 4종 (067-follow, 진단 U4): 찾아바꾸기·글자서식·열폭·여백 — 사용법/단위 가이드.
     'FIND & REPLACE: "모든 X를 Y로 바꿔줘" → ONE Replace with "all": true ("첫 번째만" → "all": false).',
-    "Replace scans the WHOLE document's editable paragraphs — no anchor needed. Set case_sensitive and",
+    "Replace scans the WHOLE document — paragraphs and table cells — no anchor needed. Set case_sensitive and",
     "whole_word to false unless the user asks otherwise.",
     "",
   );
@@ -157,6 +157,12 @@ function examplesFor(order: readonly string[]): string[] {
   if (has("SetPageMargins")) examples.push(
     "PAGE MARGINS: SetPageMargins is in mm and REPLACES all four sides (left/right/top/bottom) —",
     "fill unnamed sides with the 20/20/20/15 defaults.", "",
+  );
+  if (has("SetPageNumber")) examples.push(
+    "PAGE NUMBERS & HEADERS: \"쪽 번호 넣어줘\" → ONE SetPageNumber with \"position\": \"bottom_center\" and no",
+    "\"section\" (the whole document). It REPLACES the current number, so changing the place or the style is the",
+    "same intent. \"dash\": false drops the dashes (「- 1 -」 → 「1」). Never type numbers into the text instead.",
+    "\"머리말/꼬리말에 … 넣어줘\" → ONE SetHeaderFooter with \"kind\" and \"runs\".", "",
   );
   return examples;
 }

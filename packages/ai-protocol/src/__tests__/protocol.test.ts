@@ -337,10 +337,11 @@ describe("multimodal attachments (buildUserMessage / buildUserMessageParts / val
 });
 
 describe("buildSystemPrompt (INTENT-SCHEMA excerpt, allowed-intent subset)", () => {
-  it("default prompt lists all 19 whitelisted intents (051 + 062 chart + 067-follow doc-wide 4), cites generated signatures, and R5", () => {
+  it("default prompt lists all 23 whitelisted intents (051 + 062 chart + 067-follow doc-wide 4), cites generated signatures, and R5", () => {
     const p = buildSystemPrompt();
     // 5 fill/format + 9 structural (051) + InsertChartAt (062) + Replace/SetCharFmt/SetTableColWidths/SetPageMargins (067-follow)
-    expect(DEFAULT_ALLOWED_INTENTS).toHaveLength(19);
+    // + SetPageNumber/RemovePageNumber/SetHeaderFooter/RemoveHeaderFooter (#701)
+    expect(DEFAULT_ALLOWED_INTENTS).toHaveLength(23);
     for (const name of DEFAULT_ALLOWED_INTENTS) expect(p).toContain(`# ${name} —`);
     expect(p).toContain("docs/intent-v0.schema.json");
     // R5 fence rule + JSON-array-only contract.

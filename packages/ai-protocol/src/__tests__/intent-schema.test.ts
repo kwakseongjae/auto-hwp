@@ -21,12 +21,12 @@ const structural = [
 ];
 
 describe("generated Intent v0 AI contract", () => {
-  it("freezes the ordered 19 and shares the opt-in set across both prompts and validation", () => {
+  it("freezes the ordered 23 and shares the opt-in set across both prompts and validation", () => {
     expect(DEFAULT_ALLOWED_INTENTS).toEqual([
       "SetTableCell", "SetTableCellRuns", "SetParagraphText", "SetCellRangeShade", "SetCellRangeFmt",
       "ApplyContent", "InsertTableAt", "InsertParagraphAt", "InsertImage", "InsertChartAt", "TableInsertRows",
       "TableAppendRow", "DeleteBlock", "MoveBlock", "MoveImage", "Replace", "SetCharFmt", "SetTableColWidths",
-      "SetPageMargins",
+      "SetPageMargins", "SetPageNumber", "RemovePageNumber", "SetHeaderFooter", "RemoveHeaderFooter",
     ]);
     expect(STRUCTURAL_ALLOWED_INTENTS).toEqual([...DEFAULT_ALLOWED_INTENTS, ...structural.map(x => x.intent)]);
     expect(validateResponse(structural)).toEqual([]);
@@ -126,8 +126,9 @@ describe("host compatibility", () => {
 
   it("leads with quoted intent keys and shows canonical spellings without narrowing legacy strings", () => {
     const p = buildSystemPrompt();
-    expect(p.match(/^  \{ "intent": "/gm)).toHaveLength(19);
-    expect(p).not.toMatch(/intent_version|precondition|Precondition|Expected|ParaAlign/);
+    expect(p.match(/^  \{ "intent": "/gm)).toHaveLength(23);
+    expect(p).not.toMatch(/intent_version|precondition|Precondition|Expected/);
+    expect(p).toContain('ParaAlign = "left"|"center"|"right"'); // SetHeaderFooter.align (#701) names it
     expect(p.match(/"align"\?: "left"\|"center"\|"right"\|"justify"\|"distribute"/g)).toHaveLength(2);
     expect(p).toContain('"type"?: "solid"|"dash"|"dot"|"double"|"none"');
     expect(p).toContain("omit both to inherit");

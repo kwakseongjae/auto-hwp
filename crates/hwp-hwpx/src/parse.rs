@@ -262,6 +262,12 @@ fn resolve_shape_pools(doc: &mut SemanticDoc) {
     for sec in sections.iter_mut() {
         resolve_shape_bodies(&mut sec.blocks, &mut pools);
     }
+    // #701: 머리말 · 꼬리말 문단도 — 풀지 않아서 글자 크기 · 굵기 · 정렬 없이 그렸다. 같은 까닭으로 맨 뒤에 푼다.
+    for sec in sections.iter_mut() {
+        for deco in &mut sec.decorations {
+            resolve_blocks(&mut deco.blocks, &mut pools);
+        }
+    }
     for (id, idx) in pools.char_idx {
         hwpx_pool_char_shapes.insert(idx);
         hwpx_pool_char_ids.insert(idx, id);

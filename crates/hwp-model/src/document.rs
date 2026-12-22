@@ -165,6 +165,11 @@ pub struct Section {
     /// [`PageNumberFacts::resolve`], so the decision is never skipped silently. `None` when
     /// numbering is on or the source has none.
     pub page_number_off: Option<PageNumberOff>,
+    /// A page-number edit the writer still has to put into the section's original XML (#701). `page_number`
+    /// already shows it; `None` = the file's own controls stand.
+    pub page_number_edit: Option<PageNumberEdit>,
+    /// Headers/footers of the file an edit took away (#701): the writer cuts them out of the original XML.
+    pub removed_decorations: Vec<(DecoKind, ApplyPage)>,
     /// True once `page` was explicitly edited — the serializer then patches the section's `secPr`
     /// (parsed sections leave this false so their original page setup round-trips verbatim).
     pub page_edited: bool,
@@ -183,6 +188,18 @@ pub struct Section {
     /// these spans out. Blocks without a span (fresh / .hwp lift) record nothing. Default EMPTY ⇒
     /// every existing round-trip is byte-identical.
     pub removed_spans: Vec<(usize, usize)>,
+}
+
+/// See [`Section::page_number_edit`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageNumberEdit {
+    /// One number for the whole section, in place of whatever the file has. `start` = the number of the
+    /// section's first page; `None` leaves the file's restarts alone.
+    Set {
+        look: PageNumberDecoration,
+        start: Option<NonZeroU16>,
+    },
+    Remove,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

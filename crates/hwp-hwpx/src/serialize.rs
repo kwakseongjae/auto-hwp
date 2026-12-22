@@ -986,6 +986,201 @@ fn emits_table(doc: &SemanticDoc) -> bool {
         })
 }
 
+/// #701 · #360 — the section's page-number controls, brought in line with the model once
+/// everything else is written: an edited number replaces every position control of the file by one at the
+/// section's start; a converted section's bare `<hp:pageNum/>` (written where its paragraph is — [`page_mark_xml`])
+/// gets its attributes.
+fn finish_page_controls(xml: String, sec: &Section) -> String {
+    let converted = sec.provenance.source == Some(SourceFormat::Hwp5);
+    let mut s = xml;
+    if let Some(PageNumberEdit::Set { look, start }) = sec.page_number_edit {
+        s = remove_controls(&s, |el, _| is_page_num(el));
+        if start.is_some() {
+            // The restart of the section's first paragraph gives way; one in a cell of it does not.
+            let open = s
+                .find("<hp:p ")
+                .and_then(|p| Some(p + s[p..].find('>')? + 1));
+            let end = open.and_then(|p| paragraph_close_at(&s, p));
+            let (head, rest) = s.split_at(end.unwrap_or(0));
+            let head = remove_controls(head, |el, nested| {
+                !nested && el.starts_with("<hp:newNum") && first_attr(el, "numType") == Some("PAGE")
+            });
+            s = format!("{head}{rest}");
+            if let Some(p) = s.find("<hp:startNum ") {
+                let end = p + s[p..].find('>').map_or(0, |i| i + 1);
+                let el = synth::set_attr(&s[p..end], "page", "0");
+                s.replace_range(p..end, &el);
+            }
+        }
+        insert_page_number(&mut s, &look, start);
+    } else if sec.page_number_edit == Some(PageNumberEdit::Remove) {
+        s = remove_controls(&s, |el, _| is_page_num(el));
+    } else if s.contains(BARE_PAGE_NUM) {
+        let xml = sec
+            .page_number
+            .map(|look| format!("<hp:ctrl>{}</hp:ctrl>", page_num_xml(&look)));
+        s = s.replace(BARE_PAGE_NUM, &xml.unwrap_or_default());
+    } else if let Some(look) = sec.page_number.filter(|_| converted) {
+        insert_page_number(&mut s, &look, None);
+    }
+    s
+}
+
+fn deco_tag(kind: DecoKind) -> &'static str {
+    match kind {
+        DecoKind::Header => "header",
+        DecoKind::Footer => "footer",
+    }
+}
+
+fn apply_page_type(apply: ApplyPage) -> &'static str {
+    match apply {
+        ApplyPage::Both => "BOTH",
+        ApplyPage::Even => "EVEN",
+        ApplyPage::Odd => "ODD",
+    }
+}
+
+fn is_page_num(tag: &str) -> bool {
+    tag.starts_with("<hp:pageNum ") || tag.starts_with("<hp:pageNum/") || tag == "<hp:pageNum>"
+}
+
+/// What [`page_mark_xml`] writes for a position control: the look is the section's, filled in at the end.
+const BARE_PAGE_NUM: &str = "<hp:ctrl><hp:pageNum/></hp:ctrl>";
+
+/// A paragraph's page-number control, for a paragraph written from the model.
+fn page_mark_xml(mark: &PageNumberMark) -> String {
+    match mark {
+        PageNumberMark::Show => BARE_PAGE_NUM.to_string(),
+        PageNumberMark::Restart(n) => format!("<hp:ctrl>{}</hp:ctrl>", new_page_num_xml(*n)),
+        PageNumberMark::Hide => "<hp:ctrl><hp:pageHiding hideHeader=\"0\" hideFooter=\"0\" hideMasterPage=\"0\" hideBorder=\"0\" hideFill=\"0\" hidePageNum=\"1\"/></hp:ctrl>".to_string(),
+    }
+}
+
+fn page_num_xml(look: &PageNumberDecoration) -> String {
+    use PageNumberFormat as F;
+    use PageNumberPosition as P;
+    let pos = match look.position {
+        P::None => "NONE",
+        P::TopLeft => "TOP_LEFT",
+        P::TopCenter => "TOP_CENTER",
+        P::TopRight => "TOP_RIGHT",
+        P::BottomLeft => "BOTTOM_LEFT",
+        P::BottomCenter => "BOTTOM_CENTER",
+        P::BottomRight => "BOTTOM_RIGHT",
+        P::OutsideTop => "OUTSIDE_TOP",
+        P::OutsideBottom => "OUTSIDE_BOTTOM",
+        P::InsideTop => "INSIDE_TOP",
+        P::InsideBottom => "INSIDE_BOTTOM",
+    };
+    let format = match look.format {
+        F::Digit => "DIGIT",
+        F::CircledDigit => "CIRCLED_DIGIT",
+        F::RomanUpper => "ROMAN_CAPITAL",
+        F::RomanLower => "ROMAN_SMALL",
+        F::LatinUpper => "LATIN_CAPITAL",
+        F::LatinLower => "LATIN_SMALL",
+    };
+    let side = look
+        .dash
+        .map(|c| xml_escape(&c.to_string()))
+        .unwrap_or_default();
+    format!("<hp:pageNum pos=\"{pos}\" formatType=\"{format}\" sideChar=\"{side}\"/>")
+}
+
+fn new_page_num_xml(n: std::num::NonZeroU16) -> String {
+    format!("<hp:newNum num=\"{n}\" numType=\"PAGE\"/>")
+}
+
+/// Put the position control (and a new first number) where Hangul keeps them: in the run that carries the
+/// section definition, after the column setup.
+fn insert_page_number(
+    s: &mut String,
+    look: &PageNumberDecoration,
+    start: Option<std::num::NonZeroU16>,
+) {
+    let Some(at) = section_controls_at(s) else {
+        return;
+    };
+    let mut xml = format!("<hp:ctrl>{}</hp:ctrl>", page_num_xml(look));
+    if let Some(n) = start {
+        xml.push_str(&format!("<hp:ctrl>{}</hp:ctrl>", new_page_num_xml(n)));
+    }
+    s.insert_str(at, &xml);
+}
+
+/// Where a section's own controls go: after its definition and column setup, or — a file without one — at the
+/// start of its first run.
+fn section_controls_at(s: &str) -> Option<usize> {
+    const CLOSE: &str = "</hp:secPr>";
+    if let Some(p) = s.find(CLOSE) {
+        return Some(after_col_pr_ctrl(s, p + CLOSE.len()));
+    }
+    let run = s.find("<hp:run>").or_else(|| s.find("<hp:run "))?;
+    let end = run + s[run..].find('>')? + 1;
+    (!s[run..end].ends_with("/>")).then_some(end)
+}
+
+/// Cut every element `gone` names (it gets the open tag, and whether that sits in a `<hp:subList>` — a cell, a
+/// header), and the `<hp:ctrl>` around it when that held nothing else.
+fn remove_controls(s: &str, gone: impl Fn(&str, bool) -> bool) -> String {
+    const OPEN: &str = "<hp:ctrl>";
+    const CLOSE: &str = "</hp:ctrl>";
+    let mut out = String::with_capacity(s.len());
+    let mut from = 0;
+    let mut at = 0;
+    let mut lists = 0usize;
+    while let Some(p) = s[at..].find('<').map(|i| at + i) {
+        if s[p..].starts_with("</hp:subList>") {
+            lists = lists.saturating_sub(1);
+        }
+        let Some(tag_end) = s[p..].find('>').map(|i| p + i + 1) else {
+            break;
+        };
+        at = tag_end;
+        let tag = &s[p..tag_end];
+        if tag.starts_with("<hp:subList") && !tag.ends_with("/>") {
+            lists += 1;
+        }
+        let name = tag[1..].split([' ', '>', '/']).next().unwrap_or_default();
+        if !gone(tag, lists > 0) {
+            continue;
+        }
+        let mut end = tag_end;
+        if !tag.ends_with("/>") {
+            let close = format!("</{name}>");
+            match s[tag_end..].find(&close) {
+                Some(i) => end = tag_end + i + close.len(),
+                None => continue,
+            }
+        }
+        let mut start = p;
+        if s[from..start].ends_with(OPEN) && s[end..].starts_with(CLOSE) {
+            start -= OPEN.len();
+            end += CLOSE.len();
+        }
+        out.push_str(&s[from..start]);
+        from = end;
+        at = end;
+    }
+    out.push_str(&s[from..]);
+    out
+}
+
+/// [`patch_section_blocks`], then the page-number controls ([`finish_page_controls`]).
+fn patch_section_xml(
+    orig: &[u8],
+    sec: &Section,
+    table_ref: Option<&str>,
+    plan: &SynthPlan,
+) -> Vec<u8> {
+    let xml = patch_section_blocks(orig, sec, table_ref, plan);
+    match String::from_utf8(xml) {
+        Ok(xml) => finish_page_controls(xml, sec).into_bytes(),
+        Err(e) => e.into_bytes(),
+    }
+}
+
 /// Surgically append new (dirty) paragraphs to a section's original XML, before its root
 /// close tag — existing content stays byte-identical (round-trip-safe).
 ///
@@ -993,7 +1188,7 @@ fn emits_table(doc: &SemanticDoc) -> bool {
 /// `pageBreak/columnBreak/merged` attrs, and VALID `paraPrIDRef`/`charPrIDRef` that exist in
 /// the header pools — so we reuse the refs of the section's last existing paragraph/run rather
 /// than guess. (linesegarray is intentionally omitted; Hancom recomputes layout on open.)
-fn patch_section_xml(
+fn patch_section_blocks(
     orig: &[u8],
     sec: &Section,
     table_ref: Option<&str>,
@@ -1081,6 +1276,7 @@ fn patch_section_xml(
     // plan (1c) needs the block list while the byte offsets are still ORIGINAL-relative.
     let mut dirty: Vec<(usize, EmitBlock)> = Vec::new();
     let mut pending_pb = false;
+    let mut pending_marks = String::new(); // page-number controls of a dropped anchor paragraph (#360)
     for (bi, b) in sec.blocks.iter().enumerate() {
         if tables_in_place.contains(&bi) {
             continue;
@@ -1091,12 +1287,14 @@ fn patch_section_xml(
         if let Block::Paragraph(p) = b {
             if is_pure_table_anchor(p) {
                 pending_pb |= p.page_break_before;
+                pending_marks.extend(p.page_number_marks.iter().map(page_mark_xml));
                 continue;
             }
         }
         let mut eb = project_block(b);
         if let EmitBlock::Table(t) = &mut eb {
             t.page_break = std::mem::take(&mut pending_pb);
+            t.holder_marks = std::mem::take(&mut pending_marks);
             t.holder_para = t
                 .holder_para
                 .or_else(|| dropped_anchor_shape(&sec.blocks, bi));
@@ -1124,6 +1322,15 @@ fn patch_section_xml(
     // (2) PAGE EDIT (#005): patch secPr in place (string-search → robust after the splices above).
     if sec.page_edited {
         s = synth::patch_page(&s, &sec.page);
+    }
+
+    // (2.1) #701 — a header or footer of the file that an edit replaced or took away.
+    for (kind, apply) in &sec.removed_decorations {
+        let open = format!("<hp:{} ", deco_tag(*kind));
+        s = remove_controls(&s, |el, _| {
+            el.starts_with(&open)
+                && first_attr(el, "applyPageType").unwrap_or("BOTH") == apply_page_type(*apply)
+        });
     }
 
     if dirty.is_empty() && !sec.decorations.iter().any(|d| !d.from_source) {
@@ -1158,18 +1365,10 @@ fn patch_section_xml(
     // 바이트가 이미 그 `<hp:header>` 를 담고 있어서 다시 끼우면 머리말이 **중복**된다(편집으로
     // 섹션이 dirty 가 되는 순간 터졌을 회귀).
     if sec.decorations.iter().any(|d| !d.from_source) {
-        if let Some(pos) = s.find("</hp:secPr>") {
+        if let Some(at) = section_controls_at(&s) {
             let mut deco = String::new();
             for d in sec.decorations.iter().filter(|d| !d.from_source) {
-                let tag = match d.kind {
-                    DecoKind::Header => "header",
-                    DecoKind::Footer => "footer",
-                };
-                let apply = match d.apply {
-                    ApplyPage::Both => "BOTH",
-                    ApplyPage::Even => "EVEN",
-                    ApplyPage::Odd => "ODD",
-                };
+                let (tag, apply) = (deco_tag(d.kind), apply_page_type(d.apply));
                 let body: Vec<EmitBlock> = emit_blocks(&d.blocks);
                 let did = next_id;
                 next_id += 1;
@@ -1179,7 +1378,6 @@ fn patch_section_xml(
                 emit_cell_content(&mut deco, &body, &body_ctx, &mut next_id);
                 deco.push_str(&format!("</hp:subList></hp:{tag}></hp:ctrl>"));
             }
-            let at = after_col_pr_ctrl(&s, pos + "</hp:secPr>".len());
             s.insert_str(at, &deco);
         }
     }
@@ -1260,6 +1458,7 @@ fn patch_section_xml(
                     "<hp:p id=\"{pid}\" paraPrIDRef=\"{holder_ref}\" styleIDRef=\"0\" pageBreak=\"{pb}\" columnBreak=\"0\" merged=\"0\"><hp:run charPrIDRef=\"{}\">",
                     tbl.holder_char.map_or_else(|| plain_ref.to_string(), &cref)
                 ));
+                piece.push_str(&tbl.holder_marks);
                 emit_table(&mut piece, tid, tbl, &body_ctx, &mut next_id);
                 piece.push_str("<hp:t></hp:t></hp:run></hp:p>");
             }
@@ -2090,6 +2289,7 @@ fn build_table_patch(
         header_off: table_emit_props(t).1,
         title_cells_known: t.title_cells_known,
         holder_char: None,
+        holder_marks: String::new(),
         holder_para: None, // in-place re-emit stays inside the original holder <hp:p>
         treat_as_char: table_emit_props(t).0,
         float: t.float_placement.clone(),
@@ -3218,6 +3418,8 @@ struct EmitTable {
     holder_para: Option<usize>,
     /// #696 — the holder run's char shape (`Table::holder_char_shape`); `None` ⇒ the section fallback.
     holder_char: Option<usize>,
+    /// #360 — page-number controls to write in the holder's run, before the table.
+    holder_marks: String,
     /// #441 — `<hp:pos treatAsChar>`; `true` = the legacy inline table.
     treat_as_char: bool,
     /// #467 — floating placement (`Table::float_placement`); `None` = the legacy inline `<hp:pos>`.
@@ -3404,6 +3606,7 @@ fn project_block(b: &Block) -> EmitBlock {
             title_cells_known: t.title_cells_known,
             holder_para: t.holder_para_shape,
             holder_char: t.holder_char_shape,
+            holder_marks: String::new(),
             treat_as_char: table_emit_props(t).0,
             float: t.float_placement.clone(),
             tbl_page_break: table_emit_props(t).2,
@@ -3426,16 +3629,19 @@ fn project_block(b: &Block) -> EmitBlock {
 fn emit_blocks(blocks: &[Block]) -> Vec<EmitBlock> {
     let mut out = Vec::new();
     let mut pending_pb = false;
+    let mut pending_marks = String::new(); // page-number controls of a dropped anchor paragraph (#360)
     for (i, b) in blocks.iter().enumerate() {
         if let Block::Paragraph(p) = b {
             if is_pure_table_anchor(p) {
                 pending_pb |= p.page_break_before;
+                pending_marks.extend(p.page_number_marks.iter().map(page_mark_xml));
                 continue;
             }
         }
         let mut eb = project_block(b);
         if let EmitBlock::Table(t) = &mut eb {
             t.page_break = std::mem::take(&mut pending_pb);
+            t.holder_marks = std::mem::take(&mut pending_marks);
             t.holder_para = t.holder_para.or_else(|| dropped_anchor_shape(blocks, i));
         }
         out.push(eb);
@@ -3573,7 +3779,11 @@ fn para_runs(p: &Paragraph) -> Vec<RunPiece> {
             )
         })
     };
-    let mut out = Vec::new();
+    let mut out: Vec<RunPiece> = p
+        .page_number_marks
+        .iter()
+        .map(|m| RunPiece::Ctrl(page_mark_xml(m)))
+        .collect();
     for r in &p.runs {
         // Common case (no inline markers): collapse the run's text into one piece — byte-identical.
         if !has_marker(r) {
@@ -3712,6 +3922,7 @@ fn emit_cell_content(out: &mut String, blocks: &[EmitBlock], ctx: &BodyCtx, next
                     tbl.holder_char
                         .map_or_else(|| ctx.plain_ref.to_string(), ctx.cref)
                 ));
+                out.push_str(&tbl.holder_marks);
                 emit_table(out, tid, tbl, ctx, next_id);
                 out.push_str("<hp:t></hp:t></hp:run></hp:p>");
             }

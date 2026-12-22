@@ -30,6 +30,10 @@ const OP_ICON: Record<string, string> = {
   Replace: "⇄",
   SetParagraphText: "✎",
   SetPageMargins: "▭",
+  SetPageNumber: "＃",
+  RemovePageNumber: "＃",
+  SetHeaderFooter: "▔",
+  RemoveHeaderFooter: "▔",
   SetCharFmt: "Ａ",
   SetTableColWidths: "↔",
 };

@@ -648,6 +648,38 @@ visual affinity**를 쓴다. 반면 아래 `CaretRectBody`는 주소의 canonica
 | `index` | integer | 표 블록 인덱스 | ● |
 | `heights` | integer[] | **HWPUNIT** 최소높이(`0`=content-sized). `len==표의 행 수` | ● |
 
+#### `SetPageNumber` · `RemovePageNumber` — 쪽 번호 넣기 · 지우기(#701, 1 undo 단위)
+```json
+{ "intent": "SetPageNumber", "position": "bottom_center", "format": "digit", "dash": true, "start": 1 }
+{ "intent": "RemovePageNumber" }
+```
+| 필드 | 타입 | 단위/값 | 필수 |
+|------|------|---------|------|
+| `section` | integer/null | 구역 인덱스, 생략 = 모든 구역 | ○ |
+| `position` | string | `top`/`bottom` × `_left`/`_center`/`_right`, `outside_top`/`outside_bottom`/`inside_top`/`inside_bottom`(바깥 · 안쪽 = 홀짝 쪽이 서로 반대) | ● |
+| `format` | string/null | `digit`(기본) \| `roman_upper` \| `roman_lower` \| `latin_upper` \| `latin_lower` | ○ |
+| `dash` | bool/null | 「- 1 -」. 생략 = 켬 | ○ |
+| `start` | integer/null | 구역 첫 쪽의 번호(≥ 1). 모든 구역에 줄 때는 첫 구역에만 걸리고 나머지는 이어 센다. 생략 = 지금 세는 대로 | ○ |
+
+구역에는 쪽 번호가 하나다 — 이미 있으면 바꾼다(HWPX `<hp:pageNum>` 을 구역 첫 문단에 하나로). 새 번호(`newNum`) · 감추기(`pageHiding`)는
+`start` 를 줄 때 첫 문단의 새 번호만 바뀌고 나머지는 그대로다. 구역 정의가 제 시작 번호를 가진 구역은 `start` 없이 거절한다(`invalid target`).
+⚠️ 둘째 구역부터는 새 번호가 없으면(앞 구역에서 이어 세면) 파일에는 들어가지만 이 엔진의 화면은 아직 그리지 않는다(`page-number.continues-previous-section`).
+
+#### `SetHeaderFooter` · `RemoveHeaderFooter` — 머리말 · 꼬리말 쓰기 · 지우기(#701, 1 undo 단위)
+```json
+{ "intent": "SetHeaderFooter", "kind": "header", "apply": "both", "align": "right", "runs": [{ "text": "사업계획서" }] }
+{ "intent": "RemoveHeaderFooter", "kind": "header" }
+```
+| 필드 | 타입 | 단위/값 | 필수 |
+|------|------|---------|------|
+| `section` | integer/null | 구역 인덱스, 생략 = 모든 구역 | ○ |
+| `kind` | string | `header` \| `footer` | ● |
+| `apply` | string/null | `both` \| `even` \| `odd`. 쓰기의 생략 = `both`, 지우기의 생략 = 그 종류 모두 | ○ |
+| `runs` | RunSpec[] | 쓰기만. `SetParagraphRuns` 와 같고 `\n` 은 새 줄. 빈 글은 거절 | ● |
+| `align` | string/null | 쓰기만. `SetParagraphShape.align` 과 같다. 생략 = `left` | ○ |
+
+같은 쪽에 걸리는 것이 있으면 바꾼다. `both` 가 있는 구역에 `even`/`odd` 를 쓰면 거절한다(`invalid target`) — 먼저 지운다.
+
 #### `SetPageMargins` — 구역 페이지 여백(1 undo 단위, 전체 재-flow)
 ```json
 { "intent": "SetPageMargins", "section": 0, "left_mm": 20.0, "right_mm": 20.0, "top_mm": 20.0, "bottom_mm": 15.0 }

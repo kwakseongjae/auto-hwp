@@ -246,6 +246,20 @@ pub enum Op {
         section: usize,
         index: usize,
     },
+    /// Give a section one page number — in place of the one it has — or take it away (`number: None`) (#701).
+    SetPageNumber {
+        section: usize,
+        number: Option<PageNumberSpec>,
+    },
+    /// Give a section a header or footer, in place of the same one it has, or take it away (`runs` empty)
+    /// (#701). `apply: None` (only when taking away) = every one of that kind.
+    SetHeaderFooter {
+        section: usize,
+        kind: DecoKind,
+        apply: Option<ApplyPage>,
+        runs: Vec<RunSpec>,
+        align: HorizontalAlign,
+    },
     /// Delete one block inside a nested table's PARENT CELL, addressed by its descending CellPath.
     /// This is the nested structural twin of `DeleteBlock`: the outer section/table remains intact and
     /// one undo snapshot restores the removed child block (issue #19).
@@ -599,6 +613,17 @@ impl Default for CellSpec {
             shade: None,
         }
     }
+}
+
+/// The page number [`Op::SetPageNumber`] puts on a section's pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PageNumberSpec {
+    pub position: PageNumberPosition,
+    pub format: PageNumberFormat,
+    /// The character on both sides of the number (「- 1 -」).
+    pub dash: Option<char>,
+    /// The number of the section's first page; `None` keeps counting as the section does now.
+    pub start: Option<std::num::NonZeroU16>,
 }
 
 /// Optional presentation of an `InsertTableAt` table (A-3). Every field is optional; `{}` keeps the
@@ -3106,6 +3131,10 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
             sec.dirty.mark();
             Ok(())
         }
+        Op::SetPageNumber { section, number } => set_page_number(doc, *section, *number),
+        Op::SetHeaderFooter { section, kind, apply, runs, align } => {
+            set_header_footer(doc, *section, *kind, *apply, runs, *align)
+        }
         Op::DeleteNestedBlock { section, path, index } => {
             delete_nested_block(doc, *section, path, *index)
         }
@@ -3994,17 +4023,20 @@ fn plain_and_bold(doc: &mut SemanticDoc, idx: usize) -> Option<(usize, usize)> {
         ..shape.clone()
     };
     // Unchanged → keep the pool index itself (the export then references the original charPr id).
+    // Otherwise derived from it, so the file keeps what the model does not name (자간 · 장평 of the original).
+    let root = char_shape_root(doc, idx);
     let plain = if plain_shape == shape {
         idx
     } else {
-        intern_char_shape(doc, plain_shape.clone())
+        intern_derived_char_shape(doc, plain_shape.clone(), root)
     };
-    let bold = intern_char_shape(
+    let bold = intern_derived_char_shape(
         doc,
         CharShape {
             bold: true,
             ..plain_shape
         },
+        root,
     );
     Some((plain, bold))
 }
@@ -4384,6 +4416,198 @@ fn first_cell_text_shape(doc: &SemanticDoc) -> Option<usize> {
         })
     }
     doc.sections.iter().find_map(|s| walk(doc, &s.blocks))
+}
+
+/// [`Op::SetPageNumber`]. The writer puts one position control at the section's start, so in the model every
+/// other one goes; a restart further on stays.
+fn set_page_number(
+    doc: &mut SemanticDoc,
+    section: usize,
+    number: Option<PageNumberSpec>,
+) -> Result<()> {
+    fn drop_marks(blocks: &mut [Block], gone: fn(&PageNumberMark) -> bool) {
+        for b in blocks {
+            match b {
+                Block::Paragraph(p) => p.page_number_marks.retain(|m| !gone(m)),
+                Block::Table(t) => {
+                    for c in &mut t.cells {
+                        drop_marks(&mut c.blocks, gone);
+                    }
+                }
+            }
+        }
+    }
+    let sec = section_mut(doc, section)?;
+    let Some(spec) = number else {
+        drop_marks(&mut sec.blocks, |m| *m == PageNumberMark::Show);
+        sec.page_number = None;
+        sec.page_number_off = None;
+        sec.page_number_edit = Some(PageNumberEdit::Remove);
+        sec.dirty.mark();
+        return Ok(());
+    };
+    if spec.position == PageNumberPosition::None || spec.format == PageNumberFormat::CircledDigit {
+        return Err(Error::Other(
+            "invalid intent: SetPageNumber: this position or format cannot be written".into(),
+        ));
+    }
+    // Where the section's count comes from when the edit does not say: not something we can draw or redo.
+    let own_start = sec.page_number_off == Some(PageNumberOff::NonzeroSectionStart);
+    if own_start && spec.start.is_none() {
+        return Err(Error::Other(
+            "invalid target: SetPageNumber: this section has its own first page number — pass start".into(),
+        ));
+    }
+    drop_marks(&mut sec.blocks, |m| *m == PageNumberMark::Show);
+    let restarts = |p: &Paragraph| {
+        p.page_number_marks
+            .iter()
+            .any(|m| matches!(m, PageNumberMark::Restart(_)))
+    };
+    let first = sec.blocks.iter_mut().find_map(|b| match b {
+        Block::Paragraph(p) => Some(p),
+        Block::Table(_) => None,
+    });
+    let mut restarted = false;
+    if let Some(p) = first {
+        if spec.start.is_some() {
+            p.page_number_marks
+                .retain(|m| !matches!(m, PageNumberMark::Restart(_)));
+        }
+        restarted = restarts(p);
+    }
+    let kept = match sec.page_number_edit {
+        Some(PageNumberEdit::Set { start, .. }) => start,
+        _ => None,
+    };
+    let start = spec.start.or(kept.filter(|_| !restarted));
+    let look = PageNumberDecoration {
+        start: start.unwrap_or(std::num::NonZeroU16::MIN),
+        format: spec.format,
+        position: spec.position,
+        prefix: None,
+        suffix: None,
+        dash: spec.dash,
+    };
+    // A later section that counts on from the one before it is not numbered on screen yet; the file is right.
+    let drawn = section == 0 || start.is_some() || restarted;
+    sec.page_number = drawn.then_some(look);
+    sec.page_number_off = (!drawn).then_some(PageNumberOff::ContinuesPreviousSection);
+    sec.page_number_edit = Some(PageNumberEdit::Set { look, start });
+    sec.dirty.mark();
+    Ok(())
+}
+
+/// [`Op::SetHeaderFooter`].
+fn set_header_footer(
+    doc: &mut SemanticDoc,
+    section: usize,
+    kind: DecoKind,
+    apply: Option<ApplyPage>,
+    runs: &[RunSpec],
+    align: HorizontalAlign,
+) -> Result<()> {
+    let sec = section_ref(doc, section)?;
+    let replaced = |d: &PageDecoration| {
+        d.kind == kind && (apply.is_none_or(|a| a == ApplyPage::Both || a == d.apply))
+    };
+    let runs: &[RunSpec] = if runs.iter().all(|r| r.text.is_empty()) {
+        &[]
+    } else {
+        runs
+    };
+    if !runs.is_empty() {
+        let Some(apply) = apply else {
+            return Err(Error::Other(
+                "invalid intent: SetHeaderFooter needs the pages it applies to".into(),
+            ));
+        };
+        let both = sec
+            .decorations
+            .iter()
+            .any(|d| d.kind == kind && d.apply == ApplyPage::Both);
+        if both && apply != ApplyPage::Both {
+            return Err(Error::Other(
+                "invalid target: SetHeaderFooter: this section has one for both pages — remove it first".into(),
+            ));
+        }
+    }
+    let blocks = header_footer_blocks(doc, section, runs, align);
+    let sec = section_mut(doc, section)?;
+    let mut gone: Vec<(DecoKind, ApplyPage)> = Vec::new();
+    sec.decorations.retain(|d| {
+        let out = replaced(d);
+        if out && d.from_source {
+            gone.push((d.kind, d.apply));
+        }
+        !out
+    });
+    sec.removed_decorations.extend(gone);
+    if let (Some(apply), false) = (apply, blocks.is_empty()) {
+        // Before the file's own: the writer puts it at the section's start.
+        let at = sec
+            .decorations
+            .iter()
+            .take_while(|d| !d.from_source)
+            .count();
+        sec.decorations.insert(
+            at,
+            PageDecoration {
+                kind,
+                apply,
+                blocks,
+                from_source: false,
+            },
+        );
+    }
+    sec.dirty.mark();
+    Ok(())
+}
+
+/// One paragraph per line of `runs`, in the size of the section's text and the document's plain paragraph
+/// shape, aligned as asked.
+fn header_footer_blocks(
+    doc: &mut SemanticDoc,
+    section: usize,
+    runs: &[RunSpec],
+    align: HorizontalAlign,
+) -> Vec<Block> {
+    if runs.is_empty() {
+        return Vec::new();
+    }
+    let base = body_cell_shapes(doc, section, 0).map(|(plain, _)| plain);
+    let (look, root) = derivation_base(doc, base);
+    let holder = holder_para_shape(doc);
+    let patch = ParaShapePatch {
+        align: Some(align),
+        ..Default::default()
+    };
+    let para_shape = patched_para_shape(doc, holder, &patch);
+    let mut lines: Vec<Vec<Run>> = vec![Vec::new()];
+    for spec in runs {
+        let char_shape = intern_derived_char_shape(doc, spec.derive_char_shape(&look), root);
+        for (i, text) in sanitize_text(&spec.text).split('\n').enumerate() {
+            if i > 0 {
+                lines.push(Vec::new());
+            }
+            lines.last_mut().expect("a line").push(Run {
+                char_shape,
+                content: vec![Inline::Text(text.to_string())],
+                ..Default::default()
+            });
+        }
+    }
+    lines
+        .into_iter()
+        .map(|runs| {
+            Block::Paragraph(Paragraph {
+                runs,
+                para_shape,
+                dirty: Dirty(true),
+                ..Default::default()
+            })
+        })
+        .collect()
 }
 
 /// Resolve a positional block-insert index, allowing `index == len` (append). Errors past the end.

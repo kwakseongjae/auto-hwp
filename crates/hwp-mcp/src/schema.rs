@@ -24,6 +24,10 @@ const DEFAULT: &[(&str, &str)] = &[
     ("SetCharFmt", "patch paragraph or cell runs, preserving unnamed attributes. Cell is [row,col]"),
     ("SetTableColWidths", "set positive relative ratios, one per column"),
     ("SetPageMargins", "replace all four section margins in mm"),
+    ("SetPageNumber", "put a page number on every page, replacing the current one. Omit section for the whole document. Omit start to keep counting as it is"),
+    ("RemovePageNumber", "take the page number off. Omit section for the whole document"),
+    ("SetHeaderFooter", "write the header or footer text, replacing the current one. Omit section for the whole document"),
+    ("RemoveHeaderFooter", "DESTRUCTIVE. Explicit request only. Take away the header or footer"),
 ];
 
 const STRUCTURAL: &[(&str, &str)] = &[
@@ -144,6 +148,10 @@ pub fn intent_schema() -> Value {
             "SetTableColWidths" => props["widths"]["items"]["minimum"] = json!(1),
             "SetTableRowHeights" => props["heights"]["items"]["minimum"] = json!(0),
             "SetParagraphShape" => props["line_spacing_pct"]["minimum"] = json!(1),
+            "SetPageNumber" => {
+                props["start"]["minimum"] = json!(1);
+                props["start"]["maximum"] = json!(u16::MAX);
+            }
             _ => {}
         }
         // A placement patch must name at least one non-null attribute. Derive its

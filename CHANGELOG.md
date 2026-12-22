@@ -78,8 +78,15 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
   *(EN — Breaking: `intentTargets` reports `DeleteNestedBlock` at the top-level table that holds the cell, with `path`, instead of using the in-cell
   block number as a body block number.)*
 
+- **AI 기본 허용 목록이 19개에서 23개가 됐다 (#701).** `DEFAULT_ALLOWED_INTENTS` 에 `SetPageNumber` · `RemovePageNumber` · `SetHeaderFooter` · `RemoveHeaderFooter` 가
+  더해졌다. 막으려면 `allowedIntents` 로 목록을 직접 준다. Rust: `Section.page_number_edit` · `removed_decorations` 필드와 `Op` · `Intent` 변형이 늘었다.
+  *(EN — Breaking: four more intents in the AI default preset; pass `allowedIntents` to pin a list. Rust: new `Section` fields and `Op`/`Intent` variants.)*
+
 ### 추가 (Added)
 
+- **쪽 번호 · 머리말 · 꼬리말을 넣고 바꾸고 지우는 명령 (#701).** `SetPageNumber`(위치 · 모양 · 줄표 · 시작 번호) · `RemovePageNumber` · `SetHeaderFooter` ·
+  `RemoveHeaderFooter`. 구역을 적지 않으면 문서 전체다. AI 스키마에도 있다. 메뉴는 더하지 않았다. / Commands to set, replace and remove page numbers, headers and
+  footers.
 - **표 셀 안에 표 · 그림을 넣는다 (#695).** `InsertTableAt` · `InsertImage` 의 `path` 가 셀을 가리키면 그 셀 안에 넣는다. 표는 셀 안쪽 폭에 맞고, 셀에 있던
   것은 원본 바이트로 남는다. `InsertImage.index` 로 맨 앞에도 넣는다. TS 도우미 `insertTable` · `insertImage` 는 마지막 인자로 `path` 를 받는다. 메뉴는 더하지 않았다.
   / Tables and pictures can be inserted inside a table cell (`path`); no new UI.
@@ -95,6 +102,9 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ### 고침 (Fixed)
 
+- **`.hwp` 를 HWPX 로 바꿀 때 쪽 번호가 남는다 (#360).** 쪽 번호 위치 · 새 번호 · 쪽 번호 감추기를 쓴다. / Converting `.hwp` to HWPX keeps page numbers.
+- **HWPX 머리말 · 꼬리말을 제 글자 크기 · 굵기 · 정렬로 그린다 (#701).** 전에는 문단 · 글자 모양을 풀지 않아 기본 모양으로 왼쪽에 그렸다. / HWPX headers and
+  footers are drawn with their own formatting.
 - **취소선이 화면과 PDF 에 그려진다 (#700).** 전에는 문서에만 들어가고 그려지지 않았다. HWPX 의 `<hh:strikeout shape="3D">` 는 한/글이 취소선이 없는 글자에 적는
   자리표시 값이라 취소선으로 읽지 않는다. / Strikeouts are drawn; Hangul's `3D` placeholder is no longer read as one.
 - **커서를 두지 않고 글을 바로 끌어도 골라진다 (#699).** 커서가 없거나 다른 문단 · 다른 셀에 있어도, 고칠 수 있는 글 위에서 끌면 누른 자리부터 고른다. 누르기만 한

@@ -1356,6 +1356,105 @@ impl ParaAlign {
     }
 }
 
+/// #701 — where `SetPageNumber` puts the number. `outside`/`inside` = away from / next to the binding edge.
+#[cfg_attr(feature = "intent-schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageNumberPositionArg {
+    TopLeft,
+    TopCenter,
+    TopRight,
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
+    OutsideTop,
+    OutsideBottom,
+    InsideTop,
+    InsideBottom,
+}
+
+impl PageNumberPositionArg {
+    fn to_model(self) -> hwp_model::document::PageNumberPosition {
+        use hwp_model::document::PageNumberPosition as P;
+        match self {
+            Self::TopLeft => P::TopLeft,
+            Self::TopCenter => P::TopCenter,
+            Self::TopRight => P::TopRight,
+            Self::BottomLeft => P::BottomLeft,
+            Self::BottomCenter => P::BottomCenter,
+            Self::BottomRight => P::BottomRight,
+            Self::OutsideTop => P::OutsideTop,
+            Self::OutsideBottom => P::OutsideBottom,
+            Self::InsideTop => P::InsideTop,
+            Self::InsideBottom => P::InsideBottom,
+        }
+    }
+}
+
+/// #701 — how `SetPageNumber` spells the number: 1 · I · i · A · a.
+#[cfg_attr(feature = "intent-schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageNumberFormatArg {
+    Digit,
+    RomanUpper,
+    RomanLower,
+    LatinUpper,
+    LatinLower,
+}
+
+impl PageNumberFormatArg {
+    fn to_model(self) -> hwp_model::document::PageNumberFormat {
+        use hwp_model::document::PageNumberFormat as F;
+        match self {
+            Self::Digit => F::Digit,
+            Self::RomanUpper => F::RomanUpper,
+            Self::RomanLower => F::RomanLower,
+            Self::LatinUpper => F::LatinUpper,
+            Self::LatinLower => F::LatinLower,
+        }
+    }
+}
+
+/// #701 — 머리말 or 꼬리말.
+#[cfg_attr(feature = "intent-schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HeaderFooterKind {
+    Header,
+    Footer,
+}
+
+impl HeaderFooterKind {
+    fn to_model(self) -> hwp_model::document::DecoKind {
+        match self {
+            Self::Header => hwp_model::document::DecoKind::Header,
+            Self::Footer => hwp_model::document::DecoKind::Footer,
+        }
+    }
+}
+
+/// #701 — the pages a header or footer is on.
+#[cfg_attr(feature = "intent-schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HeaderFooterPages {
+    Both,
+    Even,
+    Odd,
+}
+
+impl HeaderFooterPages {
+    fn to_model(self) -> hwp_model::document::ApplyPage {
+        use hwp_model::document::ApplyPage as A;
+        match self {
+            Self::Both => A::Both,
+            Self::Even => A::Even,
+            Self::Odd => A::Odd,
+        }
+    }
+}
+
 /// #483 — `SetTableProps.page_break` on the wire (`<hp:tbl pageBreak>` NONE/TABLE/CELL).
 #[cfg_attr(feature = "intent-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -1591,6 +1690,47 @@ pub enum Intent {
         right_mm: f32,
         top_mm: f32,
         bottom_mm: f32,
+    },
+    /// #701 — put a page number on the pages of `section` (absent = every section), in place of the one it
+    /// has. `dash` = 「- 1 -」 (default on). `start` = the first number, given to the section — with every
+    /// section, to the first one, and the others count on; absent = counting stays as it is. One undo unit.
+    SetPageNumber {
+        #[serde(default)]
+        section: Option<usize>,
+        position: PageNumberPositionArg,
+        #[serde(default)]
+        format: Option<PageNumberFormatArg>,
+        #[serde(default)]
+        dash: Option<bool>,
+        #[serde(default)]
+        start: Option<u16>,
+    },
+    /// #701 — take the page number off the pages of `section` (absent = every section). One undo unit.
+    RemovePageNumber {
+        #[serde(default)]
+        section: Option<usize>,
+    },
+    /// #701 — write the header (머리말) or footer (꼬리말) of `section` (absent = every section), in place of the
+    /// one it has. `apply` = the pages it is on (default both); `runs` like `SetParagraphRuns`, a `\n` starts
+    /// a new line; `align` default left. One undo unit.
+    SetHeaderFooter {
+        #[serde(default)]
+        section: Option<usize>,
+        kind: HeaderFooterKind,
+        #[serde(default)]
+        apply: Option<HeaderFooterPages>,
+        runs: Vec<hwp_ops::RunSpec>,
+        #[serde(default)]
+        align: Option<ParaAlign>,
+    },
+    /// #701 — take away the header or footer of `section` (absent = every section); `apply` absent = all of
+    /// that kind. One undo unit.
+    RemoveHeaderFooter {
+        #[serde(default)]
+        section: Option<usize>,
+        kind: HeaderFooterKind,
+        #[serde(default)]
+        apply: Option<HeaderFooterPages>,
     },
     /// Character format — patch 볼드/이태릭/크기/글꼴 of a target's runs as ONE undo unit (`SetCharFmt`),
     /// preserving other attrs. `cell` = `Some((row, col))` for a table cell, `None` for the block
@@ -2231,6 +2371,10 @@ fn proposal_intent_allowed(kind: &str) -> bool {
             | "SetTableColWidths"
             | "SetTableRowHeights"
             | "SetPageMargins"
+            | "SetPageNumber"
+            | "RemovePageNumber"
+            | "SetHeaderFooter"
+            | "RemoveHeaderFooter"
             | "SetCharFmt"
             | "SetRunCharFmt"
             | "SetTableCellRuns"
@@ -2348,7 +2492,12 @@ fn proposal_addresses(intents: &[Value]) -> Vec<AffectedAddress> {
             .map(|v| v as usize);
         // Index-shifting edits invalidate stable block addressing for the remainder of a section.
         // Authoring DSLs may touch arbitrary sections, so they deliberately declare the whole doc.
-        if matches!(kind, "ApplyContent" | "ApplyEditScript" | "Replace") {
+        let every_section = section.is_none()
+            && matches!(
+                kind,
+                "SetPageNumber" | "RemovePageNumber" | "SetHeaderFooter" | "RemoveHeaderFooter"
+            );
+        if every_section || matches!(kind, "ApplyContent" | "ApplyEditScript" | "Replace") {
             addresses.push(AffectedAddress {
                 section: None,
                 block: None,
@@ -3563,6 +3712,75 @@ fn apply_at_revision(
             let pages = page_count_u32(session).unwrap_or(0);
             Ok(Outcome::Edited { pages })
         }
+        Intent::SetPageNumber {
+            section,
+            position,
+            format,
+            dash,
+            start,
+        } => {
+            let start = match start.map(std::num::NonZeroU16::new) {
+                Some(None) => return Err("invalid intent: SetPageNumber start must be ≥ 1".into()),
+                n => n.flatten(),
+            };
+            let look = hwp_ops::PageNumberSpec {
+                position: position.to_model(),
+                format: format.map_or(Default::default(), PageNumberFormatArg::to_model),
+                dash: dash.unwrap_or(true).then_some('-'),
+                start: None,
+            };
+            each_section(session, section, |section, first| {
+                Ok(hwp_ops::Op::SetPageNumber {
+                    section,
+                    number: Some(hwp_ops::PageNumberSpec {
+                        start: start.filter(|_| first),
+                        ..look
+                    }),
+                })
+            })
+        }
+        Intent::RemovePageNumber { section } => each_section(session, section, |section, _| {
+            Ok(hwp_ops::Op::SetPageNumber {
+                section,
+                number: None,
+            })
+        }),
+        Intent::SetHeaderFooter {
+            section,
+            kind,
+            apply,
+            runs,
+            align,
+        } => {
+            if runs.iter().all(|r| r.text.is_empty()) {
+                return Err(
+                    "invalid intent: SetHeaderFooter needs text (RemoveHeaderFooter takes one away)"
+                        .into(),
+                );
+            }
+            each_section(session, section, |section, _| {
+                Ok(hwp_ops::Op::SetHeaderFooter {
+                    section,
+                    kind: kind.to_model(),
+                    apply: Some(apply.unwrap_or(HeaderFooterPages::Both).to_model()),
+                    runs: runs.clone(),
+                    align: align.unwrap_or(ParaAlign::Left).to_model(),
+                })
+            })
+        }
+        Intent::RemoveHeaderFooter {
+            section,
+            kind,
+            apply,
+        } => each_section(session, section, |section, _| {
+            Ok(hwp_ops::Op::SetHeaderFooter {
+                section,
+                kind: kind.to_model(),
+                apply: apply.map(HeaderFooterPages::to_model),
+                runs: Vec::new(),
+                align: ParaAlign::Left.to_model(),
+            })
+        }),
         Intent::SetCharFmt {
             section,
             block,
@@ -3986,6 +4204,27 @@ fn resolve_section_end(sess: &hwp_ops::EditSession, section: usize) -> Result<us
         .get(section)
         .map(|s| s.blocks.len())
         .ok_or_else(|| format!("섹션 {section}이(가) 없습니다"))
+}
+
+/// Run `op` on `section`, or on every section when none is named (its second argument: the first of them), as
+/// one undo unit.
+fn each_section(
+    session: &mut Session,
+    section: Option<usize>,
+    op: impl Fn(usize, bool) -> Result<hwp_ops::Op, String>,
+) -> Result<Outcome, String> {
+    let doc = session.doc.as_mut().ok_or("no document open")?;
+    let sections = match section {
+        Some(s) => s..s + 1,
+        None => 0..doc.doc().sections.len(),
+    };
+    let first = sections.start;
+    let ops = sections
+        .map(|s| op(s, s == first))
+        .collect::<Result<Vec<_>, _>>()?;
+    doc.do_ops(&ops).map_err(|e| e.to_string())?;
+    let pages = page_count_u32(session).unwrap_or(0);
+    Ok(Outcome::Edited { pages })
 }
 
 /// The block index that appends: at the end of the cell `path` reaches, or of the section without one.
