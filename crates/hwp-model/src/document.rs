@@ -773,9 +773,14 @@ pub struct Table {
     /// tables leave this false until their equivalent provenance is modeled. Ordinary rows retain
     /// their stored sizing; only a text stack taller than a fresh page lane activates continuation.
     pub split_over_tall_cells: bool,
-    /// RENDER-IR ONLY: HWPX `repeatHeader="1"`. The first table row is repeated before a
-    /// continued `pageBreak="CELL"` slice and consumes flow height on every continuation page.
+    /// HWPX `repeatHeader="1"` (표 속성 「제목 줄 자동 반복」). The first table row is repeated before a
+    /// continued `pageBreak="CELL"` slice and consumes flow height on every continuation page — when
+    /// [`Table::repeats_first_row`] says so (a source table needs a 제목 셀 in that row).
     pub repeat_first_row: bool,
+    /// The table came from HWPX source, whose cells carry the 제목 셀 flag ([`Cell::header`]). OWPML
+    /// repeats only rows of 제목 셀, so [`Table::repeats_first_row`] then also needs one in the first
+    /// row. Tables built by ops or imports (no title-cell data) leave it false — the property alone.
+    pub title_cells_known: bool,
     /// An op explicitly turned the header row OFF (A-3 `InsertTableAt.header_row: false`). The HWPX
     /// serializer then writes `repeatHeader="0"` and no header cells for a (re-)emitted table; every
     /// other table keeps the legacy `repeatHeader="1"` + header first row. Parsed tables leave it false.
@@ -1190,6 +1195,20 @@ pub fn clear_table_stored_lines(t: &mut Table) {
 }
 
 impl Table {
+    /// Whether the first row repeats at the top of every continuation page. OWPML's `repeatHeader`
+    /// repeats the 제목 행 — rows of 제목 셀 (`<hp:tc header="1">`): a source table whose first row holds
+    /// no title cell repeats nothing in Hangul (rhwp: `repeat_header && has_header_cells`). Read live,
+    /// so a row edit (deleting the title row) moves the answer with the cells. Tables without
+    /// title-cell data ([`Table::title_cells_known`] false) follow the property alone.
+    pub fn repeats_first_row(&self) -> bool {
+        self.repeat_first_row
+            && (!self.title_cells_known
+                || self
+                    .cells
+                    .iter()
+                    .any(|c| c.active && c.row == 0 && c.header))
+    }
+
     /// #537 — grow this fixed-height table's rows (`rows`: the row heights so far, one per row) where a
     /// cell needs more. Two claims, applied in this order:
     ///
@@ -1538,6 +1557,9 @@ pub struct Cell {
     /// `DeleteNestedBlock` removed a block), even if every surviving block in `self.blocks` is clean
     /// or `self.blocks` is empty. Distinguishes a content edit from a shade-only edit.
     pub content_edited: bool,
+    /// OWPML 제목 셀 (`<hp:tc header="1">`, 셀 속성 「제목 셀」) as parsed — the rows a table's
+    /// `repeatHeader` repeats ([`Table::repeats_first_row`]). Re-emitted as written.
+    pub header: bool,
     pub dirty: Dirty,
 }
 
@@ -1683,6 +1705,7 @@ impl Default for Cell {
             template_span: None,
             height_delta: 0,
             content_edited: false,
+            header: false,
             dirty: Dirty::default(),
         }
     }

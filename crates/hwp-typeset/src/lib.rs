@@ -2789,12 +2789,13 @@ pub(crate) fn table_row_heights(
     row_h
 }
 
-/// The repeated header row's height on a continuation page: the first row of a `repeat_first_row` table,
+/// The repeated header row's height on a continuation page: the first row of a table that repeats it
+/// ([`Table::repeats_first_row`] — `repeatHeader` and, for a source table, a 제목 셀 in that row),
 /// unless it no longer fits a page — a header as tall as the body (a declared-floor row can grow that tall,
 /// #613) leaves no room under it, and repeating it split every later row into 1-HWPUNIT slices (one page
 /// each). Shared by every pagination walk (LOCKSTEP).
 pub(crate) fn repeated_header_height(t: &Table, first_row: f64, body_h: f64) -> f64 {
-    if t.repeat_first_row && first_row < body_h {
+    if t.repeats_first_row() && first_row < body_h {
         first_row
     } else {
         0.0
@@ -3037,7 +3038,7 @@ pub(crate) fn keep_table_on_fresh_lane(
     // tables are excluded: Hangul may instead trim only their last row's blank reserve at the page
     // foot (`page_end_last_row_height`). Runtime/synthesized tables have no source layout evidence.
     if !table.split_over_tall_cells
-        || !table.repeat_first_row
+        || !table.repeats_first_row()
         || table.fixed_row_heights
         || !is_clean_hwpx_table(table)
         || row_heights.len() < 3

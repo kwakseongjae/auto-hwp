@@ -1173,13 +1173,15 @@ pub(crate) fn parse_section(
                         let split_over_tall_cells = attr_str(&e, b"pageBreak")
                             .as_deref()
                             .is_some_and(|value| value.eq_ignore_ascii_case("CELL"));
-                        let repeat_first_row = attr_usize(&e, b"repeatHeader") == Some(1);
+                        let repeat_first_row = attr_flag(&e, b"repeatHeader").unwrap_or(false);
                         let mut frame = TblFrame::new(
                             Table {
                                 rows,
                                 cols,
                                 split_over_tall_cells,
                                 repeat_first_row,
+                                // Cells carry `<hp:tc header>` — the repeat needs a title cell in row 0.
+                                title_cells_known: true,
                                 provenance: hwpx_prov(),
                                 ..Default::default()
                             },
@@ -1201,6 +1203,10 @@ pub(crate) fn parse_section(
                             // `<hp:cellMargin>` is the cell's OWN padding only when hasMargin="1").
                             f.cur_cell_border = attr_u64(&e, b"borderFillIDRef");
                             f.cur_cell_has_margin = attr_usize(&e, b"hasMargin") == Some(1);
+                            // OWPML 제목 셀 — the rows `repeatHeader` repeats (`Table::repeats_first_row`).
+                            if let Some(c) = f.cell.as_mut() {
+                                c.header = attr_flag(&e, b"header").unwrap_or(false);
+                            }
                             f.cur_cell_sz = None;
                             f.cur_cell_margin = None;
                             f.cur_cell_last_vert = None;
@@ -2228,6 +2234,16 @@ fn attr_str(e: &BytesStart, name: &[u8]) -> Option<String> {
         }
     }
     None
+}
+
+/// An OWPML boolean attribute — `1`/`true` · `0`/`false` (some converters write the words). Anything
+/// else (or absent) is `None`.
+fn attr_flag(e: &BytesStart, name: &[u8]) -> Option<bool> {
+    match attr_str(e, name)?.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" => Some(true),
+        "0" | "false" => Some(false),
+        _ => None,
+    }
 }
 
 fn attr_i32(e: &BytesStart, name: &[u8]) -> Option<i32> {
@@ -3437,7 +3453,7 @@ pub(crate) mod tests {
 
     #[test]
     fn table_cell_page_break_is_captured_for_render_flow_only() {
-        let xml = r#"<hs:sec xmlns:hs="s" xmlns:hp="p"><hp:p><hp:run><hp:tbl rowCnt="1" colCnt="1" pageBreak="CELL" repeatHeader="1" noAdjust="0"><hp:tr><hp:tc><hp:subList><hp:p><hp:run><hp:t>A</hp:t></hp:run><hp:linesegarray><hp:lineseg vertpos="100"/><hp:lineseg vertpos="0"/></hp:linesegarray></hp:p></hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="1000" height="500"/></hp:tc></hp:tr></hp:tbl></hp:run></hp:p></hs:sec>"#;
+        let xml = r#"<hs:sec xmlns:hs="s" xmlns:hp="p"><hp:p><hp:run><hp:tbl rowCnt="1" colCnt="1" pageBreak="CELL" repeatHeader="1" noAdjust="0"><hp:tr><hp:tc header="1"><hp:subList><hp:p><hp:run><hp:t>A</hp:t></hp:run><hp:linesegarray><hp:lineseg vertpos="100"/><hp:lineseg vertpos="0"/></hp:linesegarray></hp:p></hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="1000" height="500"/></hp:tc></hp:tr></hp:tbl></hp:run></hp:p></hs:sec>"#;
         let mut blocks = Vec::new();
         parse_section(xml, &mut blocks, &mut Vec::new(), &Default::default()).unwrap();
         let table = blocks
@@ -3466,6 +3482,73 @@ pub(crate) mod tests {
             table.repeat_first_row,
             "repeat header is independent of split mode"
         );
+    }
+
+    /// OWPML `repeatHeader` repeats the 제목 행 — rows of 제목 셀 (`<hp:tc header>`). A table that asks for it
+    /// while its first row has no title cell repeats nothing (Hangul), so the first row must not be redrawn
+    /// on a continuation page. Both attributes take `1`/`true` (`0`/`false`) like the other OWPML flags.
+    #[test]
+    fn repeat_header_needs_a_title_cell_in_the_first_row() {
+        // rows: per row, the `header` attribute of each of its two cells ("" = absent)
+        let table_of = |repeat: &str, rows: [[&str; 2]; 2]| {
+            let tr = |r: usize| {
+                (0..2)
+                    .map(|c| {
+                        let h = rows[r][c];
+                        let h = if h.is_empty() { String::new() } else { format!(r#" header="{h}""#) };
+                        format!(
+                            r#"<hp:tc{h}><hp:subList><hp:p><hp:run><hp:t>{r}{c}</hp:t></hp:run></hp:p></hp:subList><hp:cellAddr colAddr="{c}" rowAddr="{r}"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="1000" height="500"/></hp:tc>"#
+                        )
+                    })
+                    .collect::<String>()
+            };
+            let xml = format!(
+                r#"<hs:sec xmlns:hs="s" xmlns:hp="p"><hp:p><hp:run><hp:tbl rowCnt="2" colCnt="2" pageBreak="CELL" repeatHeader="{repeat}" noAdjust="0"><hp:tr>{}</hp:tr><hp:tr>{}</hp:tr></hp:tbl></hp:run></hp:p></hs:sec>"#,
+                tr(0),
+                tr(1)
+            );
+            let mut blocks = Vec::new();
+            parse_section(&xml, &mut blocks, &mut Vec::new(), &Default::default()).unwrap();
+            blocks
+                .into_iter()
+                .find_map(|block| match block {
+                    Block::Table(table) => Some(table),
+                    _ => None,
+                })
+                .expect("table")
+        };
+        let t = table_of("1", [["1", "1"], ["0", "0"]]);
+        assert!(t.title_cells_known && t.repeat_first_row && t.repeats_first_row());
+        let headers = |t: &Table| {
+            let mut cells: Vec<_> = t.cells.iter().map(|c| (c.row, c.col, c.header)).collect();
+            cells.sort();
+            cells
+        };
+        assert_eq!(
+            headers(&t),
+            [(0, 0, true), (0, 1, true), (1, 0, false), (1, 1, false)]
+        );
+        // `true` / `false` spellings
+        let t = table_of("true", [["true", "false"], ["", ""]]);
+        assert!(t.repeat_first_row && t.repeats_first_row());
+        assert_eq!(headers(&t)[..2], [(0, 0, true), (0, 1, false)]);
+        // one of the first row's two cells is a title cell — the row repeats (rhwp: any)
+        assert!(table_of("1", [["0", "1"], ["0", "0"]]).repeats_first_row());
+        // no title cell in the first row — the property stays, nothing repeats
+        for row0 in [["0", "0"], ["", ""], ["false", "false"]] {
+            let t = table_of("1", [row0, ["0", "0"]]);
+            assert!(t.repeat_first_row, "the table property as written");
+            assert!(!t.repeats_first_row(), "{row0:?}");
+        }
+        assert!(
+            !table_of("1", [["0", "0"], ["1", "1"]]).repeats_first_row(),
+            "a title cell below the first row does not make the first row repeat"
+        );
+        // the property off — title cells alone repeat nothing
+        for off in ["0", "false"] {
+            let t = table_of(off, [["1", "1"], ["0", "0"]]);
+            assert!(!t.repeat_first_row && !t.repeats_first_row());
+        }
     }
 
     /// 표만 품은 호스트 문단의 `pageBreak="1"` 도 그대로 실린다. 우리 블록 순서는 `[Table, 앵커]`
