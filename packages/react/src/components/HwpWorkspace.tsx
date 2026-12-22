@@ -324,7 +324,8 @@ export interface WorkspaceHandle {
    *  composition owns the text. Rejects only when the engine fails. */
   readSelection(): Promise<SelectionContent | null>;
   /** Delete exactly what `readSelection` reads, as one undo step. Never rejects and shows no toast: when nothing
-   *  was deleted, the result says why (`code` + a sentence in `reason`). */
+   *  was deleted, the result says why (`code` + a sentence in `reason`). A marked table goes with the pictures
+   *  and nested tables inside it, which the content does not carry; an emptied cell keeps its own. */
   deleteSelection(): Promise<DeleteSelectionResult>;
   /** Character format of the current selection (`designSelection.format`), or `null` without one. */
   getSelectionFormat(): WorkspaceTextFormat | null;
