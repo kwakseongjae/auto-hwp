@@ -1168,7 +1168,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "Image overlay — move the image from block `from` to block `to` in `section` as ONE undo unit (`DeleteBlock` + `InsertImageAt`; preserving `width`/`height`).",
+      "description": "Image overlay — move the image from block `from` to block `to` in `section` as ONE undo unit at `width`/`height`. It stays the file's own picture (crop, effects); refused when its paragraph holds anything else (#697).",
       "properties": {
         "from": {
           "format": "uint",
