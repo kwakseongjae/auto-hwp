@@ -319,6 +319,8 @@ export interface WorkspaceHandle {
   pasteText(text: string): Promise<boolean>;
   /** Split the body paragraph and move to the start of the next one. Returns false in cells. */
   splitParagraph(): Promise<boolean>;
+  /** Select all text of the paragraph (or cell line) the caret is in — what ⌘A does. Returns false without a caret. */
+  selectAll(): Promise<boolean>;
   /** What is selected — the glyph caret's range, else the block/cell marks — as plain text, HTML and styled
    *  parts; `null` for nothing (a caret without a range selects nothing) or while the in-place editor or an IME
    *  composition owns the text. Rejects only when the engine fails. */
@@ -4033,6 +4035,7 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
       insertText: (text) => text ? runCaret((caret) => caret.insertText(text), "inputFailed") : Promise.resolve(false),
       pasteText: (text) => text ? runCaret((caret) => caret.pasteText(text), "pasteFailed") : Promise.resolve(false),
       splitParagraph: () => runCaret((caret) => caret.splitParagraph(), "inputFailed"),
+      selectAll: () => runCaret((caret) => caret.selectAll(), "inputFailed"),
       readSelection: async () => {
         const live = handleLive.current;
         if (!live.document || openedDocumentRef.current !== live.document) return null;

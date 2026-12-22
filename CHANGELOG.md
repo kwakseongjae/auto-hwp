@@ -100,8 +100,8 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 - **고른 글 읽기 · 지우기, 그리고 ⌘X.** `WorkspaceHandle.readSelection()` 은 고른 글을 평문 · HTML · 서식 있는 조각(표는 행 · 열 · 병합)으로 준다.
   `deleteSelection()` 은 같은 것을 실행취소 한 번으로 지우고, 지우지 못하면 던지지 않고 까닭(`code` · `reason`)을 준다. 끌어 고른 글자가 표 · 문단
-  선택 표시보다 먼저고, 커서만 있으면 고른 것이 없다. 내장 ⌘X(Ctrl+X)는 클립보드에 쓴 뒤에만 지운다. React 없이는 `editor-core` 의 `readSelection` ·
-  `deleteSelection` 을 쓴다. / Read and delete the selection from the handle (plain text, HTML, styled parts; a refusal is a value), plus ⌘X.
+  선택 표시보다 먼저고, 커서만 있으면 고른 것이 없다. `selectAll()` 은 ⌘A 처럼 커서가 선 문단의 글을 고른다. 내장 ⌘X(Ctrl+X)는 클립보드에 쓴 뒤에만 지운다. React 없이는 `editor-core` 의 `readSelection` ·
+  `deleteSelection` 을 쓴다. / Read and delete the selection from the handle (plain text, HTML, styled parts; a refusal is a value), plus ⌘X and `selectAll()`.
 - **`PageNumbers` — 구역마다 쪽 번호의 꼴과, 화면에 보이는지를 묻는 읽기 명령 (#701).** 보이지 않으면 까닭(`reason`)을 준다. / A read-only command: each section's page
   number and whether our pages show it.
 - **쪽 번호 · 머리말 · 꼬리말을 넣고 바꾸고 지우는 명령 (#701).** `SetPageNumber`(위치 · 모양 · 줄표 · 시작 번호) · `RemovePageNumber` · `SetHeaderFooter` ·

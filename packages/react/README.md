@@ -142,6 +142,7 @@ open, IME composition, in-place editor or rejected edit resolves to `false`. Emp
 | `insertText(text: string)` | Type at the caret or replace the selection. | Same. Use `insertText("\n")` for cell Enter. |
 | `pasteText(text: string)` | Insert plain text or replace the selection. Line breaks stay within the paragraph. | Each line break starts another paragraph in the same cell. |
 | `splitParagraph()` | Delete any selection, split and move to offset 0 of the next paragraph in one undo step. | Returns `false` and leaves the caret in place. |
+| `selectAll()` | Select the whole paragraph, as ⌘A does. | Select the line of the cell the caret is in. |
 
 `pasteText` converts CRLF and CR to LF. A cell with one line still accepts multiple lines.
 For a single-line field, replace line breaks **before** calling the handle so the caret follows
