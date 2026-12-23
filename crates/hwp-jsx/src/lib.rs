@@ -1218,6 +1218,7 @@ fn parse_table(el: &JsxElement) -> Result<Table> {
         lines_reflowed: false,
         shares_host_line: false,
         in_host_line: false,
+        frame: None,
         para_anchor_vert_offset: None,
         host_line_stored: false,
         host_line_lead: String::new(),

@@ -843,6 +843,10 @@ pub struct Table {
     pub rows: usize,
     pub cols: usize,
     pub cells: Vec<Cell>,
+    /// Whether this 1×1 table is only a frame around the table inside it ([`Table::frame_inner`]). `None` = its
+    /// content says. The first edit of the document settles it and it stays: what an edit leaves in the cell must not
+    /// turn the address of the cell into that of another one (#710). In memory only — read from a file, it is `None`.
+    pub frame: Option<bool>,
     /// Optional text caption owned by this table. Captions live in the shared IR rather than in an
     /// HWP5-only side channel so the own typesetter, SVG renderer, and PDF exporter consume the same
     /// content. Top/bottom are the currently supported flow positions; side captions are retained as
@@ -1424,7 +1428,7 @@ impl Table {
     }
 
     /// The single nested table inside a 1×1 table's only cell — structurally, with no judgement on the
-    /// paragraphs beside it (unlike [`Table::frame_inner`], which an edit can flip).
+    /// paragraphs beside it (unlike [`Table::frame_inner`]).
     pub fn sole_nested_table(&self) -> Option<&Table> {
         if self.rows != 1 || self.cols != 1 {
             return None;
@@ -1502,13 +1506,16 @@ impl Table {
     /// SAME table the renderer drew — without it, nested cells were un-editable (the edit op only saw the
     /// outer 1×1's single cell). `None` for any normal table.
     pub fn frame_inner(&self) -> Option<&Table> {
-        if self.rows != 1 || self.cols != 1 {
+        if self.rows != 1 || self.cols != 1 || self.frame == Some(false) {
             return None;
         }
         let cell = self
             .cells
             .iter()
             .find(|c| c.active && c.row == 0 && c.col == 0)?;
+        if self.frame == Some(true) {
+            return self.sole_nested_table();
+        }
         let mut inner: Option<&Table> = None;
         for b in &cell.blocks {
             match b {

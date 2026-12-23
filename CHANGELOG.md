@@ -38,6 +38,16 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ## [Unreleased]
 
+### 파괴 변경 (Breaking)
+
+- **`Table.frame: Option<bool>` 필드가 늘었다 (#710).** 구조체 리터럴로 만드는 Rust 코드는 `None` 을 적는다. *(EN — Breaking, Rust only: new field `Table.frame`.)*
+
+### 고침 (Fixed)
+
+- **표를 품은 1×1 셀의 글을 모두 지우고 다시 써도 안쪽 표의 글을 덮어쓰지 않는다 (#710).** 글이 비는 순간 그 셀의 주소가 안쪽 표의 첫 셀로 바뀌어, 다음에 쓴 글이 그 셀에 들어가고 바깥 셀은 화면에서 사라졌다. 이제 문서를 연 뒤 셀의 주소는
+  편집으로 바뀌지 않는다. 빈 1×1 셀에 표를 넣거나 안쪽 표를 한 행으로 줄일 때도 같다. 글을 비운 채 저장해 다시 열면 전처럼 안쪽 표로 읽는다. / Emptying a 1×1 cell that holds a table no longer sends the next write into that table: a
+  cell keeps its address while the document is open.
+
 ## [0.0.33] — 2026-12-23
 
 4패키지(`@auto-hwp/engine` · `editor-core` · `ai-protocol` · `react`) lockstep. 셀을 고쳐도 원본이 남고, 편집 직후의 화면이 저장해서 다시 연 화면과 같게 했다. **올리기 전에 파괴 변경을 먼저 읽는다**: 셀에 글을 써도 그림이 남고,

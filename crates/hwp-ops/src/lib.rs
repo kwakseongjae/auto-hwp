@@ -2569,6 +2569,7 @@ fn host_line_edited(blocks: &mut [Block], at: usize) {
 /// decides which cell bodies keep their `<hp:linesegarray>`, so a saved and reopened document lays out as
 /// it did before saving.
 pub fn apply(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
+    settle_frames(doc);
     let applied = apply_op(doc, op);
     if applied.is_ok() {
         for section in &mut doc.sections {
@@ -2576,6 +2577,17 @@ pub fn apply(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
         }
     }
     applied
+}
+
+/// Settle which 1×1 tables are frames before the edit can change what their content says ([`Table::frame`]).
+fn settle_frames(doc: &mut SemanticDoc) {
+    for block in doc.sections.iter_mut().flat_map(|s| &mut s.blocks) {
+        if let Block::Table(t) = block {
+            if t.rows == 1 && t.cols == 1 && t.frame.is_none() {
+                t.frame = Some(t.frame_inner().is_some());
+            }
+        }
+    }
 }
 
 /// #645 — flag every table in `blocks` (nested ones too) as reflowed ([`Table::lines_reflowed`]).
