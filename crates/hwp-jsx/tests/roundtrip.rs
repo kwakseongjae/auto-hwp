@@ -726,3 +726,40 @@ fn t7_roundtrip_rich_hwp_corpus_via_lift() {
         );
     }
 }
+
+/// #712 — an edit made around the elements of a body paragraph can still be saved from a reopened project: it carries
+/// where they stand and that the text was edited.
+#[test]
+fn a_project_carries_the_elements_beside_edited_text() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../corpus/hwpxlib_corpus/error/20230413/test.hwpx"
+    );
+    let bytes = std::fs::read(path).expect("sample");
+    let mut doc = hwp_hwpx::parse::parse_semantic(&bytes).expect("parse");
+    let Block::Paragraph(p) = &mut doc.sections[0].blocks[0] else {
+        panic!("a paragraph first")
+    };
+    let src = p.source.as_mut().expect("source");
+    assert!(src.edits_around_elements());
+    src.elements_edited = true;
+    p.dirty.mark();
+    for run in &mut p.runs {
+        for inline in &mut run.content {
+            if let Inline::Text(t) = inline {
+                *t = t.replace("공고", "공지");
+            }
+        }
+    }
+    doc.sections[0].dirty.mark();
+    let back = parse(&emit(&doc)).expect("project");
+    assert!(doc_value_eq(&doc, &back));
+    let save = |d: &SemanticDoc| hwp_hwpx::serialize::serialize(d).expect("save");
+    let text = |d: &SemanticDoc| {
+        hwp_hwpx::parse::parse_semantic(&save(d))
+            .expect("saved")
+            .plain_text()
+    };
+    assert!(text(&doc).contains("공지 제2023-745호"));
+    assert_eq!(text(&back), text(&doc));
+}

@@ -75,6 +75,12 @@ fn write(s: &mut Session, block: usize, runs: &[Value]) -> std::result::Result<(
     apply_intent_json(s, &intent).map(drop)
 }
 
+/// How many characters stand before each element of the paragraph.
+fn places(s: &Session, block: usize) -> Vec<usize> {
+    let elements = para(s, block).source.iter().flat_map(|x| &x.elements);
+    elements.map(|e| e.at).collect()
+}
+
 /// The blocks whose text is edited around elements.
 fn mixed(s: &Session) -> Vec<usize> {
     let blocks = doc(s).sections[0].blocks.iter().enumerate();
@@ -107,6 +113,7 @@ fn check(path: &std::path::Path, most: usize) -> (usize, usize, usize) {
                 .map(|e| original[e.span.0..e.span.1].to_string())
                 .collect()
         };
+        let stood = places(&s, block);
         for (at, del, put) in [
             (0, 0, "앞"),
             (n / 2, 0, "가운데"),
@@ -126,6 +133,15 @@ fn check(path: &std::path::Path, most: usize) -> (usize, usize, usize) {
                 continue;
             }
             assert_eq!(text(&s, block), want, "{what}");
+            // Each element is still between the letters it was between.
+            for (was, now) in stood.iter().zip(places(&s, block)) {
+                let shifted = was + put.chars().count() - del.min(*was);
+                match (*was < at, *was > at + del) {
+                    (true, _) => assert_eq!(now, *was, "{what}"),
+                    (_, true) => assert_eq!(now, shifted, "{what}"),
+                    _ => {}
+                }
+            }
             let saved = export_bytes(&s).expect("save");
             let xml = section(&saved);
             for e in &elements {
@@ -137,6 +153,18 @@ fn check(path: &std::path::Path, most: usize) -> (usize, usize, usize) {
             }
             let again = open(&saved);
             assert_eq!(text(&again, block), want, "{what}: saved");
+            if !para(&again, block)
+                .source
+                .as_ref()
+                .is_some_and(|x| x.simple)
+                && !want.trim().is_empty()
+            {
+                assert_eq!(
+                    places(&again, block),
+                    places(&s, block),
+                    "{what}: moved in the file"
+                );
+            }
             // Reopened, its runs may be told apart now; either way it can be edited on.
             let src = para(&again, block).source.as_ref().expect("source");
             assert!(
@@ -341,6 +369,27 @@ fn such_paragraphs_are_split_and_joined() {
         }
         for intent in spots {
             let what = format!("{name}: {intent}");
+            let block = intent["block"].as_u64().expect("block") as usize;
+            // Joined: the elements of the first paragraph, then the second's after the first's text.
+            let both = (intent["intent"] == "MergeParagraph" && block > 0).then(|| {
+                let is_para = |b: usize| {
+                    matches!(doc(&s).sections[0].blocks.get(b), Some(Block::Paragraph(_)))
+                };
+                let len = if is_para(block - 1) {
+                    text(&s, block - 1).chars().count()
+                } else {
+                    0
+                };
+                let of = |b: usize| {
+                    if is_para(b) {
+                        places(&s, b)
+                    } else {
+                        Vec::new()
+                    }
+                };
+                let next = of(block).into_iter().map(|at| at + len);
+                of(block - 1).into_iter().chain(next).collect::<Vec<_>>()
+            });
             if let Err(e) = apply_intent_json(&mut s, &intent) {
                 assert_eq!(whole(&s), was, "{what}: {e}");
                 refused += 1;
@@ -349,6 +398,9 @@ fn such_paragraphs_are_split_and_joined() {
             let now = whole(&s);
             assert_eq!(now.concat(), was.concat(), "{what}");
             assert_ne!(now.len(), was.len(), "{what}");
+            if let Some(both) = both {
+                assert_eq!(places(&s, block - 1), both, "{what}");
+            }
             let saved = export_bytes(&s).expect("save");
             assert_eq!(count(&section(&saved)), had, "{what}");
             let again = open(&saved);
