@@ -14,12 +14,28 @@ import { collectFocusTargets, type FocusCellAddress, type FocusOffset, type Focu
 import type { EngineAdapter } from "./adapter";
 import type { DocSession } from "./session";
 import type { RunStyle } from "./runs";
-import type { CellCaretRect, RunSpec } from "./types";
+import type { CellAddr, CellCaretRect, RunSpec } from "./types";
 
 /** 어느 편집 표면의 캐럿인가 — 방향키 경계 동작이 갈린다(셀은 셀 이동으로 강등, 본문은 줄 이동). */
 export type CaretKind = "cell" | "body";
 
 /** 지금 살아 있는 캐럿의 UI 계약: 그릴 기하 + 경계 판정에 필요한 오프셋/길이 + 출처. */
+/** 글자 범위의 모델 주소. `anchor` = 고르기 시작한 끝, `focus` = 캐럿이 선 끝 — 문서에서 앞선 쪽이 어느 쪽인지는 정해져 있지
+ *  않다. `para` 는 셀 글의 줄 순번, `offset` 은 그 줄 · 문단 안의 글자 자리(`blockRuns` 와 같은 셈). */
+export type TextSelection =
+  | {
+      kind: "cell";
+      section: number;
+      block: number;
+      row: number;
+      col: number;
+      path?: CellAddr[];
+      anchor: { para: number; offset: number };
+      focus: { para: number; offset: number };
+      ranged: boolean;
+    }
+  | { kind: "body"; section: number; anchor: { block: number; offset: number }; focus: { block: number; offset: number }; ranged: boolean };
+
 export interface ActiveCaret {
   kind: CaretKind;
   rect: CellCaretRect;
@@ -93,6 +109,22 @@ export class CaretRouter {
 
   get(): ActiveCaret | null {
     return this.state;
+  }
+
+  /** 지금 글자 범위의 주소(캐럿만 있으면 두 끝이 같다). 캐럿이 없으면 `null`. */
+  selection(): TextSelection | null {
+    const cell = this.active === "cell" ? this.cell.get()?.anchor : null;
+    if (cell) {
+      const { section, block, row, col, path, para, offset, selAnchor, selPara } = cell;
+      return {
+        kind: "cell", section, block, row, col, ...(path ? { path: path.map((p) => ({ ...p })) } : {}),
+        anchor: { para: selPara ?? para, offset: selAnchor }, focus: { para, offset }, ranged: this.state!.ranged,
+      };
+    }
+    const body = this.active === "body" ? this.body.get()?.anchor : null;
+    if (!body) return null;
+    const { section, block, offset, selAnchor, selBlock } = body;
+    return { kind: "body", section, anchor: { block: selBlock ?? block, offset: selAnchor }, focus: { block, offset }, ranged: this.state!.ranged };
   }
 
   onChange(l: (s: ActiveCaret | null) => void): () => void {

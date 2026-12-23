@@ -53,6 +53,8 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ### 추가 (Added)
 
+- **`WorkspaceHandle.getTextSelection()` — 고른 글자 범위의 두 끝을 바로 읽는다 (#703).** 셀은 줄 순번과 글자 자리, 본문은 블록과 글자 자리다. `subscribe` 의 `selection` 이 글자 범위가 바뀔 때도 온다(한 프레임에 한 번까지). React 없이는 `CaretRouter.selection()`.
+  / Read the address of the live text range synchronously; `subscribe` reports `selection` when it changes.
 - **글자 고르기가 문단을 건넌다 (#703).** 본문의 이어진 문단들과 셀 안의 여러 줄을 끌기 · Shift+방향키 · Shift+클릭으로 고르고, 복사 · 오려 두기 · 덮어 치기 ·
   붙여넣기 · 굵게/기울임/밑줄 · 지우기 · Enter 를 실행취소 한 번으로 한다. 셀에서 끌어 이웃 셀로 나가면 셀 고르기가 되고, 돌아오면 다시 글자 고르기다. 쪽 끝에 끌고 있으면 화면이 따라
   내려간다. 표 · 그림 · 고칠 수 없는 문단 앞에서는 멈춘다. ⌘A(와 `selectAll()`)는 셀 안이면 그 셀 전체, 본문이면 본문 전체를 고르고, 막혀서 일부만 골랐으면 그렇게 알린다. 새 명령은 없다: 본문의 지우기는 `SetParagraphRuns` · `DeleteBlock` · `MergeParagraph` 한 묶음이다.

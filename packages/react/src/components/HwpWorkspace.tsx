@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { Anchor, Box, CellAddr, CellDir, DeleteSelectionResult, DocContext, EditTarget as PolicyTarget, EngineAdapter, FocusCellAddress, FocusOffset, FocusParagraphAddress, FocusTarget, ImageBox, Intent, IntentCard, MatchBox, OutlineItem, PageGeom, PointerInput, PrepareFocus, RunSpec, Selection, SelectionContent, TableBox, XYWH } from "@auto-hwp/editor-core";
+import type { Anchor, Box, CellAddr, CellDir, DeleteSelectionResult, DocContext, EditTarget as PolicyTarget, EngineAdapter, FocusCellAddress, FocusOffset, FocusParagraphAddress, FocusTarget, ImageBox, Intent, IntentCard, MatchBox, OutlineItem, PageGeom, PointerInput, PrepareFocus, RunSpec, Selection, SelectionContent, TableBox, TextSelection, XYWH } from "@auto-hwp/editor-core";
 import { boundariesToRatios, remapFragmentHeights, appliedReflectsDrag, firstRunStyle, columnWidthMm, setColumnWidthMm, equalizeColumns, imageInsertSize, imageSizeToHwpunit, appliedReflectsResize, DRAG_THRESHOLD_PX, intentGhosts, deleteSelection, readMarks, readSelection } from "@auto-hwp/editor-core";
 import { OutlinePanel } from "./OutlinePanel";
 import { StatusBar } from "./StatusBar";
@@ -326,13 +326,18 @@ export interface WorkspaceHandle {
    *  parts; `null` for nothing (a caret without a range selects nothing) or while the in-place editor or an IME
    *  composition owns the text. Rejects only when the engine fails. */
   readSelection(): Promise<SelectionContent | null>;
+  /** Where the live text range is — the model address of its two ends, read at once (no engine call). The ends are
+   *  the same for a bare caret; `null` without a caret or while the in-place editor or an IME composition is open.
+   *  `subscribe` reports `selection` when it changes. */
+  getTextSelection(): TextSelection | null;
   /** Delete exactly what `readSelection` reads, as one undo step. Never rejects and shows no toast: when nothing
    *  was deleted, the result says why (`code` + a sentence in `reason`). A marked table goes with the pictures
    *  and nested tables inside it, which the content does not carry; an emptied cell keeps its own. */
   deleteSelection(): Promise<DeleteSelectionResult>;
   /** Character format of the current selection (`designSelection.format`), or `null` without one. */
   getSelectionFormat(): WorkspaceTextFormat | null;
-  /** Called after zoom/page/history/selection settle (never per gesture tick). Returns an unsubscribe. */
+  /** Called after zoom/page/history/selection settle (never per gesture tick; the text range at most once a frame).
+   *  Returns an unsubscribe. */
   subscribe(listener: (change: WorkspaceHandleChange) => void): () => void;
 }
 
@@ -4118,6 +4123,7 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
         if (editorRef.current || compositionStore.get() != null) return null;
         return readSelection(live.core);
       },
+      getTextSelection: () => (editorRef.current || compositionStore.get() != null ? null : handleLive.current.core.caret.selection()),
       deleteSelection: async () => {
         const live = handleLive.current;
         const ready = live.editingOn && live.document && openedDocumentRef.current === live.document;
@@ -4155,6 +4161,13 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
   useEffect(() => {
     if (handleMountedRef.current) emitHandle({ selection: true });
   }, [designSelection, emitHandle]);
+  useEffect(() => {
+    let frame = 0;
+    const off = core.caret.onChange(() => {
+      if (!frame) frame = requestAnimationFrame(() => ((frame = 0), emitHandle({ selection: true })));
+    });
+    return () => (off(), cancelAnimationFrame(frame));
+  }, [core, emitHandle]);
   useEffect(() => {
     handleMountedRef.current = true;
   }, []);

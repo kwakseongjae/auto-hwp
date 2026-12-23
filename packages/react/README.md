@@ -154,6 +154,8 @@ await ws.current?.pasteText(text.replace(/\r\n?|\n/g, " "));
 
 `readSelection()` and `deleteSelection()` work on the same thing: the dragged text when a caret is alive, else the
 marked paragraphs, tables and cells. A caret without a range selects nothing.
+`getTextSelection()` gives the address of the text range at once — `anchor` (where it began) and `focus` (the caret), each
+a line of the cell or a body block with a character offset — so a host command can write to exactly those runs.
 A dragged range runs through the lines of one cell, or through neighbouring body paragraphs; it stops at tables,
 pictures and paragraphs the edit policy locks.
 

@@ -60,6 +60,21 @@ function globalRange(joined: string, a: CellCaretAnchor): { start: number; end: 
   return selRange(cellGlobalOffset(joined, a.selPara ?? a.para, a.selAnchor), cellGlobalOffset(joined, a.para, a.offset));
 }
 
+/** 범위가 갈 수 있는 구간 `[lo, hi]`(셀 글 전체의 자리). 보통은 셀 전체다. 호스트가 클릭의 `para_len` 을 줄의 길이보다
+ *  짧게 돌려주면 그 줄에 캐럿을 묶어 둔 것이고(안내 글만 든 셀의 맨 앞), 화살표처럼 범위도 거기까지다. */
+function reachOf(joined: string, a: CellCaretAnchor): { lo: number; hi: number; held: boolean } {
+  const start = cellGlobalOffset(joined, a.para, 0);
+  const held = a.paraLen < (joined.split("\n")[a.para] ?? "").length;
+  return held ? { lo: start, hi: start + a.paraLen, held } : { lo: 0, hi: joined.length, held };
+}
+
+/** 고정단 `fixed` 에서 `focus` 까지 — 갈 수 있는 데까지만 — 고른 앵커. */
+function rangeAt(a: CellCaretAnchor, joined: string, focus: number, fixed: number): CellCaretAnchor {
+  const { lo, hi, held } = reachOf(joined, a);
+  const within = (at: number) => Math.min(hi, Math.max(lo, at));
+  return { ...anchorAt(a, joined, within(focus), within(fixed)), ...(held ? { paraLen: a.paraLen } : {}) };
+}
+
 /** `a` 의 캐럿을 셀 글의 `focus` 자리로 옮긴 앵커 — 고정단은 `fixed` 자리(없으면 캐럿으로 접힌다). */
 function anchorAt(a: CellCaretAnchor, joined: string, focus: number, fixed = focus): CellCaretAnchor {
   const { selPara: _, ...rest } = a;
@@ -520,7 +535,7 @@ export class CellCaretController {
       if (!a || !this.adapter.caretRectCell) return null;
       const joined = runsText((await this.readRuns(a)) ?? []);
       const focus = cellGlobalOffset(joined, a.para, a.offset) + delta;
-      return this.publish(anchorAt(a, joined, focus, cellGlobalOffset(joined, a.selPara ?? a.para, a.selAnchor)));
+      return this.publish(rangeAt(a, joined, focus, cellGlobalOffset(joined, a.selPara ?? a.para, a.selAnchor)));
     });
   }
 
@@ -538,9 +553,9 @@ export class CellCaretController {
         const hit = (await this.adapter.hitTestCellText!(from.page, from.x, y)) ?? null;
         if (!hit || !sameCell(a, hit)) continue;
         if (hit.caret.page === from.page && Math.abs(hit.caret.top - from.top) < from.height / 2) continue;
-        return this.publish(anchorAt(a, joined, cellGlobalOffset(joined, hit.para, hit.offset), fixed));
+        return this.publish(rangeAt(a, joined, cellGlobalOffset(joined, hit.para, hit.offset), fixed));
       }
-      return this.publish(anchorAt(a, joined, delta < 0 ? 0 : joined.length, fixed));
+      return this.publish(rangeAt(a, joined, delta < 0 ? 0 : joined.length, fixed));
     });
   }
 
@@ -550,7 +565,7 @@ export class CellCaretController {
       const a = this.state?.anchor;
       if (!a || !this.supported) return null;
       const joined = runsText((await this.readRuns(a)) ?? []);
-      return this.publish(anchorAt(a, joined, joined.length, 0));
+      return this.publish(rangeAt(a, joined, joined.length, 0));
     });
   }
 

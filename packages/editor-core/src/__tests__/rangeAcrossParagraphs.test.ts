@@ -338,6 +338,52 @@ describe("표 셀 — 셀 안의 여러 문단과 셀 경계", () => {
     expect(doc.cells).toEqual([[{ text: "" }], [{ text: "옆" }]]);
   });
 
+  // 호스트가 안내 글만 든 셀의 캐럿을 맨 앞에 묶어 둔다: 클릭에 길이 0 을 돌려준다.
+  it("호스트가 묶어 둔 캐럿에서는 범위도 그 길이를 넘지 않아, 친 글이 안내 글 사이에 섞이지 않는다", async () => {
+    class Held extends LiveTable {
+      override async hitTestCellText(p: number, x: number, y: number) {
+        const hit = await super.hitTestCellText(p, x, y);
+        return hit && { ...hit, para: 0, offset: 0, para_len: 0, caret: { page: 0, x: 100, top: 40, height: 14 } };
+      }
+    }
+    const held = (core: Core) => expect(core.caret.selection()).toMatchObject({ focus: { para: 0, offset: 0 }, ranged: false });
+    for (const go of [
+      (c: Core) => c.caret.extend(1),
+      (c: Core) => c.caret.extendLine(1),
+      (c: Core) => c.caret.extendLine(-1),
+      (c: Core) => c.caret.selectAll(),
+      (c: Core) => c.caret.moveToLineEnd("end"),
+      (c: Core) => c.caret.clickAt(...cellAt(0, 2, 2), true),
+      (c: Core) => drag(c, cellAt(0, 0, 0), cellAt(0, 2, 2)),
+    ]) {
+      const doc = new Held();
+      const core = await open(doc);
+      await core.caret.clickAt(...cellAt(0, 0, 1));
+      for (let i = 0; i < 3; i++) await go(core);
+      held(core);
+      await core.caret.insertText("1");
+      await core.caret.insertText("2");
+      expect(runsText(doc.cells[0])).toBe("12가나\n\n다라");
+      // 친 뒤에는 묶이지 않는다.
+      await core.caret.extend(-1);
+      expect(await text(core)).toBe("2");
+    }
+  });
+
+  it("고른 범위의 주소를 바로 준다 — 시작한 끝과 캐럿이 선 끝", async () => {
+    const core = await open(new LiveTable());
+    expect(core.caret.selection()).toBeNull();
+    await core.caret.clickAt(...cellAt(0, 0, 1));
+    const cell = { kind: "cell", section: 0, block: 0, row: 0, col: 0 };
+    expect(core.caret.selection()).toEqual({ ...cell, anchor: { para: 0, offset: 1 }, focus: { para: 0, offset: 1 }, ranged: false });
+    await drag(core, cellAt(0, 2, 1), cellAt(0, 0, 1));
+    expect(core.caret.selection()).toEqual({ ...cell, anchor: { para: 2, offset: 1 }, focus: { para: 0, offset: 1 }, ranged: true });
+
+    const body = await open(new LiveDoc(say("가나", "다라")));
+    await drag(body, at(0, 1), at(1, 2));
+    expect(body.caret.selection()).toEqual({ kind: "body", section: 0, anchor: { block: 0, offset: 1 }, focus: { block: 1, offset: 2 }, ranged: true });
+  });
+
   it("이웃 셀로 나가면 셀 고르기로 넘기고, 돌아오면 누른 자리부터 글자를 고른다", async () => {
     const doc = new LiveTable();
     const core = await open(doc);
