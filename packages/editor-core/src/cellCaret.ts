@@ -60,19 +60,11 @@ function globalRange(joined: string, a: CellCaretAnchor): { start: number; end: 
   return selRange(cellGlobalOffset(joined, a.selPara ?? a.para, a.selAnchor), cellGlobalOffset(joined, a.para, a.offset));
 }
 
-/** 범위가 갈 수 있는 구간 `[lo, hi]`(셀 글 전체의 자리). 보통은 셀 전체다. 호스트가 클릭의 `para_len` 을 줄의 길이보다
- *  짧게 돌려주면 그 줄에 캐럿을 묶어 둔 것이고(안내 글만 든 셀의 맨 앞), 화살표처럼 범위도 거기까지다. */
-function reachOf(joined: string, a: CellCaretAnchor): { lo: number; hi: number; held: boolean } {
-  const start = cellGlobalOffset(joined, a.para, 0);
-  const held = a.paraLen < (joined.split("\n")[a.para] ?? "").length;
-  return held ? { lo: start, hi: start + a.paraLen, held } : { lo: 0, hi: joined.length, held };
-}
-
-/** 고정단 `fixed` 에서 `focus` 까지 — 갈 수 있는 데까지만 — 고른 앵커. */
-function rangeAt(a: CellCaretAnchor, joined: string, focus: number, fixed: number): CellCaretAnchor {
-  const { lo, hi, held } = reachOf(joined, a);
-  const within = (at: number) => Math.min(hi, Math.max(lo, at));
-  return { ...anchorAt(a, joined, within(focus), within(fixed)), ...(held ? { paraLen: a.paraLen } : {}) };
+/** 범위가 갈 수 있는 구간 `[lo, hi]`(셀 글 전체의 자리)와, 캐럿이 줄에 묶여 있는지. */
+interface Reach {
+  lo: number;
+  hi: number;
+  held: boolean;
 }
 
 /** `a` 의 캐럿을 셀 글의 `focus` 자리로 옮긴 앵커 — 고정단은 `fixed` 자리(없으면 캐럿으로 접힌다). */
@@ -420,7 +412,7 @@ export class CellCaretController {
         return null;
       }
       const prev = extend ? this.state?.anchor : undefined;
-      const same = prev && sameCell(prev, hit) ? prev : undefined;
+      if (prev && sameCell(prev, hit)) return this.publishTo(prev, hit);
       const offset = clampOffset(hit.offset, hit.para_len);
       const { row, col } = leafRowCol(hit);
       const anchor: CellCaretAnchor = {
@@ -430,7 +422,7 @@ export class CellCaretController {
         col,
         para: hit.para,
         offset,
-        ...(same ? fixedEnd(same, hit.para) : { selAnchor: offset }),
+        selAnchor: offset,
         paraLen: hit.para_len,
       };
       if (isNestedPath(hit.path)) anchor.path = hit.path;
@@ -495,9 +487,7 @@ export class CellCaretController {
         if (a !== this.state?.anchor) await this.publish(a);
         return true;
       }
-      const { selPara: _, ...rest } = a;
-      const offset = clampOffset(hit.offset, hit.para_len);
-      await this.publish({ ...rest, para: hit.para, offset, ...fixedEnd(a, hit.para), paraLen: hit.para_len }, hit.caret);
+      await this.publishTo(a, hit);
       return true;
     });
   }
@@ -535,7 +525,7 @@ export class CellCaretController {
       if (!a || !this.adapter.caretRectCell) return null;
       const joined = runsText((await this.readRuns(a)) ?? []);
       const focus = cellGlobalOffset(joined, a.para, a.offset) + delta;
-      return this.publish(rangeAt(a, joined, focus, cellGlobalOffset(joined, a.selPara ?? a.para, a.selAnchor)));
+      return this.publish(this.rangeAt(a, joined, focus, cellGlobalOffset(joined, a.selPara ?? a.para, a.selAnchor)));
     });
   }
 
@@ -553,19 +543,21 @@ export class CellCaretController {
         const hit = (await this.adapter.hitTestCellText!(from.page, from.x, y)) ?? null;
         if (!hit || !sameCell(a, hit)) continue;
         if (hit.caret.page === from.page && Math.abs(hit.caret.top - from.top) < from.height / 2) continue;
-        return this.publish(rangeAt(a, joined, cellGlobalOffset(joined, hit.para, hit.offset), fixed));
+        return this.publish(this.rangeAt(a, joined, cellGlobalOffset(joined, hit.para, hit.offset), fixed));
       }
-      return this.publish(rangeAt(a, joined, delta < 0 ? 0 : joined.length, fixed));
+      return this.publish(this.rangeAt(a, joined, delta < 0 ? 0 : joined.length, fixed));
     });
   }
 
-  /** ⌘A — 이 셀의 글 전체(#703). */
-  selectAll(): Promise<CellCaretState | null> {
+  /** ⌘A — 이 셀의 글 전체(#703). 호스트가 막은 줄이 있으면 캐럿 둘레의 갈 수 있는 데까지이고 `"part"` 다. */
+  selectAll(): Promise<"all" | "part" | null> {
     return this.enqueue(async () => {
       const a = this.state?.anchor;
       if (!a || !this.supported) return null;
       const joined = runsText((await this.readRuns(a)) ?? []);
-      return this.publish(rangeAt(a, joined, joined.length, 0));
+      const { lo, hi, held } = this.reach(joined, a);
+      if (!(await this.publish(this.rangeAt(a, joined, joined.length, 0)))) return null;
+      return held || (lo === 0 && hi === joined.length) ? "all" : "part";
     });
   }
 
@@ -684,6 +676,42 @@ export class CellCaretController {
     return r;
   }
 
+  /** 범위가 갈 수 있는 데. 보통은 셀 전체이고, 편집 정책이 막은 줄은 넘지 않는다. 호스트가 클릭의 `para_len` 을 줄의
+   *  길이보다 짧게 돌려줬으면 그 줄에 캐럿을 묶어 둔 것이라(안내 글만 든 셀의 맨 앞) 화살표처럼 거기까지다. */
+  private reach(joined: string, a: CellCaretAnchor): Reach {
+    const lines = joined.split("\n");
+    const start = cellGlobalOffset(joined, a.para, 0);
+    if (a.paraLen < (lines[a.para] ?? "").length) return { lo: start, hi: start + a.paraLen, held: true };
+    const target = cellTarget(a.section, a.block, a, a.path);
+    const open = (para: number) => para >= 0 && para < lines.length && this.session.canEdit({ ...target, para } as EditTarget);
+    let first = a.selPara ?? a.para;
+    let last = first;
+    while (open(first - 1)) first--;
+    while (open(last + 1)) last++;
+    return { lo: cellGlobalOffset(joined, first, 0), hi: cellGlobalOffset(joined, last, Infinity), held: false };
+  }
+
+  /** 고정단 `fixed` 에서 `focus` 까지 — 갈 수 있는 데까지만 — 고른 앵커. */
+  private rangeAt(a: CellCaretAnchor, joined: string, focus: number, fixed: number): CellCaretAnchor {
+    const { lo, hi, held } = this.reach(joined, a);
+    const within = (at: number) => Math.min(hi, Math.max(lo, at));
+    return { ...anchorAt(a, joined, within(focus), within(fixed)), ...(held ? { paraLen: a.paraLen } : {}) };
+  }
+
+  /** `a` 의 고정단에서 누르거나 끌고 간 자리까지 고른다. */
+  private async publishTo(a: CellCaretAnchor, hit: CellTextHit): Promise<CellCaretState | null> {
+    const fixedPara = a.selPara ?? a.para;
+    if (hit.para !== fixedPara) {
+      const joined = runsText((await this.readRuns(a)) ?? []);
+      const focus = cellGlobalOffset(joined, hit.para, hit.offset);
+      const { lo, hi } = this.reach(joined, a);
+      if (focus < lo || focus > hi) return this.publish(this.rangeAt(a, joined, focus, cellGlobalOffset(joined, fixedPara, a.selAnchor)));
+    }
+    const { selPara: _, ...rest } = a;
+    const ends = { para: hit.para, offset: clampOffset(hit.offset, hit.para_len), selAnchor: a.selAnchor };
+    return this.publish({ ...rest, ...ends, ...(fixedPara !== hit.para ? { selPara: fixedPara } : {}), paraLen: hit.para_len }, hit.caret);
+  }
+
   private async readRuns(a: CellCaretAnchor): Promise<RunSpec[] | null> {
     if (isNestedPath(a.path)) {
       if (!this.adapter.blockRunsPath) return null;
@@ -771,12 +799,6 @@ function leavesCell(d: CellAddress, hit: CellTextHit): boolean {
   if (isNestedPath(d.path) || hit.section !== d.section || hit.block !== d.block) return false;
   const top = isNestedPath(hit.path) ? hit.path[0] : leafRowCol(hit);
   return top.row !== d.row || top.col !== d.col;
-}
-
-/** 고정단은 그대로, focus 가 `para` 로 갈 때의 고정단 필드. */
-function fixedEnd(a: CellCaretAnchor, para: number): Pick<CellCaretAnchor, "selAnchor" | "selPara"> {
-  const selPara = a.selPara ?? a.para;
-  return { selAnchor: a.selAnchor, ...(selPara !== para ? { selPara } : {}) };
 }
 
 /** 고정단에 선 캐럿 — 셀 밖으로 나간 드래그가 돌아올 때 다시 시작할 자리. */

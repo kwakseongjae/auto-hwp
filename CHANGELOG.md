@@ -49,6 +49,9 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
   *(EN — Breaking, TypeScript: test `ActiveCaret.ranged` instead of comparing `selAnchor` with `offset`; `CaretRouter.dragTo` may resolve to `"cells"`.)*
 - **편집 정책에 여러 명령이 한 묶음으로 온다 (#703).** 문단을 건너 고른 글을 지우거나 덮어쓰면 `editable` · `onBeforeApply` 가 `SetParagraphRuns` · `DeleteBlock` · `MergeParagraph` 를 함께 본다.
   하나라도 거절하면 아무것도 바뀌지 않는다. *(EN — Breaking: an edit across paragraphs reaches the policy as one batch of these intents.)*
+- **`editable` 이 셀의 줄 하나를 묻기도 한다 (#703).** 글자 범위를 고르는 동안 `{ kind: "cell", …, para }` 로 부른다. `false` 면 범위가 그 줄 앞에서 멈춘다 — 셀 안에 인쇄된 제목이 ⌘A 와 지우기에 함께 지워지지 않게 한다. 마이그레이션: 셀 안에 지키는 줄이 있는 호스트는
+  `para` 가 있을 때 그 줄을 답한다. `para` 를 보지 않는 호스트는 전처럼 셀 전체로 답한다. *(EN — Breaking: while a text range grows, `editable` is also asked about single lines of a cell (`para`); return `false` to keep a printed line out of ⌘A and
+  of a drag. Hosts that ignore `para` answer for the whole cell, as before.)*
 - **`Table.frame: Option<bool>` 필드가 늘었다 (#710).** 구조체 리터럴로 만드는 Rust 코드는 `None` 을 적는다. *(EN — Breaking, Rust only: new field `Table.frame`.)*
 
 ### 추가 (Added)

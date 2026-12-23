@@ -297,7 +297,7 @@ export class CaretRouter {
    *  `"part"` = 그래서 일부만 골랐다. 캐럿이 없으면 `null`(호출자가 브라우저 기본동작에 양보). */
   async selectAll(): Promise<"all" | "part" | null> {
     return this.enqueueCommand(async () => {
-      if (this.active === "cell") return (await this.cell.selectAll()) && "all";
+      if (this.active === "cell") return this.cell.selectAll();
       if (this.active === "body") return this.body.selectAll();
       return null;
     });

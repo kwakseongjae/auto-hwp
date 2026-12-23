@@ -385,7 +385,7 @@ function Editor(props: HwpWorkspaceProps) {
 | `injectSerifSubstitute` | 아니오 | `boolean` | 옵트인(기본 끔): `fontCatalog`에서 OFL 명조 대체 폰트를 받아 PDF 명조 런에 적용 |
 | `pdfPreview` | 아니오 | `boolean` | 옵트인(기본 끔): PDF 버튼 클릭 시 즉시 다운로드 대신 브라우저 `<iframe>` 미리보기 모달 표시 |
 | `enableEditing` | 아니오 | `boolean` | 옵트인(기본 끔): 수동 편집 크롬(룰러·열너비·서식 리본·제자리 편집 등) 활성화 |
-| `editable` | 아니오 | `(target: PolicyTarget) => boolean` | **#368** 호스트 편집 정책. `false` 대상은 읽기 전용(캐럿·인라인 편집·구조 핸들·Intent 차단). 동적 변경 시 `core.invalidateEditability()` 호출 |
+| `editable` | 아니오 | `(target: PolicyTarget) => boolean` | **#368** 호스트 편집 정책. `false` 대상은 읽기 전용(캐럿·인라인 편집·구조 핸들·Intent 차단). 글자 범위를 고르는 동안에는 셀의 줄 하나를 `para` 로 묻는다 — `false` 면 범위가 그 줄 앞에서 멈춘다(#703). 동적 변경 시 `core.invalidateEditability()` 호출 |
 | `onBeforeApply` | 아니오 | `(intents: Intent[]) => boolean \| Intent[]` | **#368** 최종 거부/치환 훅(`editable` 통과 후 실행). `false` 거부 · `true` 통과 · `Intent[]` 교체 후 재검사 |
 | `preferEngineCaretEditing` | 아니오 | `boolean` | 더블클릭·Enter·컨텍스트 메뉴 텍스트 편집에 엔진 글리프 캐럿 우선 사용(기본 `false`) |
 | `formatSurface` | 아니오 | `"ribbon" \| "inspector"` | 수동 문자/셀 서식 위치(`"ribbon"` = 2행 서식 리본, `"inspector"` = 오른쪽 디자인 패널로 위임) |

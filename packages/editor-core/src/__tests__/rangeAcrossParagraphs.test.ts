@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { runsText, spliceRuns } from "../cellCaret";
 import { createEditorCore } from "../core";
+import type { EditTarget } from "../editPolicy";
 import { coreMessagesKoKR } from "../messages";
 import { deleteSelection, readSelection } from "../selectionContent";
 import type { BlockHit, CellHit, CellTextHit, Intent, RunSpec } from "../types";
@@ -367,6 +368,49 @@ describe("표 셀 — 셀 안의 여러 문단과 셀 경계", () => {
       // 친 뒤에는 묶이지 않는다.
       await core.caret.extend(-1);
       expect(await text(core)).toBe("2");
+    }
+  });
+
+  it("편집 정책이 막은 줄은 건너지 않는다 — 셀 안의 인쇄된 제목이 함께 지워지지 않게", async () => {
+    const lines = ["제목1", "답1", "답2", "제목2", "답3"];
+    const locked = (t: string) => t.startsWith("제목");
+    const make = async () => {
+      const doc = new LiveTable();
+      doc.cells[0] = [{ text: lines.join("\n") }];
+      const editable = (t: EditTarget) => t.kind !== "cell" || t.para === undefined || !locked(runsText(doc.cells[t.col]).split("\n")[t.para]);
+      const core = createEditorCore(doc, { session: { editPolicy: { editable } } });
+      await core.session.open(new Uint8Array(), "t.hwpx");
+      return { doc, core };
+    };
+    for (const [from, want] of [[1, "답1\n답2"], [2, "답1\n답2"], [4, "답3"]] as const) {
+      for (const go of [
+        (c: Core) => c.caret.selectAll(),
+        async (c: Core) => {
+          await c.caret.clickAt(...cellAt(0, from === 4 ? 4 : 1, 0));
+          for (let i = 0; i < 30; i++) await c.caret.extend(1);
+          return "part";
+        },
+        async (c: Core) => {
+          const [a, b] = from === 4 ? [cellAt(0, 4, 2), cellAt(0, 0, 0)] : [cellAt(0, 1, 0), cellAt(0, 4, 2)];
+          await drag(c, a, b);
+          return "part";
+        },
+        async (c: Core) => {
+          const [a, b] = from === 4 ? [cellAt(0, 4, 2), cellAt(0, 0, 0)] : [cellAt(0, 1, 0), cellAt(0, 4, 2)];
+          await c.caret.clickAt(...a);
+          await c.caret.clickAt(...b, true);
+          return "part";
+        },
+      ]) {
+        const { doc, core } = await make();
+        await core.caret.clickAt(...cellAt(0, from, 1));
+        expect(await go(core)).toBe("part");
+        expect(await text(core)).toBe(want);
+        await core.caret.insertText("X");
+        const left = runsText(doc.cells[0]).split("\n");
+        expect(left.filter(locked)).toEqual(["제목1", "제목2"]);
+        expect(left).toContain("X");
+      }
     }
   });
 
