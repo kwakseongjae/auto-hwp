@@ -11,19 +11,23 @@ const DEFAULT: &[(&str, &str)] = &[
     ("SetCellRangeShade", "fill an inclusive rectangle, null clears the background"),
     ("SetCellRangeFmt", "patch character formatting and alignment over an inclusive rectangle"),
     ("ApplyContent", "append AiContent JSON encoded as a string at the document end. Prefer positioned inserts"),
-    ("InsertTableAt", "insert a table at a block index (omitted = end). List only uncovered cells. Use {} for an empty cell. Column widths are ratios"),
+    ("InsertTableAt", "insert a table at a block index (omitted = end). List only uncovered cells. Use {} for an empty cell. Column widths are ratios. With path the table goes inside that cell, index counts the cell's blocks"),
     ("InsertParagraphAt", "insert a styled paragraph at a block index (omitted = end). Choose para_like or para, or omit both to inherit"),
-    ("InsertImage", "insert AFTER the block (omitted = end). Use supplied base64 PNG/JPEG bytes only, no data URL. NEVER fabricate data_b64. Dimensions in HWPUNIT"),
+    ("InsertImage", "insert AFTER the block (omitted = end), or AT index. With path the picture goes inside that cell. Use supplied base64 PNG/JPEG bytes only, no data URL. NEVER fabricate data_b64. Dimensions in HWPUNIT"),
     ("InsertChartAt", "insert an AI-generated DATA CHART (bar/pie/line). Dimensions in px. One value per category, pie uses the FIRST series only"),
     ("TableInsertRows", "insert empty rows before the given offset (row count = end). Supply the current column count"),
     ("TableAppendRow", "append one empty row matching the last row, extending vertical merges that cover it"),
     ("DeleteBlock", "delete the block at (section, index). DESTRUCTIVE. Explicit user request only"),
     ("MoveBlock", "move a block to a block index (length = end)"),
     ("MoveImage", "move an image preserving its dimensions in HWPUNIT"),
-    ("Replace", "find and replace in simple paragraphs, all five fields required. Set all to true for every match, false for the first. Preserve untouched runs"),
+    ("Replace", "find and replace in simple body paragraphs and table cells, all five fields required. Set all to true for every match, false for the first. Preserve untouched runs"),
     ("SetCharFmt", "patch paragraph or cell runs, preserving unnamed attributes. Cell is [row,col]"),
     ("SetTableColWidths", "set positive relative ratios, one per column"),
     ("SetPageMargins", "replace all four section margins in mm"),
+    ("SetPageNumber", "put a page number on every page, replacing the current one. Omit section for the whole document. Omit start to keep counting as it is"),
+    ("RemovePageNumber", "take the page number off. Omit section for the whole document"),
+    ("SetHeaderFooter", "write the header or footer text, replacing the current one. Omit section for the whole document"),
+    ("RemoveHeaderFooter", "DESTRUCTIVE. Explicit request only. Take away the header or footer"),
 ];
 
 const STRUCTURAL: &[(&str, &str)] = &[
@@ -32,7 +36,7 @@ const STRUCTURAL: &[(&str, &str)] = &[
     ("TableDeleteCols", "DESTRUCTIVE. Explicit request only. Delete count columns from the given offset, leave at least one"),
     ("SetTableRowHeights", "one minimum height per row in HWPUNIT, 0 = content-sized"),
     ("SetTableProps", "patch at least one table property. For a nested table, path reaches the parent cell"),
-    ("SetParagraphShape", "patch at least one paragraph property. Line spacing is a positive percentage"),
+    ("SetParagraphShape", "patch at least one paragraph property. Line spacing is a positive percentage. For a paragraph in a cell give path and para together"),
     ("SetParagraphRuns", "replace a paragraph with styled runs"),
     ("TableMergeCells", "merge an inclusive rectangle of unit cells. Only the top left may contain content"),
     ("TableSplitCell", "split a merged origin into unit cells. Content stays at the top left"),
@@ -144,6 +148,10 @@ pub fn intent_schema() -> Value {
             "SetTableColWidths" => props["widths"]["items"]["minimum"] = json!(1),
             "SetTableRowHeights" => props["heights"]["items"]["minimum"] = json!(0),
             "SetParagraphShape" => props["line_spacing_pct"]["minimum"] = json!(1),
+            "SetPageNumber" => {
+                props["start"]["minimum"] = json!(1);
+                props["start"]["maximum"] = json!(u16::MAX);
+            }
             _ => {}
         }
         // A placement patch must name at least one non-null attribute. Derive its
@@ -163,6 +171,7 @@ pub fn intent_schema() -> Value {
                             | "index"
                             | "block"
                             | "path"
+                            | "para"
                     )
                 })
                 .map(|key| json!({"required":[key], "properties":{(key):{"not":{"type":"null"}}}}))

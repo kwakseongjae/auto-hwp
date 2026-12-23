@@ -73,6 +73,7 @@ fn edit(s: &mut Session, t: Target, runs: Vec<RunSpec>) {
             col,
             runs,
             path: None,
+            unwrap_fields: None,
         },
         Target::Nested => Intent::SetTableCellRuns {
             section: 0,
@@ -81,6 +82,7 @@ fn edit(s: &mut Session, t: Target, runs: Vec<RunSpec>) {
             col: 3,
             runs,
             path: Some(serde_json::from_str(NESTED_PATH).unwrap()),
+            unwrap_fields: None,
         },
     };
     apply_intent(s, intent).expect("edit applies");

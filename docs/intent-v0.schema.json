@@ -25,6 +25,14 @@
       "title": "483 — a top-level block address `(section, block)` on the wire (`InsertParagraphAt.para_like`).",
       "type": "object"
     },
+    "CellField": {
+      "description": "A kind of field a cell write can take apart ([`Op::UnwrapCellFields`]).",
+      "enum": [
+        "hyperlink",
+        "formula"
+      ],
+      "type": "string"
+    },
     "CellSpec": {
       "additionalProperties": false,
       "description": "One cell of an `AppendRichTable`. `col_span`/`row_span` default to 1.\n\n`Deserialize` (issue 051): the wire shape carried inside the `InsertTableAt` Intent's `rows` grid. `#[serde(default)]` lets a cell omit any field (`{}` = an empty plain cell); `deny_unknown_fields` rejects a misspelled cell key (e.g. `colspan`) instead of silently dropping a span — mirroring `RunSpec`'s contract.",
@@ -209,6 +217,50 @@
         }
       },
       "type": "object"
+    },
+    "HeaderFooterKind": {
+      "enum": [
+        "header",
+        "footer"
+      ],
+      "title": "701 — 머리말 or 꼬리말.",
+      "type": "string"
+    },
+    "HeaderFooterPages": {
+      "enum": [
+        "both",
+        "even",
+        "odd"
+      ],
+      "title": "701 — the pages a header or footer is on.",
+      "type": "string"
+    },
+    "PageNumberFormatArg": {
+      "enum": [
+        "digit",
+        "roman_upper",
+        "roman_lower",
+        "latin_upper",
+        "latin_lower"
+      ],
+      "title": "701 — how `SetPageNumber` spells the number: 1 · I · i · A · a.",
+      "type": "string"
+    },
+    "PageNumberPositionArg": {
+      "enum": [
+        "top_left",
+        "top_center",
+        "top_right",
+        "bottom_left",
+        "bottom_center",
+        "bottom_right",
+        "outside_top",
+        "outside_bottom",
+        "inside_top",
+        "inside_bottom"
+      ],
+      "title": "701 — where `SetPageNumber` puts the number. `outside`/`inside` = away from / next to the binding edge.",
+      "type": "string"
     },
     "ParaAlign": {
       "enum": [
@@ -799,7 +851,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "Read-only search of the open document's editable simple paragraphs.",
+      "description": "Read-only search of the open document's editable simple paragraphs and table cells.",
       "properties": {
         "case_sensitive": {
           "type": "boolean"
@@ -1116,7 +1168,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "Image overlay — move the image from block `from` to block `to` in `section` as ONE undo unit (`DeleteBlock` + `InsertImageAt`; preserving `width`/`height`).",
+      "description": "Image overlay — move the image from block `from` to block `to` in `section` as ONE undo unit at `width`/`height`. It stays the file's own picture (crop, effects); refused when its paragraph holds anything else (#697).",
       "properties": {
         "from": {
           "format": "uint",
@@ -1835,6 +1887,253 @@
     },
     {
       "additionalProperties": false,
+      "description": "has. `dash` = 「- 1 -」 (default on). `start` = the first number, given to the section — with every section, to the first one, and the others count on; absent = counting stays as it is. One undo unit.",
+      "properties": {
+        "dash": {
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "format": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PageNumberFormatArg"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "intent": {
+          "enum": [
+            "SetPageNumber"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "position": {
+          "$ref": "#/definitions/PageNumberPositionArg"
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "section": {
+          "default": null,
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "start": {
+          "default": null,
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "intent",
+        "position"
+      ],
+      "title": "701 — put a page number on the pages of `section` (absent = every section), in place of the one it",
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "enum": [
+            "RemovePageNumber"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "section": {
+          "default": null,
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "intent"
+      ],
+      "title": "701 — take the page number off the pages of `section` (absent = every section). One undo unit.",
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "one it has. `apply` = the pages it is on (default both); `runs` like `SetParagraphRuns`, a `\\n` starts a new line; `align` default left. One undo unit.",
+      "properties": {
+        "align": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ParaAlign"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "apply": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/HeaderFooterPages"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "intent": {
+          "enum": [
+            "SetHeaderFooter"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/definitions/HeaderFooterKind"
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "runs": {
+          "items": {
+            "$ref": "#/definitions/RunSpec"
+          },
+          "type": "array"
+        },
+        "section": {
+          "default": null,
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "intent",
+        "kind",
+        "runs"
+      ],
+      "title": "701 — write the header (머리말) or footer (꼬리말) of `section` (absent = every section), in place of the",
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "that kind. One undo unit.",
+      "properties": {
+        "apply": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/HeaderFooterPages"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "intent": {
+          "enum": [
+            "RemoveHeaderFooter"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/definitions/HeaderFooterKind"
+        },
+        "precondition": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Precondition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "section": {
+          "default": null,
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "intent",
+        "kind"
+      ],
+      "title": "701 — take away the header or footer of `section` (absent = every section); `apply` absent = all of",
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Character format — patch 볼드/이태릭/크기/글꼴 of a target's runs as ONE undo unit (`SetCharFmt`), preserving other attrs. `cell` = `Some((row, col))` for a table cell, `None` for the block paragraph. Each `Some` field applies; `size_pt` in points; `font` sets the family (\"\" clears it).",
       "properties": {
         "block": {
@@ -2082,6 +2381,18 @@
           "maximum": 4294967295,
           "minimum": 0.0,
           "type": "integer"
+        },
+        "unwrap_fields": {
+          "default": null,
+          "description": "so the new text is neither a link to the old address nor a formula's result. Absent = every field stays around the text, like every other element of the cell.",
+          "items": {
+            "$ref": "#/definitions/CellField"
+          },
+          "title": "690 — fields to take apart in this cell with the write (`hyperlink` · `formula`): their markers go,",
+          "type": [
+            "array",
+            "null"
+          ]
         }
       },
       "required": [
@@ -2608,7 +2919,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "Image insert (issue 050 — drop / upload) — embed a base64 PNG/JPEG image as a new BinData and anchor an image paragraph in `section` as ONE undo unit (`InsertImageAt`). A web drop/upload has BYTES, not a file path, so the payload is `data_b64` (base64, no `data:` prefix); the true format is DETECTED from the magic bytes (PNG/JPEG only) and cross-checked against the size cap, so a non-image or an oversized drop is REJECTED honestly (surfaced as the op-bus error the UI toasts) — the caller does NOT pass an extension. `block` is the anchor: `Some(b)` inserts AFTER block `b` (clamped to the section end); `None` (absent/null) appends at the section END (the upload-with-no- selection / drop-on-empty-area case). `width`/`height` are the display box in HWPUNIT (§4.5 — the px/mm→HWPUNIT conversion lives in editor-core `units.ts`, a single point).",
+      "description": "Image insert (issue 050 — drop / upload) — embed a base64 PNG/JPEG image as a new BinData and anchor an image paragraph in `section` as ONE undo unit (`InsertImageAt`). A web drop/upload has BYTES, not a file path, so the payload is `data_b64` (base64, no `data:` prefix); the true format is DETECTED from the magic bytes (PNG/JPEG only) and cross-checked against the size cap, so a non-image or an oversized drop is REJECTED honestly (surfaced as the op-bus error the UI toasts) — the caller does NOT pass an extension. `block` is the anchor: `Some(b)` inserts AFTER block `b` (clamped to the section end); `None` (absent/null) appends at the section END (the upload-with-no- selection / drop-on-empty-area case). `width`/`height` are the display box in HWPUNIT (§4.5 — the px/mm→HWPUNIT conversion lives in editor-core `units.ts`, a single point).\n\nOptional `index` = AT that block instead (exclusive with `block`), and optional `path` = inside the table cell it reaches: `block`/`index` then count the cell's own blocks, and leaving both out is the cell END (#695).",
       "properties": {
         "block": {
           "format": "uint",
@@ -2628,6 +2939,16 @@
           "minimum": -2147483648,
           "type": "integer"
         },
+        "index": {
+          "default": null,
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "intent": {
           "enum": [
             "InsertImage"
@@ -2638,6 +2959,16 @@
           "maximum": 0,
           "minimum": 0,
           "type": "integer"
+        },
+        "path": {
+          "default": null,
+          "items": {
+            "$ref": "#/definitions/CellStep"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "precondition": {
           "anyOf": [
@@ -2723,6 +3054,18 @@
           "maximum": 0,
           "minimum": 0,
           "type": "integer"
+        },
+        "path": {
+          "default": null,
+          "description": "blocks (absent = the cell END) and the table takes the cell's inner width.",
+          "items": {
+            "$ref": "#/definitions/CellStep"
+          },
+          "title": "695 — insert inside the table cell this path reaches: `index` then counts the cell's own",
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "precondition": {
           "anyOf": [
@@ -2967,6 +3310,28 @@
           "default": null,
           "type": [
             "boolean",
+            "null"
+          ]
+        },
+        "para": {
+          "default": null,
+          "format": "uint",
+          "maximum": 4294967295,
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "default": null,
+          "description": "Both or neither.",
+          "items": {
+            "$ref": "#/definitions/CellStep"
+          },
+          "title": "490 — the paragraph of a table cell instead: the cell this path reaches, and its block `para`.",
+          "type": [
+            "array",
             "null"
           ]
         },
@@ -3464,6 +3829,28 @@
     },
     {
       "additionalProperties": false,
+      "description": "without one is not listed. (Braced like `DocProfile`.)",
+      "properties": {
+        "intent": {
+          "enum": [
+            "PageNumbers"
+          ],
+          "type": "string"
+        },
+        "intent_version": {
+          "maximum": 0,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "intent"
+      ],
+      "title": "701 — the page number each section has, and whether it is on the pages we draw. Read-only. A section",
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Read the current precondition for an edit without applying it.",
       "properties": {
         "command": true,
@@ -3647,7 +4034,7 @@
       ],
       [
         "InsertTableAt",
-        "insert a table at a block index (omitted = end). List only uncovered cells. Use {} for an empty cell. Column widths are ratios"
+        "insert a table at a block index (omitted = end). List only uncovered cells. Use {} for an empty cell. Column widths are ratios. With path the table goes inside that cell, index counts the cell's blocks"
       ],
       [
         "InsertParagraphAt",
@@ -3655,7 +4042,7 @@
       ],
       [
         "InsertImage",
-        "insert AFTER the block (omitted = end). Use supplied base64 PNG/JPEG bytes only, no data URL. NEVER fabricate data_b64. Dimensions in HWPUNIT"
+        "insert AFTER the block (omitted = end), or AT index. With path the picture goes inside that cell. Use supplied base64 PNG/JPEG bytes only, no data URL. NEVER fabricate data_b64. Dimensions in HWPUNIT"
       ],
       [
         "InsertChartAt",
@@ -3683,7 +4070,7 @@
       ],
       [
         "Replace",
-        "find and replace in simple paragraphs, all five fields required. Set all to true for every match, false for the first. Preserve untouched runs"
+        "find and replace in simple body paragraphs and table cells, all five fields required. Set all to true for every match, false for the first. Preserve untouched runs"
       ],
       [
         "SetCharFmt",
@@ -3696,6 +4083,22 @@
       [
         "SetPageMargins",
         "replace all four section margins in mm"
+      ],
+      [
+        "SetPageNumber",
+        "put a page number on every page, replacing the current one. Omit section for the whole document. Omit start to keep counting as it is"
+      ],
+      [
+        "RemovePageNumber",
+        "take the page number off. Omit section for the whole document"
+      ],
+      [
+        "SetHeaderFooter",
+        "write the header or footer text, replacing the current one. Omit section for the whole document"
+      ],
+      [
+        "RemoveHeaderFooter",
+        "DESTRUCTIVE. Explicit request only. Take away the header or footer"
       ]
     ],
     "host_only": [
@@ -3759,7 +4162,7 @@
       ],
       [
         "SetParagraphShape",
-        "patch at least one paragraph property. Line spacing is a positive percentage"
+        "patch at least one paragraph property. Line spacing is a positive percentage. For a paragraph in a cell give path and para together"
       ],
       [
         "SetParagraphRuns",

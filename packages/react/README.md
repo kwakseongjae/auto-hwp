@@ -142,6 +142,7 @@ open, IME composition, in-place editor or rejected edit resolves to `false`. Emp
 | `insertText(text: string)` | Type at the caret or replace the selection. | Same. Use `insertText("\n")` for cell Enter. |
 | `pasteText(text: string)` | Insert plain text or replace the selection. Line breaks stay within the paragraph. | Each line break starts another paragraph in the same cell. |
 | `splitParagraph()` | Delete any selection, split and move to offset 0 of the next paragraph in one undo step. | Returns `false` and leaves the caret in place. |
+| `selectAll()` | Select the whole paragraph, as ⌘A does. | Select the line of the cell the caret is in. |
 
 `pasteText` converts CRLF and CR to LF. A cell with one line still accepts multiple lines.
 For a single-line field, replace line breaks **before** calling the handle so the caret follows
@@ -150,6 +151,21 @@ the text actually inserted.
 ```ts
 await ws.current?.pasteText(text.replace(/\r\n?|\n/g, " "));
 ```
+
+`readSelection()` and `deleteSelection()` work on the same thing: the dragged text when a caret is alive, else the
+marked paragraphs, tables and cells. A caret without a range selects nothing.
+
+```ts
+const picked = await ws.current?.readSelection(); // { text, html, parts } | null
+if (picked) {
+  // Write picked.text / picked.html to the clipboard first, then delete.
+  const result = await ws.current!.deleteSelection(); // { ok: true } | { ok: false, code, reason }
+}
+```
+
+`deleteSelection` is one undo step and never throws. Marked cells are emptied; marked paragraphs and tables are
+removed. `code` is `no-selection`, `empty`, `not-text`, `read-only`, `busy`, `locked` or `refused`. ⌘C and ⌘X do the
+same out of the box.
 
 Each feature is also an **individually importable** component driving a single
 [editor-core](../editor-core) command — you can compose them WITHOUT `HwpWorkspace`:

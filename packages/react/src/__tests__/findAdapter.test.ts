@@ -7,6 +7,41 @@ import { TauriAdapter } from "../TauriAdapter";
 // scripts/find-geometry-smoke.mjs; here we lock the desktop command names + camelCase param keys + the
 // verbatim DTO passthrough (FindMatch/ReplaceResult match the command DTOs 1:1 — no remap).
 
+// #692 — what the engine says about a match in a table cell, and about matches it could not replace.
+const CELL_MATCH = { node: 0, start: 3, len: 2, section: 0, block: 4, path: [{ block: 4, row: 1, col: 2 }], para: 1 };
+const outcomes: Record<string, unknown>[] = [];
+vi.mock("@auto-hwp/engine", () => {
+  class HwpDoc {
+    static open() {
+      return new HwpDoc();
+    }
+    pageCount() {
+      return 1;
+    }
+    applyIntent() {
+      return outcomes.shift();
+    }
+    free() {}
+  }
+  return { HwpDoc, initEngine: async () => {}, resetEngine: async () => {} };
+});
+
+describe("WasmAdapter.find / replace in table cells (#692)", () => {
+  it("passes a cell match's path and line through, and reports what was skipped only when something was", async () => {
+    const { WasmAdapter } = await import("../WasmAdapter");
+    const a = new WasmAdapter();
+    await a.open(new Uint8Array([1]), "doc.hwpx");
+    outcomes.push(
+      { kind: "found", matches: [CELL_MATCH] },
+      { kind: "replaced", replaced: 1, pages: 3, skipped: 2 },
+      { kind: "replaced", replaced: 1, pages: 3 },
+    );
+    await expect(a.find("찾기", {})).resolves.toEqual([CELL_MATCH]);
+    await expect(a.replace("찾기", "바꿈", { all: true })).resolves.toEqual({ replaced: 1, pages: 3, skipped: 2 });
+    await expect(a.replace("찾기", "바꿈", { all: true })).resolves.toEqual({ replaced: 1, pages: 3 });
+  });
+});
+
 describe("TauriAdapter.find / replace (issue 045)", () => {
   it("find invokes find_text with camelCase opts and passes the matches through verbatim", async () => {
     const matches = [{ node: 16, start: 120, len: 1, section: 0, block: 21 }];

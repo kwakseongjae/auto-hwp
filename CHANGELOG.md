@@ -38,6 +38,153 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ## [Unreleased]
 
+## [0.0.33] — 2026-12-23
+
+4패키지(`@auto-hwp/engine` · `editor-core` · `ai-protocol` · `react`) lockstep. 셀을 고쳐도 원본이 남고, 편집 직후의 화면이 저장해서 다시 연 화면과 같게 했다. **올리기 전에 파괴 변경을 먼저 읽는다**: 셀에 글을 써도 그림이 남고,
+거절하는 명령이 생겼고, 표 옆에 넣은 블록의 순번이 달라진다. / Read the breaking changes first: cell writes keep pictures, some edits are now refused, and a block inserted next to a table may get another number.
+
+### 파괴 변경 (Breaking)
+
+- **셀의 글을 바꿔도 그 셀의 그림 · 체크 상자 · 필드 · 각주가 남는다 (#690).** 전에는 `SetTableCell` · `SetTableCellRuns` 가 글과 함께 지웠다. 견본 그림이 든 셀에 글을 쓰면 이제 그림이 글 곁에 남는다. 마이그레이션: 셀 글을 써서 그림을
+  지우던 호스트는 그 그림의 문단을 `DeleteNestedBlock` 으로 지운다. *(EN — Breaking: writing a cell's text keeps the pictures, check boxes, fields and notes in that cell; it used to delete them. To drop a sample picture,
+  delete its paragraph with `DeleteNestedBlock`.)*
+- **표 셀의 글 편집이 이제 거절될 수 있다 (#690).** `SetTableCell` · `SetTableCellRuns` 의 새 글이 그림 · 체크 상자 · 수식 · 각주처럼
+  눈에 보이는 요소의 **앞뒤 글을 한꺼번에** 바꾸면 `invalid target: SetTableCell: <요소 이름> …` 으로 거절하고 문서는 그대로 둔다(wasm 코드
+  `invalid_target`). 셀 안 글상자 · 그림 캡션의 글을 셀 글로 고치는 것도 같다. 전에는 성공하면서 그 요소를 지웠다. 그 밖의 편집은 요소를
+  남기고 성공한다. 마이그레이션: 요소 한쪽의 글만 바꾸는 명령으로 나누거나, 원자 묶음 안에서는 이 오류를 처리한다.
+  *(EN — Breaking: a cell text edit is refused with `invalid target: …` when it replaces the text on both sides of a visible element at
+  once, or changes the text of a text box / caption inside the cell. Before, it succeeded and dropped the element. Split the edit, or handle
+  the error.)*
+- **표와 그 표를 품은 문단 사이에 넣은 블록은 그 문단 뒤로 간다 (#696).** HWPX 의 본문 표는 자기를 품은 문단 바로 앞 블록이다. `InsertTableAt` ·
+  `InsertImage` · `InsertParagraphAt` · `InsertChartAt` 에 그 사이 자리(표 순번 + 1)를 주면 저장본에서는 늘 그 문단 뒤에 놓였는데, 이제 편집
+  직후의 문서도 같다. 마이그레이션: 넣은 블록의 순번을 `index` 로 짐작하지 말고 넣은 뒤의 문서에서 찾는다.
+  *(EN — Breaking: a block inserted between a parsed table and the paragraph that holds it lands after that paragraph, where the saved file has
+  always put it. Look the new block up instead of assuming `index`.)*
+- **`Find` 결과에 표 셀에서 찾은 것이 함께 온다 (#692).** 셀에서 찾은 것은 `path`(셀 경로) · `para`(셀 글의 줄 순번)를 갖고 `node` 가 0이다. 본문에서
+  찾은 것의 꼴은 그대로다. `Replace` 도 셀 글을 바꾼다. 마이그레이션: `node` 로 자리를 찾던 호스트는 `path` 가 있으면 셀 캐럿(`CaretRectCell`)으로
+  찾는다(`FindController.locate` 는 이미 그렇게 한다). 본문만 바꾸려면 `Find` 결과에서 `path` 없는 것만 골라 문단 명령으로 바꾼다.
+  Rust 크레이트: `find::Match` 에 `path` · `para`, `Outcome::Replaced` 에 `skipped`, `FindMatch` 에 `path` · `para`, `Op::ReplaceCellText` 가 늘었다.
+  *(EN — Breaking: `Find` also returns matches in table cells — they carry `path` and `para`, and `node` is 0 — and `Replace` changes them.
+  Hosts that locate a match by `node` use the cell caret when `path` is present. Body matches are unchanged.)*
+- **글이나 표와 한 문단에 있는 그림은 `MoveImage` 가 거절한다 (#697).** 전에는 문단을 통째로 지우고 그림만 넣어서 곁의 글이 사라졌다. `invalid target: MoveImage: …` 로
+  거절하고 문서는 그대로다. Rust: `ImageRef.source_xml` 필드와 `Op::MoveImage` 가 늘었다. *(EN — Breaking: `MoveImage` refuses a picture whose paragraph holds
+  anything else — it used to delete that text. Rust: new `ImageRef.source_xml` and `Op::MoveImage`.)*
+- **`TableMergeCells` 가 요소만 든 셀을 빈 셀로 보지 않는다 (#690).** 체크 상자 · 글자 겹침처럼 모델에 형이 없는 것만 든 셀을 삼키는 합치기는
+  `non-empty cell outside top left` 로 거절한다. 전에는 요소가 함께 없어졌다. 마이그레이션: 그 셀이 왼쪽 위가 되게 합친다.
+  *(EN — Breaking: merging no longer treats a cell holding only an unmodeled element as empty.)*
+- **편집 정책의 `DeleteNestedBlock` 대상이 그 셀을 품은 본문 표가 됐다 (#695).** 전에는 셀 안의 블록 순번을 본문 블록 순번으로 알려서 다른 블록의 규칙이
+  걸렸다. 이제 `{ kind: "block", block: <본문 표>, path: <셀> }` 이다. 마이그레이션: `block` 으로 고르던 정책은 본문 표 순번으로 본다.
+  *(EN — Breaking: `intentTargets` reports `DeleteNestedBlock` at the top-level table that holds the cell, with `path`, instead of using the in-cell
+  block number as a body block number.)*
+- **AI 기본 허용 목록이 19개에서 23개가 됐다 (#701).** `DEFAULT_ALLOWED_INTENTS` 에 `SetPageNumber` · `RemovePageNumber` · `SetHeaderFooter` · `RemoveHeaderFooter` 가
+  더해졌다. 막으려면 `allowedIntents` 로 목록을 직접 준다. Rust: `Section.page_number_edit` · `removed_decorations` 필드와 `Op` · `Intent` 변형이 늘었다.
+  *(EN — Breaking: four more intents in the AI default preset; pass `allowedIntents` to pin a list. Rust: new `Section` fields and `Op`/`Intent` variants.)*
+- **`CoreMessages.selection` 이 늘었다.** 고른 글을 지우지 못한 까닭의 문장이다. 마이그레이션: `EditorCore.setMessages` 에 전체 카탈로그를 직접 만들어 주는
+  호스트만 `selection` 을 더한다(`coreMessagesKoKR.selection` 을 그대로 써도 된다). `HwpWorkspace` 의 `messages` 는 일부만 덮으므로 고칠 것이 없다.
+  *(EN — Breaking, TypeScript: `CoreMessages` has a new required `selection` group. Only hosts passing a full catalog to `EditorCore.setMessages` add it.)*
+
+Rust 크레이트를 직접 쓰는 코드에만 해당하는 것:
+
+- **`Paragraph.not_a_line: bool` 필드가 늘었다 (#709).** 구조체 리터럴로 만드는 Rust 코드는 `false` 를 적는다. 셀의 줄을 세는 코드는 `Cell::lines()` 를 쓴다. *(EN — Breaking, Rust only: new field `Paragraph.not_a_line`; code that
+  counts a cell's lines uses `Cell::lines()`.)*
+- **`Cell.borders_recovered: bool` 필드가 늘었다 (#705).** 구조체 리터럴로 만드는 Rust 코드는 `false` 를 적는다. *(EN — Breaking, Rust only: new field `Cell.borders_recovered`.)*
+- **`Paragraph.cell_source: Option<CellParaSource>` 필드가 늘었다 (#690).** 셀 문단이 원본 구역 XML 의 어디에서 왔고 글 말고 무엇을 품는지다.
+  저장 · 편집용이라 조판 · 화면은 보지 않는다. 마이그레이션: `Paragraph` 를 구조체 리터럴로 만드는 Rust 코드는 `cell_source: None` 을 적거나
+  `..Default::default()` 를 쓴다. Rust 크레이트 전용.
+  *(EN — Breaking: new field `Paragraph.cell_source` (export provenance of a table-cell paragraph). Struct-literal constructors add
+  `cell_source: None`. Rust only.)*
+- **`Table.holder_char_shape: Option<usize>` 필드가 늘었다 (#696).** 구조체 리터럴로 만드는 Rust 코드는 `None` 을 적는다.
+  *(EN — Breaking, Rust only: new field `Table.holder_char_shape`.)*
+- **`Intent::InsertTableAt.path` · `InsertImage.path` · `InsertImage.index` · `SetParagraphShape.path` · `.para` 필드와 `Op::InsertTableInCell` ·
+  `InsertImageInCell` · `SetCellParagraphShape` 가 늘었다 (#695 · #490).** JSON 은 그대로다. Rust 에서 리터럴로 만들거나 `Op` 를 빠짐없이 `match` 하는 코드만
+  고친다. *(EN — Breaking, Rust only: new optional intent fields and three `Op` variants. The JSON wire is unchanged.)*
+
+### 화면이 달라지는 것 (Rendering)
+
+고치지 않은 문서를 열기만 해도 그림이 달라지는 변경이다. 둘 다 본문의 자리를 건드리지 않아 쪽 나눔은 그대로다.
+
+- **머리말 · 꼬리말이 있는 HWPX 문서 (#701).** 제 글자 크기 · 글꼴 · 굵기 · 정렬로 그린다. 전에는 기본 모양으로 왼쪽에 그렸다. / HWPX documents with headers or
+  footers: drawn with their own formatting instead of the default one at the left.
+- **취소선이 걸린 글이 있는 문서 (#700).** 취소선을 그린다. / Documents with struck-out text: the line is now drawn.
+
+### 추가 (Added)
+
+- **고른 글 읽기 · 지우기, 그리고 ⌘X.** `WorkspaceHandle.readSelection()` 은 고른 글을 평문 · HTML · 서식 있는 조각(표는 행 · 열 · 병합)으로 준다.
+  `deleteSelection()` 은 같은 것을 실행취소 한 번으로 지우고, 지우지 못하면 던지지 않고 까닭(`code` · `reason`)을 준다. 끌어 고른 글자가 표 · 문단
+  선택 표시보다 먼저고, 커서만 있으면 고른 것이 없다. `selectAll()` 은 ⌘A 처럼 커서가 선 문단의 글을 고른다. 내장 ⌘X(Ctrl+X)는 클립보드에 쓴 뒤에만 지운다. React 없이는 `editor-core` 의 `readSelection` ·
+  `deleteSelection` 을 쓴다. / Read and delete the selection from the handle (plain text, HTML, styled parts; a refusal is a value), plus ⌘X and `selectAll()`.
+- **`PageNumbers` — 구역마다 쪽 번호의 꼴과, 화면에 보이는지를 묻는 읽기 명령 (#701).** 보이지 않으면 까닭(`reason`)을 준다. / A read-only command: each section's page
+  number and whether our pages show it.
+- **쪽 번호 · 머리말 · 꼬리말을 넣고 바꾸고 지우는 명령 (#701).** `SetPageNumber`(위치 · 모양 · 줄표 · 시작 번호) · `RemovePageNumber` · `SetHeaderFooter` ·
+  `RemoveHeaderFooter`. 구역을 적지 않으면 문서 전체다. AI 스키마에도 있다. 메뉴는 더하지 않았다. / Commands to set, replace and remove page numbers, headers and
+  footers.
+- **표 셀 안에 표 · 그림을 넣는다 (#695).** `InsertTableAt` · `InsertImage` 의 `path` 가 셀을 가리키면 그 셀 안에 넣는다. 빈 `path` 는 본문으로 보지 않고 거절한다. 표는 셀 안쪽 폭에 맞고, 셀에 있던
+  것은 원본 바이트로 남는다. `InsertImage.index` 로 맨 앞에도 넣는다. TS 도우미 `insertTable` · `insertImage` 는 마지막 인자로 `path` 를 받는다. 메뉴는 더하지 않았다.
+  / Tables and pictures can be inserted inside a table cell (`path`); no new UI.
+- **표 셀 안 문단의 줄 간격 · 정렬 · 나눔 (#490).** `SetParagraphShape` 가 `path` + `para` 를 받는다. / `SetParagraphShape` reaches a paragraph in a table cell.
+- **찾기 · 바꾸기가 표 셀과 중첩 표까지 간다 (#692).** 병합 셀 · 1×1 틀 안의 표도 읽는 순서대로 찾고, 바꾼 글은 그 자리 글자 모양을 따르며 같은
+  문단의 다른 런과 요소는 그대로다. 전체가 되돌리기 한 번이다. 찾은 글자 사이에 눈에 보이는 요소가 있거나 셀 안 글상자의 글이면 바꾸지 않고
+  그 수를 `skipped`(`ReplaceResult.skipped`)로 알린다. 찾기 막대의 표시도 셀 안의 자리를 가리킨다. / Find and replace reach table cells and
+  nested tables; matches that cannot be replaced are counted in `skipped`.
+
+- **`SetTableCellRuns.unwrap_fields` — 셀 글을 쓰면서 링크 · 계산식을 벗긴다 (#690).** `["hyperlink", "formula"]` 중 적은 종류만 표시를 걷고 글은
+  남긴다. 생략하면 지금처럼 모두 남긴다. Rust 크레이트: `Op::UnwrapCellFields` · `CellField` 가 늘고 `Intent::SetTableCellRuns` 에 필드가 늘었다.
+  / Optional `unwrap_fields` on `SetTableCellRuns` removes link and/or formula markers around the text being written; omitted, every field stays.
+
+### 고침 (Fixed)
+
+- **표나 그림을 품은 셀에 친 글이 친 차례대로 들어간다 (#709).** 「가나다」 를 치면 「다」 「나」 「가」 가 세 줄로 들어가던 것이다. 새 글에 줄이 없는 표 · 그림의 문단을 빈 줄로 세어서, 쓴 글과 바로 읽은 글이 달랐다. 이제 셀 글을
+  쓰면 읽은 글도 같고, 셀 상자의 `paragraph_blocks` · 캐럿 · 클릭 · 찾기도 같은 줄을 센다. 저장한 파일을 다시 열면 그 문단은 전처럼 빈 줄로 읽힌다. 표 · 그림과 한 문단에 있던 줄바꿈은 그 줄의 글이 없어지면 함께 없어진다. / Text typed into a cell that
+  holds a table or a picture stays in order: a cell now reads back exactly the text that was written.
+- **다음 쪽으로 밀린 문단에서 커서가 사라지지 않는다 (#703).** 글을 치거나 Enter 를 누르다 문단이 다음 쪽으로 넘어가면 커서가 없어져 그 뒤에 친 글이 들어가지 않았다. / The caret no longer
+  disappears when the paragraph being typed moves to the next page.
+- **화면에 보이는 서식이 저장본에도 있다 (#705).** 서식 명령마다 「편집 직후 화면 = 저장하고 다시 연 화면」 을 공개 HWPX 견본 전부에서 시험한다. 그러면서 고친 것:
+  - 글자 모양에 밑줄 · 취소선 · 장평 같은 요소가 없는 문서에서 새로 준 굵게 · 기울임 · 밑줄 · 취소선이 저장되지 않았다(본문 · 셀 · 머리말).
+  - `SetCharFmt` · `SetCellRangeFmt` 로 서식을 바꾸면 저장본의 자간 · 장평이 문서 첫 글자 모양의 것으로 바뀔 수 있었다.
+  - 선이 없는 표를 기본 선으로 그려 보이는 문서에서 셀 하나를 칠하거나 고치면, 다시 열었을 때 나머지 셀의 선이 모두 사라졌다.
+  - 표를 담은 문단의 줄 간격이나 글을 바꿔도 화면에서는 표 아래 간격이 그대로였다.
+  / What a formatting command shows is what the saved file holds, checked for every command over the public samples.
+- **묶음 개체 안의 그림은 크기 바꾸기를 거절한다 (#706).** 전에는 화면에서만 바뀌고 저장되지 않았다. `invalid target: SetImageSize: …` 이고 문서는 그대로다. / `SetImageSize` refuses a picture inside
+  a grouped object instead of resizing it on screen only.
+- **표 셀에 줄을 넣거나 지워도 정렬 · 들여쓰기 · 줄 간격이 제 줄에 남는다 (#704).** 전에는 줄의 순번으로 모양을 나눠 줘서 새로 친 줄이 다른 줄의 정렬을 받고 원래 줄은 제 정렬을 잃었다. 저장본에도
+  남았다. 이제 글이 그대로인 줄은 제 모양을 지키고, 새 줄은 바로 앞 줄을 따른다. 그대로인 줄이 하나도 없으면(다른 글로 채우기) 전과 같다. 중첩 표를 품은 빈 줄이 고칠 때마다 하나씩 늘던 것도 고쳤다.
+  / Editing a table cell keeps each line's paragraph shape on that line; replacing the whole text follows the old slot rule.
+- **⌘C 가 끌어 고른 글만 복사한다.** 전에는 글자를 끌어 골라도 그 자리의 선택 표시(표 전체 · 셀 전체 · 문단 전체)를 복사했다. 서식이 있는 HTML 도 함께
+  쓴다. 중첩 표를 고르고 복사하면 바깥 표의 글이 들어가던 것도 고쳤다(중첩 표를 통째로 복사하는 것은 아직 안 된다). / ⌘C copies the dragged text instead of the
+  whole marked table, cell or paragraph, and puts HTML on the clipboard too.
+- **HWPX 에서 읽은 그림의 크기 바꾸기 · 옮기기가 저장된다 (#697).** 전에는 화면만 바뀌고 파일에는 원래 그림이 남거나(크기) 새 그림으로 바뀌었다(옮기기). 자르기 · 효과 · 배치는
+  원본 그대로다. / Resizing and moving a picture of the file is saved, keeping its crop, effects and placement.
+- **`.hwp` 를 HWPX 로 바꿀 때 쪽 번호가 남는다 (#360).** 쪽 번호 위치 · 새 번호 · 쪽 번호 감추기를 쓴다. / Converting `.hwp` to HWPX keeps page numbers.
+- **HWPX 머리말 · 꼬리말을 제 글자 크기 · 굵기 · 정렬로 그린다 (#701).** 전에는 문단 · 글자 모양을 풀지 않아 기본 모양으로 왼쪽에 그렸다. / HWPX headers and
+  footers are drawn with their own formatting.
+- **취소선이 화면과 PDF 에 그려진다 (#700).** 전에는 문서에만 들어가고 그려지지 않았다. HWPX 의 `<hh:strikeout shape="3D">` 는 한/글이 취소선이 없는 글자에 적는
+  자리표시 값이라 취소선으로 읽지 않는다. / Strikeouts are drawn; Hangul's `3D` placeholder is no longer read as one.
+- **커서를 두지 않고 글을 바로 끌어도 골라진다 (#699).** 커서가 없거나 다른 문단 · 다른 셀에 있어도, 고칠 수 있는 글 위에서 끌면 누른 자리부터 고른다. 누르기만 한
+  동안은 커서가 그대로고, 여백에서 시작한 끌기는 지금처럼 상자 고르기다. `core.caret.beginDragAt` 은 이제 캐럿이 없어도 `true` 를 돌려줄 수 있고, 캐럿은 첫
+  `dragTo` 에 옮긴다. / Dragging over text selects it right away, without placing the caret first.
+- **셀 안에서 표 바로 아래 줄을 누르면 그 줄에 커서가 간다 (#698).** 표만 담은 빈 문단의 눌리는 띠가 바로 아래 줄을 덮어서 커서가 윗줄로 갔다. 이제 그 띠는 표가 선
+  줄이다. 줄 간격이 100 % 아래라 두 줄이 겹치면 가운데가 가까운 줄을 고른다. 커서가 그려지는 자리는 그대로다. / Clicking the line right under a table inside
+  a cell puts the caret in that line.
+- **표 셀을 고친 직후의 행 높이 · 쪽 나눔이 저장 → 다시 연 화면과 같다 (#694).** 높이가 고정된 표에서 고친 셀의 행을 내용 높이까지 무조건 키우지 않고, 다시 열
+  때처럼 글이 넘칠 때만 키운다. 표를 고쳤다고 다른 셀의 저장된 쪽 나눔 정보를 버리지 않는다. 셀 글을 지우거나 줄여도 안쪽 표는 담는 문단을
+  지킨다. / After a cell edit, row heights and page splits match the reopened file.
+- **새 표 · 그림 · 행을 넣은 직후의 화면이 저장 → 다시 연 화면과 같다 (#696).** 전에는 행 높이 · 셀 여백 · 테두리 · 그림 문단의 모양을 비워 두고
+  그렸다가 저장할 때 기본값을 채워서, 다시 열면 쪽 나눔이 달라지기도 했다. 이제 넣는 순간 정한다. 저장한 새 그림의 문단은 구역 마지막 문단의
+  모양 대신 새 표의 호스트 문단과 같은 모양을 쓴다. `TableInsertRows` 의 새 행은 위 행의 테두리 · 채움 · 글자 모양을 화면에서도 따른다. / Right after
+  inserting a table, picture or rows the document is drawn as the saved file reopens; row heights, margins, lines and shapes are decided at the insert.
+- **표 셀을 고쳐도 그 셀의 그림 · 필드(링크 · 누름틀 · 계산식 · 메모) · 각주 · 책갈피 · 쪽 번호 제어 · 수식 · 도형 · 덧말 · 글자 겹침 · 양식 개체가
+  저장본에 원본 바이트 그대로 남는다 (#690).** 글 편집뿐 아니라 셀 서식 · 음영 · 이웃 셀 편집에서도 같다. 고친 셀 문단은 원래 여는 태그(스타일 · id)도
+  지킨다. / Editing a table cell keeps every non-text element of the cell byte for byte in the saved file.
+- **열 너비 · 행 높이 편집이 표를 새로 쓰지 않는다 (#690 · #343).** 셀 크기 속성만 바꿔서, 셀 안의 요소 · 표의 배치 · 테두리 · 안쪽 표의 글자 모양이
+  그대로다. 다시 연 문서의 화면도 고친 화면과 같다. / Column-width and row-height edits patch only the size attributes instead of
+  re-emitting the table.
+- **고친 문단 · 셀의 줄 나눔 · 탭 · 고정폭/묶음 빈칸을 요소로 저장한다 (#691).** 전에는 `<hp:t>` 안의 줄바꿈 · 탭 글자로 적었다. 고치지 않은 자리의 탭은
+  너비 · 채움까지 원본 그대로이고, `.hwp` 를 HWPX 로 바꿀 때와 새로 넣는 글도 요소로 쓴다. 원본이 글자로 적은 전각 빈칸(U+3000)은 글자로 둔다.
+  (`.hwp` 를 바꾼 HWPX 를 다시 열면 고정폭 빈칸이 이제 U+2007 이 아니라 HWPX 읽개의 U+3000 으로 읽힌다 — 폭 · 줄 나눔은 같다.)
+  셀을 읽은 그대로(또는 몇 줄만 고쳐) 되돌려 써도 줄 나눔이 문단을 둘로 나누지 않는다. / Edited text is saved with `<hp:lineBreak/>` · `<hp:tab …/>` ·
+  `<hp:fwSpace/>` · `<hp:nbSpace/>` elements instead of raw characters; untouched tabs keep their width and leader, and a forced line break in a
+  cell no longer splits its paragraph.
+
 ---
 
 ## [0.0.32] — 2026-12-21

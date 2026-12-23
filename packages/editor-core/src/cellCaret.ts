@@ -177,6 +177,11 @@ export function spliceRuns(runs: RunSpec[], at: number, del: number, insert: str
   return regroupRuns([...chars.slice(0, start), ...[...insert].map((ch) => ({ ch, style: insStyle })), ...chars.slice(end)]);
 }
 
+/** The runs of `[start, end)` with the style each char carries — what a selected range holds. */
+export function sliceRuns(runs: RunSpec[], start: number, end: number): RunSpec[] {
+  return regroupRuns(explodeRuns(runs).slice(Math.max(0, start), Math.max(0, end)));
+}
+
 /** One char of a paragraph/cell text with the run style it carries — the intermediate form every
  *  run-preserving edit works in (splice / range styling). */
 type Ch = { ch: string; style: RunStyle };
@@ -257,6 +262,8 @@ export class CellCaretController {
   private focusVersion = 0;
   /** 마우스 글자 드래그가 현재 셀 문단을 소유하는 동안의 고정 주소. */
   private dragging: Pick<CellCaretAnchor, "section" | "block" | "row" | "col" | "para" | "path"> | null = null;
+  /** #699 — 살아 있는 캐럿 밖에서 누른 드래그의 시작 자리. 끌리기 전에는 아무것도 바꾸지 않는다. */
+  private pressed: CellCaretState["anchor"] | null = null;
   /** 포인터 종료 뒤 늦은 cell hit가 드래그 소유권을 되살리지 못하게 하는 취소 세대. */
   private dragGeneration = 0;
   /** offset → caret rect 메모(현재 주소 한정 — `memoKey` 가 바뀌면 버린다). 범위 하이라이트가 오프셋을
@@ -298,6 +305,7 @@ export class CellCaretController {
     this.focusVersion++;
     this.dragGeneration++;
     this.dragging = null;
+    this.pressed = null;
     this.rectMemo.clear();
     if (this.state) {
       this.state = null;
@@ -391,20 +399,27 @@ export class CellCaretController {
     });
   }
 
-  /** 마우스 텍스트 드래그 시작. 현재 캐럿과 **같은 셀 문단**의 글리프에서 시작할 때만 소유한다. */
+  /** 마우스 텍스트 드래그 시작. 셀 글 위에서 누르면 소유한다(#699 — 캐럿이 없거나 다른 곳에 있어도).
+   *  캐럿과 같은 문단이면 범위를 그 자리로 접고, 아니면 누른 자리만 적어 둔다 — 캐럿은 첫 `dragTo` 에 옮긴다. */
   beginDragAt(page: number, x: number, y: number): Promise<boolean> {
     if (!this.supported) return Promise.resolve(false);
     const generation = ++this.dragGeneration;
     this.dragging = null;
+    this.pressed = null;
     return this.enqueue(async () => {
-      const a = this.state?.anchor;
-      if (!a) return false;
       const hit = (await this.adapter.hitTestCellText!(page, x, y)) ?? null;
-      if (generation !== this.dragGeneration) return false;
-      if (!hit || !sameCellPara(a, hit)) {
-        return false;
-      }
+      if (generation !== this.dragGeneration || !hit) return false;
+      const a = this.state?.anchor;
       const offset = clampOffset(hit.offset, hit.para_len);
+      if (!a || !sameCellPara(a, hit)) {
+        const { row, col } = leafRowCol(hit);
+        if (!this.session.canEdit(cellTarget(hit.section, hit.block, { row, col }, hit.path))) return false;
+        if (isNestedPath(hit.path) && !this.adapter.blockRunsPath) return false; // `clickAt` 과 같은 까닭
+        const path = isNestedPath(hit.path) ? { path: hit.path } : {};
+        this.dragging = { section: hit.section, block: hit.block, row, col, para: hit.para, ...path };
+        this.pressed = { ...this.dragging, offset, selAnchor: offset, paraLen: hit.para_len };
+        return true;
+      }
       this.dragging = {
         section: a.section,
         block: a.block,
@@ -422,11 +437,17 @@ export class CellCaretController {
    *  커밋 주소는 언제나 시작 셀 문단 하나에 머문다(멀티 블록 범위는 v1 밖). */
   dragTo(page: number, x: number, y: number): Promise<boolean> {
     return this.enqueue(async () => {
-      const a = this.state?.anchor;
+      const a = this.pressed ?? this.state?.anchor;
       const d = this.dragging;
       if (!a || !d) return false;
+      if (this.pressed) this.typing.reset();
+      this.pressed = null;
       const hit = (await this.adapter.hitTestCellText!(page, x, y)) ?? null;
-      if (!hit || !sameCellPara(d, hit)) return true; // 소유권은 유지하되 범위는 마지막 유효 오프셋에 클램프
+      if (!hit || !sameCellPara(d, hit)) {
+        // 소유권은 유지하되 범위는 마지막 유효 오프셋에 클램프
+        if (a !== this.state?.anchor) await this.publish(a);
+        return true;
+      }
       await this.publish({ ...a, offset: clampOffset(hit.offset, a.paraLen) }, hit.caret);
       return true;
     });
@@ -436,6 +457,7 @@ export class CellCaretController {
   endDrag(): void {
     this.dragGeneration++;
     this.dragging = null;
+    this.pressed = null;
   }
 
   /** Move the caret by `delta` chars within the current paragraph (arrow keys), clamped to
@@ -503,6 +525,27 @@ export class CellCaretController {
    *  지운다. A caret at the very start of the cell with no range is a graceful no-op (resolves false). */
   deleteBack(): Promise<boolean> {
     return this.enqueue(() => this.splice("", 1));
+  }
+
+  /** 고른 범위의 런(서식 포함). 범위가 없으면 null. 읽기 전용. */
+  readRange(): Promise<RunSpec[] | null> {
+    return this.enqueue(async () => {
+      const a = this.state?.anchor;
+      if (!a || !this.supported) return null;
+      const { start, end } = selRange(a.selAnchor, a.offset);
+      const runs = end > start ? await this.readRuns(a) : null;
+      if (!runs) return null;
+      const joined = runsText(runs);
+      return sliceRuns(runs, cellGlobalOffset(joined, a.para, start), cellGlobalOffset(joined, a.para, end));
+    });
+  }
+
+  /** 고른 범위를 지운다(undo 하나). 범위가 없으면 아무것도 지우지 않고 false — Backspace 와 다른 점이다. */
+  deleteRange(): Promise<boolean> {
+    return this.enqueue(async () => {
+      const a = this.state?.anchor;
+      return !!a && a.selAnchor !== a.offset && this.splice("", 0);
+    });
   }
 
   /** ⌘B/⌘I 등 — 선택 **범위에만** 굵게/기울임/밑줄/취소선을 토글한다(범위 전체가 이미 켜져 있으면 끈다).

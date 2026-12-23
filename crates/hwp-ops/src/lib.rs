@@ -7,6 +7,7 @@
 
 use hwp_model::prelude::*;
 
+mod cell_text;
 /// FIND / REPLACE engine: pure `find_matches` over the doc model + replace-op builders that the
 /// caller hands to [`EditSession::do_ops`] (replace-all = one undo unit). See [`find`].
 pub mod find;
@@ -202,6 +203,33 @@ pub enum Op {
         width: HwpUnit,
         height: HwpUnit,
     },
+    /// [`Op::InsertTableAt`] inside a table cell: `path` reaches the cell (as in [`Op::DeleteNestedBlock`]),
+    /// `index` is a block index in it (`== len` appends). The table takes the cell's inner width and the
+    /// char shape of the cell's own text; everything already in the cell stays as it is (#695).
+    InsertTableInCell {
+        section: usize,
+        path: Vec<CellStep>,
+        index: usize,
+        rows: Vec<Vec<CellSpec>>,
+        opts: TableInsertOpts,
+    },
+    /// [`Op::InsertImageAt`] inside a table cell — addressed like [`Op::InsertTableInCell`].
+    InsertImageInCell {
+        section: usize,
+        path: Vec<CellStep>,
+        index: usize,
+        bytes: Vec<u8>,
+        kind: String,
+        width: HwpUnit,
+        height: HwpUnit,
+    },
+    /// [`Op::SetParagraphShape`] for block `para` of the cell `path` reaches (#490).
+    SetCellParagraphShape {
+        section: usize,
+        path: Vec<CellStep>,
+        para: usize,
+        patch: ParaShapePatch,
+    },
     /// Insert an AI-GENERATED data chart (bar/pie/line) at block `index` (issue 062-follow). The
     /// [`ChartSpec`] (type + categories + series, optional title/size) is drawn to a `<g>`-embeddable
     /// SVG fragment ([`chart_gen`]) and stored as a fresh paragraph holding an `Inline::Chart` — the
@@ -217,6 +245,30 @@ pub enum Op {
     DeleteBlock {
         section: usize,
         index: usize,
+    },
+    /// Move the picture that block `from` holds to block `to` (a slot over the current list, as in
+    /// [`Op::MoveBlock`]) at the given size. The picture keeps its original markup — crop, effects, placement —
+    /// and its paragraph's shape (#697). Refused when the paragraph holds anything else.
+    MoveImage {
+        section: usize,
+        from: usize,
+        to: usize,
+        width: HwpUnit,
+        height: HwpUnit,
+    },
+    /// Give a section one page number — in place of the one it has — or take it away (`number: None`) (#701).
+    SetPageNumber {
+        section: usize,
+        number: Option<PageNumberSpec>,
+    },
+    /// Give a section a header or footer, in place of the same one it has, or take it away (`runs` empty)
+    /// (#701). `apply: None` (only when taking away) = every one of that kind.
+    SetHeaderFooter {
+        section: usize,
+        kind: DecoKind,
+        apply: Option<ApplyPage>,
+        runs: Vec<RunSpec>,
+        align: HorizontalAlign,
     },
     /// Delete one block inside a nested table's PARENT CELL, addressed by its descending CellPath.
     /// This is the nested structural twin of `DeleteBlock`: the outer section/table remains intact and
@@ -272,6 +324,26 @@ pub enum Op {
         section: usize,
         path: Vec<CellStep>,
         runs: Vec<RunSpec>,
+    },
+    /// #690 — take the markers of the fields in `kinds` out of the cell at `path`; the text inside them stays,
+    /// as plain text. Text boxes in the cell are left alone. Nothing of that kind there = no change.
+    UnwrapCellFields {
+        section: usize,
+        path: Vec<CellStep>,
+        kinds: Vec<CellField>,
+    },
+    /// #692 — replace `len` characters at `start` of line `para` of the cell at `path` with `text`, in the
+    /// format of the first replaced character. Lines count as the cell caret counts them: a paragraph end
+    /// and a forced line break both end one. Every other run and every element of the paragraph stays;
+    /// refused (`invalid target: …`) when something visible sits between the replaced characters. ONE undo
+    /// unit. Emitted by [`find::replace_all_ops`].
+    ReplaceCellText {
+        section: usize,
+        path: Vec<CellStep>,
+        para: usize,
+        start: usize,
+        len: usize,
+        text: String,
     },
     /// Insert one or more BODY rows into the EXISTING `index`-th table at logical row `at`
     /// (`at == t.rows` appends). Existing cells at row >= `at` shift down by `rows.len()`; the new
@@ -461,6 +533,28 @@ pub struct CellStep {
     pub col: usize,
 }
 
+/// A kind of field a cell write can take apart ([`Op::UnwrapCellFields`]).
+#[cfg_attr(feature = "intent-schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CellField {
+    // (Plain comments: a doc comment per variant turns the JSON schema's `enum` into a `oneOf`.)
+    // A link: new text written into it would lead to the old address.
+    Hyperlink,
+    // A table formula: a value written into it is a result 한/글 may compute again.
+    Formula,
+}
+
+impl CellField {
+    /// OWPML `<hp:fieldBegin type>`.
+    fn token(self) -> &'static str {
+        match self {
+            CellField::Hyperlink => "HYPERLINK",
+            CellField::Formula => "FORMULA",
+        }
+    }
+}
+
 /// #483 — a top-level block address `(section, block)` on the wire (`InsertParagraphAt.para_like`).
 /// `deny_unknown_fields` like every other nested wire spec.
 #[cfg_attr(feature = "intent-schema", derive(schemars::JsonSchema))]
@@ -529,6 +623,17 @@ impl Default for CellSpec {
             shade: None,
         }
     }
+}
+
+/// The page number [`Op::SetPageNumber`] puts on a section's pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PageNumberSpec {
+    pub position: PageNumberPosition,
+    pub format: PageNumberFormat,
+    /// The character on both sides of the number (「- 1 -」).
+    pub dash: Option<char>,
+    /// The number of the section's first page; `None` keeps counting as the section does now.
+    pub start: Option<std::num::NonZeroU16>,
 }
 
 /// Optional presentation of an `InsertTableAt` table (A-3). Every field is optional; `{}` keeps the
@@ -971,6 +1076,31 @@ fn intern_derived_para_shape(doc: &mut SemanticDoc, base: usize, patch: ParaShap
     i
 }
 
+/// Validate a paragraph-shape patch BEFORE touching the doc (an empty/zero patch is an honest refusal).
+fn check_shape_patch(patch: &ParaShapePatch) -> Result<()> {
+    if patch.is_empty() {
+        return Err(Error::Other(
+            "invalid intent: SetParagraphShape needs at least one field to change".into(),
+        ));
+    }
+    if patch.line_spacing_pct == Some(0) {
+        return Err(Error::Other(
+            "invalid intent: SetParagraphShape line_spacing_pct must be ≥ 1".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Paragraph shape `cur` with `patch` on it. A second edit of an already-derived shape overlays onto the
+/// SAME original base.
+fn patched_para_shape(doc: &mut SemanticDoc, cur: usize, patch: &ParaShapePatch) -> usize {
+    let (base, patch) = match doc.para_shape_derived.get(&cur) {
+        Some(d) => (d.base, d.patch.overlay(patch)),
+        None => (cur, patch.clone()),
+    };
+    intern_derived_para_shape(doc, base, patch)
+}
+
 /// #483 — the `para_shapes` index of the top-level paragraph `(section, block)`. A block that is not
 /// a paragraph is an `invalid target` (the wasm lane maps the prefix to its error code).
 fn para_shape_of(doc: &SemanticDoc, section: usize, block: usize, verb: &str) -> Result<usize> {
@@ -1040,9 +1170,18 @@ fn neighbour_shapes(
     section: usize,
     at: usize,
 ) -> (Option<usize>, Option<usize>) {
-    let Some(sec) = doc.sections.get(section) else {
-        return (None, None);
-    };
+    match doc.sections.get(section) {
+        Some(sec) => neighbour_shapes_in(doc, &sec.blocks, at),
+        None => (None, None),
+    }
+}
+
+/// [`neighbour_shapes`] over any block list — a section's or a cell's.
+fn neighbour_shapes_in(
+    doc: &SemanticDoc,
+    blocks: &[Block],
+    at: usize,
+) -> (Option<usize>, Option<usize>) {
     let text_bearing = |p: &Paragraph| -> bool {
         !p.is_table_anchor
             && p.runs.iter().any(|r| {
@@ -1054,12 +1193,12 @@ fn neighbour_shapes(
             })
     };
     // The candidate blocks, nearest-first: backward from `at - 1`, then forward from `at`.
-    let order = (0..at.min(sec.blocks.len()))
+    let order = (0..at.min(blocks.len()))
         .rev()
-        .chain(at.min(sec.blocks.len())..sec.blocks.len());
+        .chain(at.min(blocks.len())..blocks.len());
     let mut fallback: Option<&Paragraph> = None;
     for bi in order {
-        let Block::Paragraph(p) = &sec.blocks[bi] else {
+        let Block::Paragraph(p) = &blocks[bi] else {
             continue;
         };
         if text_bearing(p) {
@@ -1251,7 +1390,24 @@ fn delete_nested_block(
             cell.blocks.len()
         )));
     }
-    cell.blocks.remove(index);
+    let removed = cell.blocks.remove(index);
+    // A new table's holder is not a line of its own ([`new_table_host`]): it goes with the table.
+    if matches!(&removed, Block::Table(t) if t.src_span.is_none())
+        && matches!(cell.blocks.get(index), Some(Block::Paragraph(p))
+            if p.is_table_anchor && p.cell_source.is_none())
+    {
+        cell.blocks.remove(index);
+    }
+    // Without the table it was left for, the holder is a blank line like any other (#709).
+    let holds_table = matches!(
+        index.checked_sub(1).and_then(|i| cell.blocks.get(i)),
+        Some(Block::Table(_))
+    );
+    if let Some(Block::Paragraph(p)) = cell.blocks.get_mut(index) {
+        if matches!(removed, Block::Table(_)) && !holds_table && cell_text::is_table_host(p) {
+            p.not_a_line = false;
+        }
+    }
     // Mark only `content_edited` (not `cell.dirty`) so `patch_cell_xml` rebuilds the subList
     // without repointing a shaded host cell's original `borderFillIDRef` to a synthesized fill.
     cell.content_edited = true;
@@ -1411,10 +1567,71 @@ fn template_of_cell(c: &Cell) -> Option<(usize, usize)> {
     c.src_span.or(c.template_span)
 }
 
-/// An empty body paragraph carrying a template cell's first char/para shape (typing inherits the look).
-fn empty_cell_body(template: &Cell) -> Vec<Block> {
-    let (cs, ps) = template
-        .blocks
+/// Give fresh cells the look of the row they are made from: each takes the margins, lines, fill, 제목 셀 flag
+/// and text shapes of the cell covering its column on row `tpl` of table `index`; what the spec itself says
+/// (text, shade, bold) stays. The saved file copies that cell too (`Cell::template_span`), so what is drawn now
+/// is what reopens (#696).
+fn borrow_row_look(
+    doc: &mut SemanticDoc,
+    section: usize,
+    index: usize,
+    tpl: usize,
+    cells: &mut [Cell],
+) {
+    let Some(Block::Table(t)) = doc.sections.get(section).and_then(|s| s.blocks.get(index)) else {
+        return;
+    };
+    let looks: Vec<Option<Cell>> = cells
+        .iter()
+        .map(|c| {
+            let t = t.edit_target();
+            t.cells.iter().find(|l| cell_covers(l, tpl, c.col)).cloned()
+        })
+        .collect();
+    for (c, look) in cells.iter_mut().zip(looks) {
+        let Some(look) = look else { continue };
+        let (plain, para_shape) = first_cell_shapes(&look);
+        for b in &mut c.blocks {
+            let Block::Paragraph(p) = b else { continue };
+            p.para_shape = para_shape;
+            for r in &mut p.runs {
+                let bold = doc.char_shapes.get(r.char_shape).is_some_and(|s| s.bold);
+                r.char_shape = match doc.char_shapes.get(plain) {
+                    Some(s) if bold && !s.bold => {
+                        let shape = CharShape {
+                            bold: true,
+                            ..s.clone()
+                        };
+                        let root = char_shape_root(doc, plain);
+                        intern_derived_char_shape(doc, shape, root)
+                    }
+                    _ => plain,
+                };
+            }
+        }
+        *c = Cell {
+            row: c.row,
+            col: c.col,
+            row_span: c.row_span,
+            col_span: c.col_span,
+            blocks: std::mem::take(&mut c.blocks),
+            shade_color: c.shade_color.or(look.shade_color),
+            template_span: template_of_cell(&look),
+            src_span: None,
+            width: None,
+            source_page_segments: 0,
+            stored_line_extent: None,
+            height_delta: 0,
+            content_edited: false,
+            dirty: Dirty(true),
+            ..look
+        };
+    }
+}
+
+/// The char and paragraph shape a cell's text starts with.
+fn first_cell_shapes(cell: &Cell) -> (usize, usize) {
+    cell.blocks
         .iter()
         .find_map(|b| match b {
             Block::Paragraph(p) => Some((
@@ -1423,7 +1640,12 @@ fn empty_cell_body(template: &Cell) -> Vec<Block> {
             )),
             _ => None,
         })
-        .unwrap_or((0, 0));
+        .unwrap_or((0, 0))
+}
+
+/// An empty body paragraph carrying a template cell's first char/para shape (typing inherits the look).
+fn empty_cell_body(template: &Cell) -> Vec<Block> {
+    let (cs, ps) = first_cell_shapes(template);
     vec![Block::Paragraph(Paragraph {
         runs: vec![Run {
             char_shape: cs,
@@ -1788,12 +2010,7 @@ fn set_cell_runs_by_path(
     let (base_idx, orig_para_shapes): (Option<usize>, Vec<usize>) =
         match resolve_cell(doc, section, path) {
             Some(cell) => {
-                let paras = || {
-                    cell.blocks.iter().filter_map(|b| match b {
-                        Block::Paragraph(p) => Some(p),
-                        _ => None,
-                    })
-                };
+                let paras = || cell.lines().map(|(_, p)| p);
                 let first = paras().find_map(|p| p.runs.first().map(|r| r.char_shape));
                 let text = paras().find_map(|p| first_text_run_shape(doc, &p.runs));
                 (text.or(first), paras().map(|p| p.para_shape).collect())
@@ -1835,54 +2052,28 @@ fn set_cell_runs_by_path(
             }
         }
     }
-    let rebuilt: Vec<Block> = paras
-        .into_iter()
-        .enumerate()
-        .map(|(i, group)| {
-            let runs = if group.is_empty() {
-                vec![Run {
-                    char_shape: empty_shape,
-                    content: vec![Inline::Text(String::new())],
-                    ..Default::default()
-                }]
-            } else {
-                group
-                    .into_iter()
-                    .map(|(char_shape, text)| Run {
-                        char_shape,
-                        content: vec![Inline::Text(text)],
-                        ..Default::default()
-                    })
-                    .collect()
-            };
-            Block::Paragraph(Paragraph {
-                runs,
-                para_shape: para_shape_for(i),
-                dirty: Dirty(true),
-                ..Default::default()
-            })
-        })
-        .collect();
+    // #690 — a cell that holds more than lines of text (a picture, a field, a forced line break, …): line
+    // the new text up with the old so that everything beside it stays, or refuse.
+    let rewritten = match resolve_cell(doc, section, path) {
+        Some(cell) => cell_text::rewrite_cell(cell, &paras, empty_shape, para_shape_for)?,
+        None => None,
+    };
     // Mutable walk to the LEAF cell → NON-DESTRUCTIVE splice: replace only the PARAGRAPH slots (in order)
     // with the rebuilt paragraphs, leaving any `Block::Table` (a nested table) + every other non-paragraph
     // block intact and in place. For a paragraph-only cell this is the byte-identical block list the
     // wholesale replace produced (before == after — gate/pagination unaffected).
     let cell = resolve_cell_mut(doc, section, path)
         .ok_or_else(|| Error::Other(format!("SetTableCell: no active cell at path {path:?}")))?;
-    let mut rebuilt = rebuilt.into_iter();
-    let mut new_blocks: Vec<Block> = Vec::with_capacity(cell.blocks.len());
-    for b in std::mem::take(&mut cell.blocks) {
-        match b {
-            Block::Paragraph(_) => {
-                if let Some(p) = rebuilt.next() {
-                    new_blocks.push(p);
-                }
-            }
-            other => new_blocks.push(other),
-        }
-    }
-    new_blocks.extend(rebuilt);
-    cell.blocks = new_blocks;
+    cell.blocks = match rewritten {
+        Some(blocks) => blocks,
+        None => cell_text::replace_lines(
+            std::mem::take(&mut cell.blocks),
+            &paras,
+            empty_shape,
+            para_shape_for,
+        ),
+    };
+    host_new_tables(&mut cell.blocks);
     cell.dirty.mark();
     // Mark the section + top-level table dirty (layout/cache invalidation) — the leaf walk consumed the
     // intermediate handles.
@@ -1906,7 +2097,9 @@ fn is_formattable_para(p: &Paragraph) -> bool {
         .runs
         .iter()
         .any(|r| r.content.iter().any(|i| !matches!(i, Inline::Text(_))));
-    simple && !has_nontext
+    // #690 — text of a text box (or caption) inside a cell rides in its element's own bytes.
+    let nested = p.cell_source.as_ref().is_some_and(|s| s.nested);
+    simple && !has_nontext && !nested
 }
 
 /// Resolve the FORMATTABLE paragraphs an [`Op::SetCharFmt`] targets: the block's own paragraph
@@ -2316,6 +2509,58 @@ fn delete_run_range(runs: &mut Vec<Run>, ri0: usize, b0: usize, ri1: usize, b1: 
     runs.drain(ri0 + 1..ri1); // drop the fully-covered middle runs
 }
 
+/// Whether the writer can give the first picture of body block `index` another size. A picture of a grouped object
+/// (`<hp:container>`) states none of its own — it is drawn by the group's matrix — so the edit would show on
+/// screen and be gone from the file (#706). A picture an edit put there is always written whole.
+fn picture_size_is_saved(sec: &Section, index: usize) -> bool {
+    let Some(Block::Paragraph(p)) = sec.blocks.get(index) else {
+        return true; // refused as what it is
+    };
+    let images: Vec<&ImageRef> = (p.runs.iter().flat_map(|r| &r.content))
+        .filter_map(|i| match i {
+            Inline::Image(im) => Some(im),
+            _ => None,
+        })
+        .collect();
+    let source = p.source.as_ref().map(|s| s.span);
+    let xml = source
+        .and_then(|(a, b)| std::str::from_utf8(sec.provenance.raw.as_deref()?.get(a..b)?).ok());
+    let (Some(first), Some(xml)) = (images.first(), xml) else {
+        return true;
+    };
+    let pics: Vec<&str> = (xml.split("<hp:pic ").skip(1))
+        .filter_map(|rest| rest.split_once("</hp:pic>").map(|(pic, _)| pic))
+        .collect();
+    let name = format!("binaryItemIDRef=\"{}\"", first.bin_ref);
+    let own = if pics.len() == images.len() {
+        pics.first().copied()
+    } else {
+        pics.into_iter().find(|pic| pic.contains(&name))
+    };
+    own.is_none_or(|pic| pic.contains("<hp:sz "))
+}
+
+/// The body paragraph `at` was given other text or another shape. When a table hangs in its line, the line 한/글
+/// stored for it goes from the file with the edit, and the reader then works the gap under the table out from
+/// the paragraph — so does the document in memory (#705). With text in it the paragraph is no bare holder.
+fn host_line_edited(blocks: &mut [Block], at: usize) {
+    let (before, rest) = blocks.split_at_mut(at.min(blocks.len()));
+    let Some(Block::Paragraph(p)) = rest
+        .first_mut()
+        .filter(|b| matches!(b, Block::Paragraph(p) if p.is_table_anchor))
+    else {
+        return;
+    };
+    p.is_table_anchor = p.runs.iter().all(|r| run_text(r).trim().is_empty());
+    for block in before.iter_mut().rev() {
+        let Block::Table(t) = block else { break };
+        if t.src_span.is_some() && t.in_host_line {
+            t.host_line_stored = false;
+            t.source_anchor_spacing_after = 0;
+        }
+    }
+}
+
 /// Apply an op to the document, marking touched nodes dirty (drives dirty-only export).
 /// MVP: `AppendParagraph` (round-trip-safe append). Other ops land as the editor grows.
 ///
@@ -2656,24 +2901,9 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
             })
         }
         Op::SetParagraphShape { section, block, patch } => {
-            // Validate everything BEFORE touching the doc (an empty/zero patch is an honest refusal).
-            if patch.is_empty() {
-                return Err(Error::Other(
-                    "invalid intent: SetParagraphShape needs at least one field to change".into(),
-                ));
-            }
-            if patch.line_spacing_pct == Some(0) {
-                return Err(Error::Other(
-                    "invalid intent: SetParagraphShape line_spacing_pct must be ≥ 1".into(),
-                ));
-            }
+            check_shape_patch(patch)?;
             let cur = para_shape_of(doc, *section, *block, "SetParagraphShape")?;
-            // A second edit of an already-derived paragraph overlays onto the SAME original base.
-            let (base, patch) = match doc.para_shape_derived.get(&cur) {
-                Some(d) => (d.base, d.patch.overlay(patch)),
-                None => (cur, patch.clone()),
-            };
-            let idx = intern_derived_para_shape(doc, base, patch);
+            let idx = patched_para_shape(doc, cur, patch);
             let sec = section_mut(doc, *section)?;
             if let Some(Block::Paragraph(p)) = sec.blocks.get_mut(*block) {
                 // An untouched paragraph: record that only its open tag changes, so export keeps the
@@ -2687,6 +2917,9 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
                 }
                 p.para_shape = idx;
                 p.dirty.mark();
+            }
+            if patch.align.is_some() || patch.line_spacing_pct.is_some() {
+                host_line_edited(&mut sec.blocks, *block);
             }
             sec.dirty.mark();
             Ok(())
@@ -2803,68 +3036,73 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
             Ok(())
         }
         Op::InsertTableAt { section, index, rows, opts } => {
-            // Validate everything BEFORE touching the doc — a bad option is an honest no-op error.
-            let edge = opts.border.as_ref().map(TableBorderSpec::to_edge).transpose()?;
             let text_w = section_text_width(doc, *section)?;
-            block_insert_index(section_ref(doc, *section)?, *index)?;
-            let body = body_cell_shapes(doc, *section, *index);
-            let cell_para = cell_para_shape(doc, *section, *index);
-            let mut table = build_rich_table(doc, rows, body, text_w)?;
-            set_cell_para_shape(&mut table.cells, cell_para);
-            table.holder_para_shape = Some(holder_para_shape(doc));
-            table.treat_as_char = opts.treat_as_char;
-            // 글자처럼 취급 표는 다시 열면 호스트 줄에 실린 표(저장 줄 없음)로 읽힌다 — 메모리도 같게.
-            if opts.treat_as_char != Some(false) {
-                table.in_host_line = true;
-            }
-            if let Some(ratios) = &opts.col_widths {
-                table.col_widths = scale_col_widths(ratios, table.cols, text_w)?;
-            }
-            if let Some(edge) = edge {
-                table.borders = [Some(edge); 4];
-                for c in &mut table.cells {
-                    c.borders = [Some(edge); 4];
-                }
-            }
-            match opts.header_row {
-                Some(false) => table.repeat_header_off = true,
-                // The export has always written `repeatHeader="1"` + a header first row for a new
-                // table; the render now agrees (the row repeats on continuation pages).
-                _ => table.repeat_first_row = true,
-            }
+            let at = block_insert_index(section_ref(doc, *section)?, *index)?;
+            let body = body_cell_shapes(doc, *section, at);
+            let table = inserted_table(doc, *section, at, rows, opts, body, text_w)?;
             let sec = section_mut(doc, *section)?;
-            let at = block_insert_index(sec, *index)?;
             sec.blocks.insert(at, Block::Table(table));
             sec.dirty.mark();
             Ok(())
         }
         Op::InsertImageAt { section, index, bytes, kind, width, height } => {
-            if bytes.is_empty() {
-                return Err(Error::Other("InsertImageAt: image bytes are empty".into()));
-            }
-            // A stable, collision-free bin_ref: the next free "imgN" not already in the store.
-            let bin_ref = {
-                let mut n = doc.bin_data.len() + 1;
-                while doc.bin_data.iter().any(|b| b.bin_ref == format!("img{n}")) {
-                    n += 1;
-                }
-                format!("img{n}")
-            };
-            doc.bin_data.push(BinData { bin_ref: bin_ref.clone(), bytes: bytes.clone(), kind: kind.clone() });
-            let plain = intern_char_shape(doc, CharShape::default());
+            let at = block_insert_index(section_ref(doc, *section)?, *index)?;
+            let body = body_cell_shapes(doc, *section, at);
+            let picture = inserted_picture(doc, bytes, kind, *width, *height, body)?;
             let sec = section_mut(doc, *section)?;
-            let at = block_insert_index(sec, *index)?;
-            sec.blocks.insert(at, Block::Paragraph(Paragraph {
-                runs: vec![Run {
-                    char_shape: plain,
-                    content: vec![Inline::Image(ImageRef { bin_ref, width: *width, height: *height, ..Default::default() })],
-                    ..Default::default()
-                }],
-                dirty: Dirty(true),
-                ..Default::default()
-            }));
+            sec.blocks.insert(at, picture);
             sec.dirty.mark();
             Ok(())
+        }
+        Op::InsertTableInCell { section, path, index, rows, opts } => {
+            const VERB: &str = "InsertTableInCell";
+            let at = cell_insert_index(doc, *section, path, *index, VERB)?;
+            let width = cell_inner_width(doc, *section, path)?;
+            let body = cell_insert_shapes(doc, *section, path, at);
+            let mut table = inserted_table(doc, *section, path[0].block, rows, opts, body, width)?;
+            table.in_host_line = false; // a mark of top-level tables only
+            let host = new_table_host(&table);
+            insert_in_cell(doc, *section, path, at, vec![Block::Table(table), host], VERB)
+        }
+        Op::InsertImageInCell { section, path, index, bytes, kind, width, height } => {
+            const VERB: &str = "InsertImageInCell";
+            let at = cell_insert_index(doc, *section, path, *index, VERB)?;
+            let body = cell_insert_shapes(doc, *section, path, at);
+            let picture = inserted_picture(doc, bytes, kind, *width, *height, body)?;
+            insert_in_cell(doc, *section, path, at, vec![picture], VERB)
+        }
+        Op::SetCellParagraphShape { section, path, para, patch } => {
+            const VERB: &str = "SetParagraphShape";
+            check_shape_patch(patch)?;
+            let cell = resolve_cell(doc, *section, path)
+                .ok_or_else(|| Error::Other(format!("{VERB}: cell path out of range")))?;
+            let cur = match cell.blocks.get(*para) {
+                Some(Block::Paragraph(p)) if p.cell_source.as_ref().is_some_and(|s| s.nested) => {
+                    return Err(Error::Other(format!(
+                        "invalid target: {VERB}: block {para} of the cell is text inside a text box or a caption"
+                    )))
+                }
+                Some(Block::Paragraph(p)) => p.para_shape,
+                Some(Block::Table(_)) => {
+                    return Err(Error::Other(format!(
+                        "invalid target: {VERB}: block {para} of the cell is not a paragraph"
+                    )))
+                }
+                None => {
+                    return Err(Error::Other(format!(
+                        "{VERB}: block {para} out of range (cell has {} blocks)",
+                        cell.blocks.len()
+                    )))
+                }
+            };
+            let idx = patched_para_shape(doc, cur, patch);
+            let cell = resolve_cell_mut(doc, *section, path)
+                .ok_or_else(|| Error::Other(format!("{VERB}: cell path out of range")))?;
+            if let Some(Block::Paragraph(p)) = cell.blocks.get_mut(*para) {
+                p.para_shape = idx;
+                p.dirty.mark();
+            }
+            insert_in_cell(doc, *section, path, 0, Vec::new(), VERB)
         }
         Op::InsertChartAt { section, index, chart } => {
             // Validate + draw the chart to a ChartRef (empty bin_ref + precomputed SVG) BEFORE touching
@@ -2915,6 +3153,13 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
             sec.dirty.mark();
             Ok(())
         }
+        Op::MoveImage { section, from, to, width, height } => {
+            move_image(doc, *section, *from, *to, (*width, *height))
+        }
+        Op::SetPageNumber { section, number } => set_page_number(doc, *section, *number),
+        Op::SetHeaderFooter { section, kind, apply, runs, align } => {
+            set_header_footer(doc, *section, *kind, *apply, runs, *align)
+        }
         Op::DeleteNestedBlock { section, path, index } => {
             delete_nested_block(doc, *section, path, *index)
         }
@@ -2949,6 +3194,12 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
                 )));
             }
             let sec = section_mut(doc, *section)?;
+            if !picture_size_is_saved(sec, *index) {
+                return Err(Error::Other(format!(
+                    "invalid target: SetImageSize: the picture of block {index} is part of a grouped object, whose \
+                     size cannot be changed picture by picture"
+                )));
+            }
             let block = sec.blocks.get_mut(*index).ok_or_else(|| {
                 Error::Other(format!("SetImageSize: block index {index} out of range"))
             })?;
@@ -3030,13 +3281,37 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
             // the SAME non-destructive logic as SetTableCell (a length-1 path is identical to it).
             set_cell_runs_by_path(doc, *section, path, runs)
         }
+        Op::UnwrapCellFields { section, path, kinds } => {
+            let cell = resolve_cell_mut(doc, *section, path).ok_or_else(|| {
+                Error::Other(format!(
+                    "invalid target: UnwrapCellFields: no active cell at path {path:?}"
+                ))
+            })?;
+            if cell_text::unwrap_fields(cell, kinds) {
+                section_mut(doc, *section)?.dirty.mark();
+            }
+            Ok(())
+        }
+        Op::ReplaceCellText { section, path, para, start, len, text } => {
+            let (p, from) = resolve_cell_mut(doc, *section, path)
+                .and_then(|cell| cell_text::line_in_mut(cell, *para))
+                .ok_or_else(|| {
+                    Error::Other(format!(
+                        "invalid target: ReplaceCellText: no line {para} in a cell at path {path:?}"
+                    ))
+                })?;
+            cell_text::replace_text(p, from + start, *len, &sanitize_text(text))?;
+            section_mut(doc, *section)?.dirty.mark();
+            Ok(())
+        }
         Op::TableInsertRows { section, index, at, rows } => {
             if rows.is_empty() {
                 return Err(Error::Other("TableInsertRows: no rows to insert".into()));
             }
             // Build the new cells (interning shades/shapes) BEFORE the mutable table borrow.
             let text_w = section_text_width(doc, *section)?;
-            let new_cells = build_rich_table(doc, rows, None, text_w)?.cells;
+            let mut new_cells = build_rich_table(doc, rows, None, text_w)?.cells;
+            borrow_row_look(doc, *section, *index, at.saturating_sub(1), &mut new_cells);
             let n = rows.len();
             let at = *at;
             let sec = section_mut(doc, *section)?;
@@ -3054,20 +3329,10 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
                 )));
             }
             // #457 — the template row (the row above; row 0 at the top) lends each new cell the look
-            // of the cell over it and its height slot. Read on the PRE-edit grid. The 제목 셀 flag
-            // (`Cell::header`) rides along — the structural re-emit copies the template's `<hp:tc>`
-            // (its `header` too), and the empty-row clones (`TableAppendEmptyRow`) carry it the same way.
+            // of the cell over it ([`borrow_row_look`]) and its height slot. Read on the PRE-edit grid.
             let tpl = at.saturating_sub(1);
             let row_h = row_slot(t, tpl);
             let grow = row_h * n as i64;
-            let looks: Vec<(Option<(usize, usize)>, bool)> = (0..t.cols)
-                .map(|col| {
-                    t.cells
-                        .iter()
-                        .find(|c| cell_covers(c, tpl, col))
-                        .map_or((None, false), |c| (template_of_cell(c), c.header))
-                })
-                .collect();
             // Shift every existing cell at or below the insertion row down by N; a vertical merge
             // CROSSING the insertion row extends over the new rows (it used to keep its span and
             // overlap them).
@@ -3091,11 +3356,10 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
                     continue;
                 }
                 c.row += at;
-                let (look, header) = looks.get(c.col).copied().unwrap_or((None, false));
-                c.template_span = look;
-                c.header = header;
                 t.cells.push(c);
             }
+            // In grid order, as the file lists them (and a reopened document draws them).
+            t.cells.sort_by_key(|c| (c.row, c.col));
             insert_height_slots(t, at, tpl, n);
             t.rows += n;
             t.height_delta += grow;
@@ -3186,6 +3450,7 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
             let new = vec![Run { char_shape: cs, content: vec![Inline::Text(text.clone())], ..Default::default() }];
             splice_text_window(p, lo, hi, new);
             p.dirty.mark();
+            host_line_edited(&mut sec.blocks, *block);
             sec.dirty.mark();
             Ok(())
         }
@@ -3250,6 +3515,7 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
             };
             splice_text_window(p, lo, hi, new);
             p.dirty.mark();
+            host_line_edited(&mut sec.blocks, *block);
             sec.dirty.mark();
             Ok(())
         }
@@ -3459,7 +3725,8 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
                         sh.fonts = Vec::new(); // let font_family apply to all scripts (it loses to per-script `fonts`)
                     }
                 }
-                let new = intern_char_shape(doc, sh);
+                let root = char_shape_root(doc, old);
+                let new = intern_derived_char_shape(doc, sh, root);
                 remap.push((old, new));
             }
             // 3) Reassign the target runs (mutable scan).
@@ -3517,7 +3784,8 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
                 let mut sh = doc.char_shapes.get(old).cloned().unwrap_or_default();
                 if let Some(b) = bold { sh.bold = *b; }
                 if let Some(i) = italic { sh.italic = *i; }
-                let new = intern_char_shape(doc, sh);
+                let root = char_shape_root(doc, old);
+                let new = intern_derived_char_shape(doc, sh, root);
                 remap.push((old, new));
             }
             // Pass C: reassign the spanned runs [lo, hi) (the split persisted, so indices still hold).
@@ -3615,7 +3883,8 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
                         sh.fonts = Vec::new();
                     }
                 }
-                cs_remap.push((old, intern_char_shape(doc, sh)));
+                let root = char_shape_root(doc, old);
+                cs_remap.push((old, intern_derived_char_shape(doc, sh, root)));
             }
             let mut ps_remap: Vec<(usize, usize)> = Vec::with_capacity(distinct_ps.len());
             for &old in &distinct_ps {
@@ -3772,7 +4041,13 @@ fn scale_col_widths(ratios: &[f64], cols: usize, text_w: i32) -> Result<Vec<HwpU
 /// text to inherit from (then the engine default shape, as before).
 fn body_cell_shapes(doc: &mut SemanticDoc, section: usize, at: usize) -> Option<(usize, usize)> {
     let (nb_char, _) = neighbour_shapes(doc, section, at);
-    let idx = nb_char?;
+    // A document that is all tables has no text beside the insert — its cells' text is what there is.
+    let idx = nb_char.or_else(|| first_cell_text_shape(doc))?;
+    plain_and_bold(doc, idx)
+}
+
+/// Char shape `idx` without its emphasis or its color, and the same in bold.
+fn plain_and_bold(doc: &mut SemanticDoc, idx: usize) -> Option<(usize, usize)> {
     let shape = doc.char_shapes.get(idx)?.clone();
     let plain_shape = CharShape {
         bold: false,
@@ -3784,17 +4059,20 @@ fn body_cell_shapes(doc: &mut SemanticDoc, section: usize, at: usize) -> Option<
         ..shape.clone()
     };
     // Unchanged → keep the pool index itself (the export then references the original charPr id).
+    // Otherwise derived from it, so the file keeps what the model does not name (자간 · 장평 of the original).
+    let root = char_shape_root(doc, idx);
     let plain = if plain_shape == shape {
         idx
     } else {
-        intern_char_shape(doc, plain_shape.clone())
+        intern_derived_char_shape(doc, plain_shape.clone(), root)
     };
-    let bold = intern_char_shape(
+    let bold = intern_derived_char_shape(
         doc,
         CharShape {
             bold: true,
             ..plain_shape
         },
+        root,
     );
     Some((plain, bold))
 }
@@ -3938,6 +4216,128 @@ fn set_cell_para_shape(cells: &mut [Cell], para_shape: usize) {
     }
 }
 
+/// The line a new table is drawn with when the insert names none: the document's own first table's (its
+/// outline), as the HWPX writer has always given new tables — or a thin solid one when there is no table
+/// to follow or that one shows no line at all.
+fn new_table_edges(doc: &SemanticDoc) -> [Option<CellEdge>; 4] {
+    fn first(blocks: &[Block]) -> Option<&Table> {
+        blocks.iter().find_map(|b| match b {
+            Block::Table(t) => Some(t),
+            Block::Paragraph(_) => None,
+        })
+    }
+    let visible = |e: &Option<CellEdge>| e.is_some_and(|e| e.style != LineStyle::None);
+    doc.sections
+        .iter()
+        .find_map(|s| first(&s.blocks))
+        .map(|t| t.borders)
+        .filter(|b| b.iter().any(visible))
+        .unwrap_or_else(|| {
+            let thin = TableBorderSpec::default().to_edge().ok();
+            [thin; 4]
+        })
+}
+
+/// A new table for `at` (section, block) — the body and the cell insert share it. Everything the saved file
+/// will say about the table is decided HERE (#696): rows' height, cell margins, lines, the paragraph shapes.
+/// A value left open would be drawn one way now and another way once the writer's default is read back.
+fn inserted_table(
+    doc: &mut SemanticDoc,
+    section: usize,
+    at: usize,
+    rows: &[Vec<CellSpec>],
+    opts: &TableInsertOpts,
+    body: Option<(usize, usize)>,
+    text_w: i32,
+) -> Result<Table> {
+    // Validate everything BEFORE touching the doc — a bad option is an honest no-op error.
+    let edge = opts
+        .border
+        .as_ref()
+        .map(TableBorderSpec::to_edge)
+        .transpose()?;
+    let edges = edge.map_or_else(|| new_table_edges(doc), |e| [Some(e); 4]);
+    let cell_para = cell_para_shape(doc, section, at);
+    let mut table = build_rich_table(doc, rows, body, text_w)?;
+    set_cell_para_shape(&mut table.cells, cell_para);
+    table.holder_para_shape = Some(holder_para_shape(doc));
+    table.treat_as_char = opts.treat_as_char;
+    // 글자처럼 취급 표는 다시 열면 호스트 줄에 실린 표(저장 줄 없음)로 읽힌다 — 메모리도 같게.
+    if opts.treat_as_char != Some(false) {
+        table.in_host_line = true;
+    } else {
+        table.para_anchor_vert_offset = saved_para_anchor_vert_offset(None, None, false);
+    }
+    table.holder_char_shape = body.map(|(plain, _)| plain);
+    // The writer says `pageBreak="CELL"` for a new table: a row taller than a page splits.
+    table.split_over_tall_cells = true;
+    if let Some(ratios) = &opts.col_widths {
+        table.col_widths = scale_col_widths(ratios, table.cols, text_w)?;
+    }
+    table.stored_row_heights = vec![NEW_TABLE_ROW_HEIGHT; table.rows];
+    table.padding = Some(NEW_TABLE_PADDING);
+    table.borders = edges;
+    for c in &mut table.cells {
+        c.borders = edges;
+    }
+    match opts.header_row {
+        Some(false) => table.repeat_header_off = true,
+        // The export has always written `repeatHeader="1"` + a header first row for a new
+        // table; the render now agrees (the row repeats on continuation pages).
+        _ => table.repeat_first_row = true,
+    }
+    Ok(table)
+}
+
+/// A new picture in a paragraph of its own — shared like [`inserted_table`], and decided here for the same
+/// reason: its line takes the holder's paragraph shape (the one a new table's host has) and the size of the
+/// text around it.
+fn inserted_picture(
+    doc: &mut SemanticDoc,
+    bytes: &[u8],
+    kind: &str,
+    width: HwpUnit,
+    height: HwpUnit,
+    body: Option<(usize, usize)>,
+) -> Result<Block> {
+    if bytes.is_empty() {
+        return Err(Error::Other("InsertImageAt: image bytes are empty".into()));
+    }
+    // A stable, collision-free bin_ref: the next free "imgN" not already in the store.
+    let bin_ref = {
+        let mut n = doc.bin_data.len() + 1;
+        while doc.bin_data.iter().any(|b| b.bin_ref == format!("img{n}")) {
+            n += 1;
+        }
+        format!("img{n}")
+    };
+    doc.bin_data.push(BinData {
+        bin_ref: bin_ref.clone(),
+        bytes: bytes.to_vec(),
+        kind: kind.to_string(),
+    });
+    let char_shape = match body {
+        Some((plain, _)) => plain,
+        None => intern_char_shape(doc, CharShape::default()),
+    };
+    let para_shape = holder_para_shape(doc);
+    Ok(Block::Paragraph(Paragraph {
+        runs: vec![Run {
+            char_shape,
+            content: vec![Inline::Image(ImageRef {
+                bin_ref,
+                width,
+                height,
+                ..Default::default()
+            })],
+            ..Default::default()
+        }],
+        para_shape,
+        dirty: Dirty(true),
+        ..Default::default()
+    }))
+}
+
 /// Build a rich table node from per-row cell specs (shared by `AppendRichTable`/`InsertTableAt`).
 /// Cells use HTML-table coverage: each logical row lists only the *uncovered* cells. `body` =
 /// the `(plain, bold)` cell char shapes (else the engine default); `text_w` = the width the equal
@@ -4033,7 +4433,324 @@ fn build_rich_table(
     })
 }
 
+/// The char shape of the first text (with a real size) in any table cell, in document order.
+fn first_cell_text_shape(doc: &SemanticDoc) -> Option<usize> {
+    fn walk(doc: &SemanticDoc, blocks: &[Block]) -> Option<usize> {
+        blocks.iter().find_map(|b| match b {
+            Block::Paragraph(p) => p
+                .runs
+                .iter()
+                .find(|r| {
+                    !run_text(r).trim().is_empty()
+                        && doc
+                            .char_shapes
+                            .get(r.char_shape)
+                            .is_some_and(|s| s.height > 0)
+                })
+                .map(|r| r.char_shape),
+            Block::Table(t) => t.cells.iter().find_map(|c| walk(doc, &c.blocks)),
+        })
+    }
+    doc.sections.iter().find_map(|s| walk(doc, &s.blocks))
+}
+
+/// [`Op::MoveImage`].
+fn move_image(
+    doc: &mut SemanticDoc,
+    section: usize,
+    from: usize,
+    to: usize,
+    (width, height): (HwpUnit, HwpUnit),
+) -> Result<()> {
+    let bad = |what: String| Error::Other(format!("MoveImage: {what}"));
+    if width <= 0 || height <= 0 {
+        return Err(bad(format!(
+            "width/height must be positive (got {width}×{height})"
+        )));
+    }
+    let sec = section_ref(doc, section)?;
+    let len = sec.blocks.len();
+    if from >= len || to > len {
+        return Err(bad(format!(
+            "block {} out of range (section has {len} blocks)",
+            from.max(to)
+        )));
+    }
+    let Block::Paragraph(p) = &sec.blocks[from] else {
+        return Err(Error::Other(format!(
+            "invalid target: MoveImage: block {from} is not a paragraph"
+        )));
+    };
+    let mut images = p.runs.iter().flat_map(|r| {
+        r.content.iter().filter_map(|i| match i {
+            Inline::Image(im) => Some((im, r.char_shape)),
+            _ => None,
+        })
+    });
+    let Some((image, char_shape)) = images.next() else {
+        return Err(Error::Other(format!(
+            "invalid target: MoveImage: block {from} has no image"
+        )));
+    };
+    let alone = images.next().is_none()
+        && p.runs.iter().flat_map(|r| &r.content).all(|i| match i {
+            Inline::Image(_) => true,
+            Inline::Text(t) => t.chars().all(|c| c == '\u{FFFC}' || c.is_whitespace()),
+            _ => false,
+        });
+    // A table in the same paragraph is listed before it.
+    let holds_table = p.source.as_ref().is_some_and(|src| {
+        sec.blocks[..from]
+            .iter()
+            .rev()
+            .map_while(|b| match b {
+                Block::Table(t) => Some(t.src_span),
+                Block::Paragraph(_) => None,
+            })
+            .flatten()
+            .any(|(a, b)| src.span.0 < a && b < src.span.1)
+    });
+    if !alone || holds_table {
+        return Err(Error::Other(format!(
+            "invalid target: MoveImage: block {from} holds more than the picture"
+        )));
+    }
+    // The picture's own bytes, from the paragraph it is leaving.
+    let source_xml = image.source_xml.clone().or_else(|| {
+        const CLOSE: &str = "</hp:pic>";
+        let (a, b) = p.source.as_ref()?.span;
+        let xml = std::str::from_utf8(sec.provenance.raw.as_deref()?.get(a..b)?).ok()?;
+        let start = xml.find("<hp:pic ")?;
+        let end = start + xml[start..].find(CLOSE)? + CLOSE.len();
+        Some(xml[start..end].to_string())
+    });
+    let moved = Block::Paragraph(Paragraph {
+        runs: vec![Run {
+            char_shape,
+            content: vec![Inline::Image(ImageRef {
+                width,
+                height,
+                source_xml,
+                ..image.clone()
+            })],
+            ..Default::default()
+        }],
+        para_shape: p.para_shape,
+        dirty: Dirty(true),
+        ..Default::default()
+    });
+    apply_op(
+        doc,
+        &Op::DeleteBlock {
+            section,
+            index: from,
+        },
+    )?;
+    let to = if to > from { to - 1 } else { to };
+    let at = block_insert_index(section_ref(doc, section)?, to)?;
+    let sec = section_mut(doc, section)?;
+    sec.blocks.insert(at, moved);
+    sec.dirty.mark();
+    Ok(())
+}
+
+/// [`Op::SetPageNumber`]. The writer puts one position control at the section's start, so in the model every
+/// other one goes; a restart further on stays.
+fn set_page_number(
+    doc: &mut SemanticDoc,
+    section: usize,
+    number: Option<PageNumberSpec>,
+) -> Result<()> {
+    fn drop_marks(blocks: &mut [Block], gone: fn(&PageNumberMark) -> bool) {
+        for b in blocks {
+            match b {
+                Block::Paragraph(p) => p.page_number_marks.retain(|m| !gone(m)),
+                Block::Table(t) => {
+                    for c in &mut t.cells {
+                        drop_marks(&mut c.blocks, gone);
+                    }
+                }
+            }
+        }
+    }
+    let sec = section_mut(doc, section)?;
+    let Some(spec) = number else {
+        drop_marks(&mut sec.blocks, |m| *m == PageNumberMark::Show);
+        sec.page_number = None;
+        sec.page_number_off = None;
+        sec.page_number_edit = Some(PageNumberEdit::Remove);
+        sec.dirty.mark();
+        return Ok(());
+    };
+    if spec.position == PageNumberPosition::None || spec.format == PageNumberFormat::CircledDigit {
+        return Err(Error::Other(
+            "invalid intent: SetPageNumber: this position or format cannot be written".into(),
+        ));
+    }
+    // Where the section's count comes from when the edit does not say: not something we can draw or redo.
+    let own_start = sec.page_number_off == Some(PageNumberOff::NonzeroSectionStart);
+    if own_start && spec.start.is_none() {
+        return Err(Error::Other(
+            "invalid target: SetPageNumber: this section has its own first page number — pass start".into(),
+        ));
+    }
+    drop_marks(&mut sec.blocks, |m| *m == PageNumberMark::Show);
+    let restarts = |p: &Paragraph| {
+        p.page_number_marks
+            .iter()
+            .any(|m| matches!(m, PageNumberMark::Restart(_)))
+    };
+    let first = sec.blocks.iter_mut().find_map(|b| match b {
+        Block::Paragraph(p) => Some(p),
+        Block::Table(_) => None,
+    });
+    let mut restarted = false;
+    if let Some(p) = first {
+        if spec.start.is_some() {
+            p.page_number_marks
+                .retain(|m| !matches!(m, PageNumberMark::Restart(_)));
+        }
+        restarted = restarts(p);
+    }
+    let kept = match sec.page_number_edit {
+        Some(PageNumberEdit::Set { start, .. }) => start,
+        _ => None,
+    };
+    let start = spec.start.or(kept.filter(|_| !restarted));
+    let look = PageNumberDecoration {
+        start: start.unwrap_or(std::num::NonZeroU16::MIN),
+        format: spec.format,
+        position: spec.position,
+        prefix: None,
+        suffix: None,
+        dash: spec.dash,
+    };
+    // A later section that counts on from the one before it is not numbered on screen yet; the file is right.
+    let drawn = section == 0 || start.is_some() || restarted;
+    sec.page_number = drawn.then_some(look);
+    sec.page_number_off = (!drawn).then_some(PageNumberOff::ContinuesPreviousSection);
+    sec.page_number_edit = Some(PageNumberEdit::Set { look, start });
+    sec.dirty.mark();
+    Ok(())
+}
+
+/// [`Op::SetHeaderFooter`].
+fn set_header_footer(
+    doc: &mut SemanticDoc,
+    section: usize,
+    kind: DecoKind,
+    apply: Option<ApplyPage>,
+    runs: &[RunSpec],
+    align: HorizontalAlign,
+) -> Result<()> {
+    let sec = section_ref(doc, section)?;
+    let replaced = |d: &PageDecoration| {
+        d.kind == kind && (apply.is_none_or(|a| a == ApplyPage::Both || a == d.apply))
+    };
+    let runs: &[RunSpec] = if runs.iter().all(|r| r.text.is_empty()) {
+        &[]
+    } else {
+        runs
+    };
+    if !runs.is_empty() {
+        let Some(apply) = apply else {
+            return Err(Error::Other(
+                "invalid intent: SetHeaderFooter needs the pages it applies to".into(),
+            ));
+        };
+        let both = sec
+            .decorations
+            .iter()
+            .any(|d| d.kind == kind && d.apply == ApplyPage::Both);
+        if both && apply != ApplyPage::Both {
+            return Err(Error::Other(
+                "invalid target: SetHeaderFooter: this section has one for both pages — remove it first".into(),
+            ));
+        }
+    }
+    let blocks = header_footer_blocks(doc, section, runs, align);
+    let sec = section_mut(doc, section)?;
+    let mut gone: Vec<(DecoKind, ApplyPage)> = Vec::new();
+    sec.decorations.retain(|d| {
+        let out = replaced(d);
+        if out && d.from_source {
+            gone.push((d.kind, d.apply));
+        }
+        !out
+    });
+    sec.removed_decorations.extend(gone);
+    if let (Some(apply), false) = (apply, blocks.is_empty()) {
+        // Before the file's own: the writer puts it at the section's start.
+        let at = sec
+            .decorations
+            .iter()
+            .take_while(|d| !d.from_source)
+            .count();
+        sec.decorations.insert(
+            at,
+            PageDecoration {
+                kind,
+                apply,
+                blocks,
+                from_source: false,
+            },
+        );
+    }
+    sec.dirty.mark();
+    Ok(())
+}
+
+/// One paragraph per line of `runs`, in the size of the section's text and the document's plain paragraph
+/// shape, aligned as asked.
+fn header_footer_blocks(
+    doc: &mut SemanticDoc,
+    section: usize,
+    runs: &[RunSpec],
+    align: HorizontalAlign,
+) -> Vec<Block> {
+    if runs.is_empty() {
+        return Vec::new();
+    }
+    let base = body_cell_shapes(doc, section, 0).map(|(plain, _)| plain);
+    let (look, root) = derivation_base(doc, base);
+    let holder = holder_para_shape(doc);
+    let patch = ParaShapePatch {
+        align: Some(align),
+        ..Default::default()
+    };
+    let para_shape = patched_para_shape(doc, holder, &patch);
+    let mut lines: Vec<Vec<Run>> = vec![Vec::new()];
+    for spec in runs {
+        let char_shape = intern_derived_char_shape(doc, spec.derive_char_shape(&look), root);
+        for (i, text) in sanitize_text(&spec.text).split('\n').enumerate() {
+            if i > 0 {
+                lines.push(Vec::new());
+            }
+            lines.last_mut().expect("a line").push(Run {
+                char_shape,
+                content: vec![Inline::Text(text.to_string())],
+                ..Default::default()
+            });
+        }
+    }
+    lines
+        .into_iter()
+        .map(|runs| {
+            Block::Paragraph(Paragraph {
+                runs,
+                para_shape,
+                dirty: Dirty(true),
+                ..Default::default()
+            })
+        })
+        .collect()
+}
+
 /// Resolve a positional block-insert index, allowing `index == len` (append). Errors past the end.
+///
+/// A table comes right before the paragraph that holds it, and a new block cannot be saved inside that
+/// paragraph: an index between the two means "after the table", so it lands after the holder — where the file
+/// puts it (#696).
 fn block_insert_index(sec: &Section, index: usize) -> Result<usize> {
     if index > sec.blocks.len() {
         return Err(Error::Other(format!(
@@ -4041,7 +4758,156 @@ fn block_insert_index(sec: &Section, index: usize) -> Result<usize> {
             sec.blocks.len()
         )));
     }
-    Ok(index)
+    Ok(past_table_holder(&sec.blocks, index))
+}
+
+/// [`block_insert_index`] inside the cell `path` reaches.
+fn cell_insert_index(
+    doc: &SemanticDoc,
+    section: usize,
+    path: &[CellStep],
+    index: usize,
+    verb: &str,
+) -> Result<usize> {
+    let cell = resolve_cell(doc, section, path)
+        .ok_or_else(|| Error::Other(format!("{verb}: cell path out of range")))?;
+    if index > cell.blocks.len() {
+        return Err(Error::Other(format!(
+            "{verb}: insert index {index} out of range (cell has {} blocks)",
+            cell.blocks.len()
+        )));
+    }
+    Ok(past_table_holder(&cell.blocks, index))
+}
+
+/// The width a cell gives its content (HWPUNIT): its columns less its left and right margins.
+fn cell_inner_width(doc: &SemanticDoc, section: usize, path: &[CellStep]) -> Result<i32> {
+    let mut width = section_text_width(doc, section)?;
+    let mut blocks = &section_ref(doc, section)?.blocks;
+    for (depth, step) in path.iter().enumerate() {
+        let Some(Block::Table(t)) = blocks.get(step.block) else {
+            break;
+        };
+        let t = if depth == 0 { t.edit_target() } else { t };
+        let Some(c) = t.cells.iter().find(|c| cell_covers(c, step.row, step.col)) else {
+            break;
+        };
+        let cols = c.col..(c.col + c.col_span.max(1)).min(t.cols);
+        let known = t.col_widths.len() == t.cols && t.col_widths.iter().all(|&w| w > 0);
+        let outer = match c.width.filter(|&w| w > 0) {
+            Some(w) => w,
+            None if known => t.col_widths[cols].iter().sum(),
+            None => width / t.cols.max(1) as i32 * cols.len() as i32,
+        };
+        let [left, right, ..] = c.padding.or(t.padding).unwrap_or(NEW_TABLE_PADDING);
+        width = outer - left.max(0) - right.max(0);
+        blocks = &c.blocks;
+    }
+    Ok(width.max(1))
+}
+
+/// The char shapes for what is inserted into a cell: the cell's own text beside it, else the body's.
+fn cell_insert_shapes(
+    doc: &mut SemanticDoc,
+    section: usize,
+    path: &[CellStep],
+    at: usize,
+) -> Option<(usize, usize)> {
+    let own =
+        resolve_cell(doc, section, path).and_then(|c| neighbour_shapes_in(doc, &c.blocks, at).0);
+    match own {
+        Some(idx) => plain_and_bold(doc, idx),
+        None => body_cell_shapes(doc, section, path.first().map_or(0, |s| s.block)),
+    }
+}
+
+/// Put `new` at `at` in the cell `path` reaches. Only the cell's content is marked: its fill and lines, and
+/// everything already in it, stay as the file has them.
+fn insert_in_cell(
+    doc: &mut SemanticDoc,
+    section: usize,
+    path: &[CellStep],
+    at: usize,
+    new: Vec<Block>,
+    verb: &str,
+) -> Result<()> {
+    let cell = resolve_cell_mut(doc, section, path)
+        .ok_or_else(|| Error::Other(format!("{verb}: cell path out of range")))?;
+    cell.blocks.splice(at..at, new);
+    cell.content_edited = true;
+    if let Some(sec) = doc.sections.get_mut(section) {
+        sec.dirty.mark();
+        if let Some(Block::Table(t)) = sec.blocks.get_mut(path[0].block) {
+            t.dirty.mark();
+        }
+    }
+    Ok(())
+}
+
+/// Give back the holder of every new table in a cell that a rewrite of the cell's lines passed over.
+fn host_new_tables(blocks: &mut Vec<Block>) {
+    for i in (0..blocks.len()).rev() {
+        let Block::Table(t) = &blocks[i] else {
+            continue;
+        };
+        let held =
+            matches!(blocks.get(i + 1), Some(Block::Paragraph(p)) if cell_text::is_table_host(p));
+        if t.src_span.is_none() && t.holder_para_shape.is_some() && !held {
+            let host = new_table_host(t);
+            blocks.insert(i + 1, host);
+        }
+    }
+}
+
+/// The empty paragraph that holds a new table inside a cell, listed after the table as in a reopened file —
+/// the line it stands in takes its spacing. The writer makes it from the table's own `holder_*` shapes.
+fn new_table_host(table: &Table) -> Block {
+    let mut host = Paragraph {
+        runs: vec![Run {
+            char_shape: table.holder_char_shape.unwrap_or(0),
+            ..Default::default()
+        }],
+        para_shape: table.holder_para_shape.unwrap_or(0),
+        is_table_anchor: true,
+        dirty: Dirty(true),
+        ..Default::default()
+    };
+    host.provenance.source = Some(SourceFormat::Hwpx);
+    Block::Paragraph(host)
+}
+
+/// `index`, or the place after the paragraph that holds the table right before it: nothing can be saved
+/// between the two.
+fn past_table_holder(blocks: &[Block], index: usize) -> usize {
+    // A new table in a cell and its holder have no place in the source yet ([`new_table_host`]).
+    if let Some([Block::Table(t), Block::Paragraph(p)]) =
+        index.checked_sub(1).and_then(|i| blocks.get(i..i + 2))
+    {
+        if t.src_span.is_none() && cell_text::is_table_host(p) {
+            return index + 1;
+        }
+    }
+    let span = |b: &Block| match b {
+        Block::Table(t) => t.src_span,
+        Block::Paragraph(p) => p
+            .cell_source
+            .as_ref()
+            .map(|s| s.span)
+            .or_else(|| p.source.as_ref().map(|s| s.span)),
+    };
+    let Some((s, e)) = index
+        .checked_sub(1)
+        .and_then(|i| blocks.get(i))
+        .and_then(span)
+    else {
+        return index;
+    };
+    blocks[index..]
+        .iter()
+        .position(|b| {
+            matches!(b, Block::Paragraph(_)) && span(b).is_some_and(|(hs, he)| hs < s && e < he)
+        })
+        .map_or(index, |k| index + k + 1)
 }
 
 /// A document plus its undo/redo history — the **stateful** edit surface the UI/AI drive.

@@ -1,5 +1,19 @@
 # CURRENT STATE — 단일 복원 지점
 
+- 2026-12-22 · Claude Opus 5.6(워커) · **셀 안 표 · 그림 넣기(#695 · #490) · 편집 직후 = 다시 연 화면(#694 · #696) · 눌림 · 끌기 · 취소선(#698 ~ #700) · 쪽 번호 · 머리말 명령(#701 · #360 일부) · 원본 그림 크기 · 옮기기(#697)** — 0.0.33 에 들어감.
+  · 편집 직후의 화면을 파일에 맞춘다: 넣는 op 가 행 높이 · 여백 · 테두리 · 모양을 그 자리에서 정하고, 고친 셀의 저장 줄 · 쪽 나눔 정보만 버린다(`drop_stale_stored_lines`). 조판은 고침 표지로 규칙을 바꾸지 않는다.
+  · 쪽 번호 제어는 마지막에 한 번 맞춘다(`finish_page_controls`). 새 op: `InsertTableInCell` · `InsertImageInCell` · `SetCellParagraphShape` · `SetPageNumber` · `SetHeaderFooter` · `MoveImage`.
+  · 남은 것: `KNOWN_GAPS` 넷(새 차트 · MoveBlock #413 · 원본 표 글자처럼 취급 · ApplyContent 크기). 앞 구역에서 이어 세는 쪽 번호는 파일에만 들어가고 그리지 않는다. #360 의 2 · 3.
+    한 문서의 큰 표에서 셀 커서 자리가 쪽 밖으로 나온다(원인 안 봄). 한글 프로그램과 브라우저 e2e 확인은 하지 않았다.
+
+- 2026-12-22 · Claude Opus 5.6(워커) · **#690 셀 요소 보존 · #691 줄 나눔/탭/빈칸 요소 저장 · #692 셀 찾기/바꾸기** — 0.0.33 에 들어감.
+  · 셀 문단이 원본 바이트 자리와 요소 목록(`Paragraph::cell_source`)을 싣고, 셀 글 편집(`hwp-ops/src/cell_text.rs`)이 줄을 맞춰 요소를 제자리에 둔다. 저장은 글만 다시 쓴다(`rewrite_cell_paragraph` · `text_xml.rs`).
+    너비 · 높이 편집은 `structural_table_xml` 로 크기 속성만 바꾼다. 줄 i ↔ 문단 모양 i(#642) 약속은 그대로다.
+  · 시험: 요소 16종 × 자리 6 × 편집 10, 명령마다 적용 → 저장 → 다시 열기, 사고 주입 8건 모두 빨강 확인(하나는 처음에 초록이라 시험을 고침). workspace 1,329 통과/5 무시(그 뒤 시험 1건 추가) · JS 833 · 조판 8/18/24 · 오라클 82 문서 변화 0.
+  · 남은 것(#694): `edit_commands_reopen_690.rs` 의 `KNOWN_GAPS` 여섯(새 차트 · 원본 그림 크기 · 원본 그림 자리 · MoveBlock #413 · 원본 표 글자처럼 취급 · ApplyContent 크기). 새 표/행/그림은 화면 비교에서 뺐다.
+    고친 셀의 행 높이가 다시 연 것과 조금 다른 문서가 있다(0.0.32 도 같은 꼴).
+    나눈 문단의 뒷부분 탭은 기본 너비로 쓴다. 한글 프로그램으로 저장본을 열어 보지 않았다. `verify-local --full`(e2e)은 돌리지 않았다.
+
 - 2026-12-19 · **#675 WorkspaceHandle 글자 입력** (`feat/675-handle-text`).
   · 기존 CaretRouter에 insertText·pasteText·splitParagraph를 위임하고 문서 교체 중 이전 캐럿이 남는 구간을 차단했다. splitParagraph는 본문 전용, 한 줄 셀은 호스트가 개행을 공백으로 바꿔 붙인다.
   · React 520건(신규 17건)·editor-core 310건·빌드·공개 타입 사용 검사·i18n 통과. React typecheck는 기존 테스트 5개 파일 오류 16건 그대로다. 전체 릴리스 검증은 미실행. 다음은 리드 검토와 커밋이다.

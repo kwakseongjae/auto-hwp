@@ -1048,20 +1048,18 @@ pub struct CellHitDto {
 /// break, so an edit round-trips). The SHARED readback used by both the cell-hit chip
 /// ([`table_cell_at_placed`], via the resolved leaf cell) and the AI grid ([`table_grid`]).
 pub fn cell_plain_text(cell: &hwp_model::prelude::Cell) -> String {
-    use hwp_model::prelude::{Block, Inline};
+    use hwp_model::prelude::Inline;
     let mut paras: Vec<String> = Vec::new();
-    for b in &cell.blocks {
-        if let Block::Paragraph(p) = b {
-            let mut line = String::new();
-            for r in &p.runs {
-                for i in &r.content {
-                    if let Inline::Text(s) = i {
-                        line.push_str(s);
-                    }
+    for (_, p) in cell.lines() {
+        let mut line = String::new();
+        for r in &p.runs {
+            for i in &r.content {
+                if let Inline::Text(s) = i {
+                    line.push_str(s);
                 }
             }
-            paras.push(line);
         }
+        paras.push(line);
     }
     paras.join("\n")
 }
@@ -1318,16 +1316,14 @@ fn cell_has_objects(cell: &hwp_model::prelude::Cell) -> bool {
 }
 
 fn cell_paragraph_blocks(cell: &hwp_model::prelude::Cell) -> Vec<usize> {
-    use hwp_model::prelude::{Block, Inline};
+    use hwp_model::prelude::Inline;
     let mut out = Vec::new();
-    for (index, block) in cell.blocks.iter().enumerate() {
-        if let Block::Paragraph(p) = block {
-            out.push(index);
-            for run in &p.runs {
-                for inline in &run.content {
-                    if let Inline::Text(text) = inline {
-                        out.extend(text.matches('\n').map(|_| index));
-                    }
+    for (index, p) in cell.lines() {
+        out.push(index);
+        for run in &p.runs {
+            for inline in &run.content {
+                if let Inline::Text(text) = inline {
+                    out.extend(text.matches('\n').map(|_| index));
                 }
             }
         }
@@ -2424,20 +2420,17 @@ fn push_para_runs(doc: &SemanticDoc, p: &hwp_model::prelude::Paragraph, out: &mu
 /// reader). The nesting-agnostic core: `block_runs`/`block_runs_path` differ only in how they RESOLVE
 /// the cell (flat vs descending path).
 fn cell_runs(doc: &SemanticDoc, cell: &hwp_model::prelude::Cell) -> Vec<RunDto> {
-    use hwp_model::prelude::Block;
     let mut out: Vec<RunDto> = Vec::new();
     let mut first = true;
-    for b in &cell.blocks {
-        if let Block::Paragraph(p) = b {
-            if !first {
-                out.push(RunDto {
-                    text: "\n".into(),
-                    ..Default::default()
-                });
-            }
-            push_para_runs(doc, p, &mut out);
-            first = false;
+    for (_, p) in cell.lines() {
+        if !first {
+            out.push(RunDto {
+                text: "\n".into(),
+                ..Default::default()
+            });
         }
+        push_para_runs(doc, p, &mut out);
+        first = false;
     }
     out
 }
@@ -2562,7 +2555,6 @@ fn finalize_block_style(dto: &mut BlockStyleDto) {
 /// [`cell_runs`] so `paragraphs[i]` aligns with the i-th editor block (lockstep — an off-by-one would
 /// mis-indent every later line).
 fn cell_block_style(doc: &SemanticDoc, cell: &hwp_model::prelude::Cell) -> BlockStyleDto {
-    use hwp_model::prelude::Block;
     let mut dto = BlockStyleDto {
         shade: cell.shade_color.map(|c| c.to_hex()),
         align: "justify".into(),
@@ -2571,10 +2563,8 @@ fn cell_block_style(doc: &SemanticDoc, cell: &hwp_model::prelude::Cell) -> Block
         indent_right: 0,
         paragraphs: Vec::new(),
     };
-    for b in &cell.blocks {
-        if let Block::Paragraph(p) = b {
-            dto.paragraphs.push(para_style_dto(doc, p));
-        }
+    for (_, p) in cell.lines() {
+        dto.paragraphs.push(para_style_dto(doc, p));
     }
     finalize_block_style(&mut dto);
     dto

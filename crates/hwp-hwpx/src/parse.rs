@@ -262,6 +262,12 @@ fn resolve_shape_pools(doc: &mut SemanticDoc) {
     for sec in sections.iter_mut() {
         resolve_shape_bodies(&mut sec.blocks, &mut pools);
     }
+    // #701: 머리말 · 꼬리말 문단도 — 풀지 않아서 글자 크기 · 굵기 · 정렬 없이 그렸다. 같은 까닭으로 맨 뒤에 푼다.
+    for sec in sections.iter_mut() {
+        for deco in &mut sec.decorations {
+            resolve_blocks(&mut deco.blocks, &mut pools);
+        }
+    }
     for (id, idx) in pools.char_idx {
         hwpx_pool_char_shapes.insert(idx);
         hwpx_pool_char_ids.insert(idx, id);
@@ -459,6 +465,9 @@ struct TblFrame {
     start: usize,
     /// Byte offset of the in-progress cell's `<hp:tc` (span start, issue 057).
     cell_start: usize,
+    /// #690 — open paragraphs when the in-progress cell started: a paragraph opened at this depth is the
+    /// cell's own, a deeper one belongs to an element (text box · caption · note) of one of them.
+    cell_para_depth: usize,
     /// Table's own `borderFillIDRef` (표 외곽 테두리) — resolved to `Table::borders` at `</hp:tbl>`.
     border_ref: Option<u64>,
     /// Per-cell geometry (cellAddr/cellSpan + `<hp:cellSz>`) → col_widths/row_heights at `</hp:tbl>`.
@@ -502,6 +511,7 @@ impl TblFrame {
             cell: None,
             start,
             cell_start: 0,
+            cell_para_depth: 0,
             border_ref,
             geoms: Vec::new(),
             no_adjust,
@@ -874,6 +884,8 @@ struct ParaAccum {
     /// `<hp:lineBreak/>`) was read: Hangul's `textpos` counts some of these in more than one unit, so the
     /// stored line starts are not character indices and are not kept.
     inline_ctrl: bool,
+    /// #690 — `Some` for a table-cell paragraph: its place in the XML and its non-text elements so far.
+    cell: Option<CellParaAccum>,
     /// #643 — whether the LAST table this paragraph hosts (outside any table) sits in its line
     /// (`<hp:pos treatAsChar="1">`, not floating). `None` = hosts no such table.
     host_inline: Option<bool>,
@@ -882,6 +894,138 @@ struct ParaAccum {
     /// #647 — characters of this paragraph's text read up to the close of the last table it hosts directly:
     /// the text after that mark and before the next table is the gap Hangul lays between them on the line.
     host_text_mark: usize,
+}
+
+/// #690 — a table-cell paragraph's non-text elements, collected while it is open ([`CellParaSource`]).
+#[derive(Default)]
+struct CellParaAccum {
+    /// The paragraph sits inside an element of another paragraph of the cell (text box · picture caption).
+    nested: bool,
+    elements: Vec<CellElement>,
+    /// The element being read, and the XML depth it opened at.
+    open: Option<(CellElement, usize)>,
+}
+
+/// Inline elements that ARE text (the parser reads them as one character each).
+const TEXT_ELEMENTS: &[&[u8]] = &[b"fwSpace", b"nbSpace", b"tab", b"lineBreak"];
+
+/// Elements that show nothing of their own at their position.
+const MARKER_ELEMENTS: &[&[u8]] = &[
+    b"bookmark",
+    b"pageNum",
+    b"newNum",
+    b"pageHiding",
+    b"pageNumCtrl",
+    b"colPr",
+    b"secPr",
+    b"header",
+    b"footer",
+    b"indexmark",
+    b"hiddenComment",
+    b"markpenBegin",
+    b"markpenEnd",
+    b"titleMark",
+    b"insertBegin",
+    b"insertEnd",
+    b"deleteBegin",
+    b"deleteEnd",
+];
+
+/// A [`CellElement`]'s name and role, from the element that says what it is (the child of a `<hp:ctrl>`).
+fn cell_element_kind(e: &BytesStart) -> (String, CellElementRole) {
+    let local = e.local_name();
+    let name = String::from_utf8_lossy(local.as_ref()).into_owned();
+    match local.as_ref() {
+        b"tbl" => (name, CellElementRole::Table),
+        b"fieldBegin" => (
+            format!("{name}:{}", attr_str(e, b"type").unwrap_or_default()),
+            CellElementRole::FieldBegin(attr_u64(e, b"id").unwrap_or(0) as u32),
+        ),
+        b"fieldEnd" => (
+            name,
+            CellElementRole::FieldEnd(attr_u64(e, b"beginIDRef").unwrap_or(0) as u32),
+        ),
+        other if MARKER_ELEMENTS.contains(&other) => (name, CellElementRole::Marker),
+        _ => (name, CellElementRole::Object),
+    }
+}
+
+/// The non-text [`Inline`]s read into the paragraph so far.
+fn inline_objects_so_far(p: &ParaAccum) -> usize {
+    p.runs
+        .iter()
+        .flat_map(|r| &r.content)
+        .filter(|i| !matches!(i, Inline::Text(_)))
+        .count()
+        + p.pending.len()
+}
+
+/// #690 — BEFORE an element (`<x …>` or `<x …/>`) is parsed: when it is a direct child of a table-cell
+/// paragraph, its run or its `<hp:t>`, and is not text, start recording it. Read-only toward the parse.
+fn open_cell_element(
+    e: &BytesStart,
+    empty: bool,
+    pos: usize,
+    depth: usize,
+    in_t: bool,
+    paras: &mut [ParaAccum],
+) {
+    let Some(p) = paras.last_mut() else { return };
+    let Some(cell) = p.cell.as_mut() else { return };
+    let local = e.local_name();
+    let name = local.as_ref();
+    if let Some((el, at_depth)) = cell.open.as_mut() {
+        // The first child of a `<hp:ctrl>` says which control it is.
+        if el.name == "ctrl" && depth == *at_depth + 1 {
+            (el.name, el.role) = cell_element_kind(e);
+        }
+        return;
+    }
+    if matches!(name, b"p" | b"run" | b"t" | b"linesegarray" | b"lineseg")
+        || (empty && TEXT_ELEMENTS.contains(&name))
+    {
+        return;
+    }
+    let (kind, role) = cell_element_kind(e);
+    let at = para_text_so_far(p).chars().count();
+    let inlines = inline_objects_so_far(p); // until closed: how many came BEFORE it
+    let place = match (&p.cur_run, in_t) {
+        (Some(_), true) => CellElementPlace::Text,
+        (Some(_), false) => CellElementPlace::Run,
+        (None, _) => CellElementPlace::Paragraph,
+    };
+    let char_ref = p.cur_run.as_ref().and_then(|(r, _)| r.clone());
+    if let Some(cell) = p.cell.as_mut() {
+        cell.open = Some((
+            CellElement {
+                at,
+                span: (pos, pos),
+                name: kind,
+                role,
+                char_ref,
+                place,
+                inlines,
+            },
+            depth,
+        ));
+    }
+}
+
+/// #690 — AFTER an element at `depth` was parsed to its end (`end` = the byte past it).
+fn close_cell_element(end: usize, depth: usize, paras: &mut [ParaAccum]) {
+    let Some(p) = paras.last_mut() else { return };
+    let Some((mut el, _)) = p
+        .cell
+        .as_mut()
+        .and_then(|c| c.open.take_if(|(_, d)| *d == depth))
+    else {
+        return;
+    };
+    el.span.1 = end;
+    el.inlines = inline_objects_so_far(p).saturating_sub(el.inlines);
+    if let Some(cell) = p.cell.as_mut() {
+        cell.elements.push(el);
+    }
 }
 
 /// #647 — the paragraph's text read so far (flushed runs, then the open run).
@@ -1087,6 +1231,7 @@ fn recover_stripped_borders(cells: &mut [Cell]) {
         if c.active {
             c.borders = [Some(edge); 4];
             c.has_border = true;
+            c.borders_recovered = true;
         }
     }
 }
@@ -1124,6 +1269,7 @@ pub(crate) fn parse_section(
     let mut in_field_cmd = false;
     // 열린 도형 요소 스택(#542) — `observe_shape` 가 본다. 나머지 파싱은 이 스택을 모른다.
     let mut shapes: Vec<Option<ShapeAccum>> = Vec::new();
+    let mut depth = 0usize; // open XML elements (#690)
 
     loop {
         let pos_before = reader.buffer_position() as usize; // lands on '<' of the upcoming tag (qxml 0.37)
@@ -1134,11 +1280,36 @@ pub(crate) fn parse_section(
             &mut paras,
             tbls.last().is_some_and(|f| f.cell.is_some()),
         );
+        // #690 — the XML depth of the element this event opens or closes (its parent's children count from
+        // the same number), and whether the event ends an element there.
+        let mut ends_element = false;
+        match &ev {
+            Ok(Event::Start(e)) => {
+                open_cell_element(e, false, pos_before, depth, in_t, &mut paras);
+                depth += 1;
+            }
+            Ok(Event::Empty(e)) => {
+                open_cell_element(e, true, pos_before, depth, in_t, &mut paras);
+                ends_element = true;
+            }
+            Ok(Event::End(_)) => {
+                depth = depth.saturating_sub(1);
+                ends_element = true;
+            }
+            _ => {}
+        }
         match ev {
             Ok(Event::Start(e)) => {
                 let ln = e.local_name();
                 match ln.as_ref() {
                     b"p" => paras.push(ParaAccum {
+                        cell: tbls
+                            .last()
+                            .filter(|f| f.cell.is_some())
+                            .map(|f| CellParaAccum {
+                                nested: paras.len() != f.cell_para_depth,
+                                ..Default::default()
+                            }),
                         start: pos_before,
                         para_pr: attr_str(&e, b"paraPrIDRef"),
                         style: attr_str(&e, b"styleIDRef"),
@@ -1199,6 +1370,7 @@ pub(crate) fn parse_section(
                         if let Some(f) = tbls.last_mut() {
                             f.cell = Some(Cell::default());
                             f.cell_start = pos_before;
+                            f.cell_para_depth = paras.len();
                             // Batch C: the cell's borderFill + its own-margin flag (its
                             // `<hp:cellMargin>` is the cell's OWN padding only when hasMargin="1").
                             f.cur_cell_border = attr_u64(&e, b"borderFillIDRef");
@@ -1706,6 +1878,11 @@ pub(crate) fn parse_section(
                                 // resolve in the pool pass too.
                                 para_ref: p.para_pr.clone(),
                                 source,
+                                cell_source: p.cell.map(|c| CellParaSource {
+                                    span: (p.start, end),
+                                    nested: c.nested,
+                                    elements: c.elements,
+                                }),
                                 provenance: hwpx_prov(),
                                 ..Default::default()
                             }));
@@ -1933,6 +2110,9 @@ pub(crate) fn parse_section(
             },
             Ok(Event::Eof) | Err(_) => break,
             _ => {}
+        }
+        if ends_element {
+            close_cell_element(reader.buffer_position() as usize, depth, &mut paras);
         }
     }
 
@@ -4958,7 +5138,8 @@ pub(crate) mod tests {
         let head = &xml[open..xml[open..].find("<hp:outMargin").unwrap() + open];
         assert!(head.contains(r#"textWrap="IN_FRONT_OF_TEXT""#), "{head}");
         assert!(head.contains(r#"treatAsChar="0""#), "{head}");
-        assert!(head.contains(r#"vertOffset="-150""#), "{head}");
+        // #690 — 크기만 고치므로 배치는 원본 표기 그대로다(부호 없는 32비트로 적은 -150).
+        assert!(head.contains(r#"vertOffset="4294967146""#), "{head}");
         assert!(head.contains(r#"horzOffset="14360""#), "{head}");
         assert!(head.contains(r#"zOrder="3""#), "{head}");
     }

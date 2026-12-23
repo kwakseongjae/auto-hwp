@@ -10,6 +10,7 @@
 use crate::package::Package;
 use crate::parse::SOURCE_PART_TAG;
 use crate::synth;
+use crate::text_xml::{self, TextWriter};
 use hwp_model::prelude::*;
 use std::collections::BTreeMap;
 use std::io::{Cursor, Write};
@@ -50,6 +51,9 @@ struct SynthPlan {
     /// one — the id of the synthesized (or reused) default thin-solid table borderFill. Becomes the
     /// table ref for emission and the base clone for per-cell border/shade synthesis.
     default_table_bf: Option<String>,
+    /// #691 — U+3000 in text with no original of its own stands for `<hp:fwSpace/>`
+    /// ([`text_xml::wide_blank_is_element`]).
+    wide_blank_is_element: bool,
 }
 
 impl SynthPlan {
@@ -127,6 +131,11 @@ pub fn serialize(doc: &SemanticDoc) -> Result<Vec<u8>> {
     // fonts, and cell shades into new header pool entries (ids above the existing max), so the
     // body can reference real, valid pool entries instead of reusing existing (mismatched) ones.
     let mut plan = build_synth_plan(doc, header_xml.as_deref(), source_table_ref.as_deref());
+    plan.wide_blank_is_element = text_xml::wide_blank_is_element(
+        doc.sections
+            .iter()
+            .filter_map(|s| s.provenance.raw.as_deref()),
+    );
     // A-6: no table in the document → the synthesized default table borderFill (when any table is
     // emitted). Only when the header has no borderFill pool at all does the legacy "highest id"
     // guess remain (that fill is usually 선없음, so the table had no visible lines in Hancom).
@@ -513,6 +522,7 @@ fn collect_used_shapes(doc: &SemanticDoc, chars: &mut IdxSet, paras: &mut IdxSet
                     if let Some(h) = t.holder_para_shape {
                         paras.insert(h);
                     }
+                    chars.extend(t.holder_char_shape);
                     for c in &t.cells {
                         walk_all(&c.blocks, chars, paras);
                     }
@@ -820,6 +830,19 @@ fn bf_spec(borders: &[Option<CellEdge>; 4], shade: Option<Color>) -> Option<BfSp
     })
 }
 
+/// [`bf_spec`] of a cell as the FILE holds it. The grid an unruled table is drawn with ([`Cell::borders_recovered`])
+/// is not in the file and must not get there through one edited cell: that cell alone would then be ruled, and
+/// the reopened table — no longer all bare — would lose every other line (#705).
+fn cell_bf_spec(cell: &Cell) -> Option<BfSpec> {
+    let mut borders = cell.borders;
+    if cell.borders_recovered {
+        for edge in borders.iter_mut().flatten() {
+            edge.style = LineStyle::None;
+        }
+    }
+    bf_spec(&borders, cell.shade_color)
+}
+
 /// Canonical, deterministic key for a [`BfSpec`] — computed from the SAME OWPML tokens the
 /// synthesizer emits, so two specs that would synthesize identical XML share one pool entry.
 fn bf_key(spec: &BfSpec) -> String {
@@ -858,7 +881,7 @@ fn collect_bf_specs(doc: &SemanticDoc) -> BTreeMap<String, BfSpec> {
                         out.insert(bf_key(&spec), spec);
                     }
                     for c in t.cells.iter().filter(|c| c.active) {
-                        if let Some(spec) = bf_spec(&c.borders, c.shade_color) {
+                        if let Some(spec) = cell_bf_spec(c) {
                             out.insert(bf_key(&spec), spec);
                         }
                         walk(&c.blocks, out);
@@ -976,6 +999,233 @@ fn emits_table(doc: &SemanticDoc) -> bool {
         })
 }
 
+/// #701 · #360 — the section's page-number controls, brought in line with the model once
+/// everything else is written: an edited number replaces every position control of the file by one at the
+/// section's start; a converted section's bare `<hp:pageNum/>` (written where its paragraph is — [`page_mark_xml`])
+/// gets its attributes.
+fn finish_page_controls(xml: String, sec: &Section) -> String {
+    let converted = sec.provenance.source == Some(SourceFormat::Hwp5);
+    let mut s = xml;
+    if let Some(PageNumberEdit::Set { look, start }) = sec.page_number_edit {
+        s = remove_controls(&s, |el, _| is_page_num(el));
+        if start.is_some() {
+            // The restart of the section's first paragraph gives way; one in a cell of it does not.
+            let open = s
+                .find("<hp:p ")
+                .and_then(|p| Some(p + s[p..].find('>')? + 1));
+            let end = open.and_then(|p| paragraph_close_at(&s, p));
+            let (head, rest) = s.split_at(end.unwrap_or(0));
+            let head = remove_controls(head, |el, nested| {
+                !nested && el.starts_with("<hp:newNum") && first_attr(el, "numType") == Some("PAGE")
+            });
+            s = format!("{head}{rest}");
+            if let Some(p) = s.find("<hp:startNum ") {
+                let end = p + s[p..].find('>').map_or(0, |i| i + 1);
+                let el = synth::set_attr(&s[p..end], "page", "0");
+                s.replace_range(p..end, &el);
+            }
+        }
+        insert_page_number(&mut s, &look, start);
+    } else if sec.page_number_edit == Some(PageNumberEdit::Remove) {
+        s = remove_controls(&s, |el, _| is_page_num(el));
+    } else if s.contains(BARE_PAGE_NUM) {
+        let xml = sec
+            .page_number
+            .map(|look| format!("<hp:ctrl>{}</hp:ctrl>", page_num_xml(&look)));
+        s = s.replace(BARE_PAGE_NUM, &xml.unwrap_or_default());
+    } else if let Some(look) = sec.page_number.filter(|_| converted) {
+        insert_page_number(&mut s, &look, None);
+    }
+    s
+}
+
+fn deco_tag(kind: DecoKind) -> &'static str {
+    match kind {
+        DecoKind::Header => "header",
+        DecoKind::Footer => "footer",
+    }
+}
+
+fn apply_page_type(apply: ApplyPage) -> &'static str {
+    match apply {
+        ApplyPage::Both => "BOTH",
+        ApplyPage::Even => "EVEN",
+        ApplyPage::Odd => "ODD",
+    }
+}
+
+fn is_page_num(tag: &str) -> bool {
+    tag.starts_with("<hp:pageNum ") || tag.starts_with("<hp:pageNum/") || tag == "<hp:pageNum>"
+}
+
+/// What [`page_mark_xml`] writes for a position control: the look is the section's, filled in at the end.
+const BARE_PAGE_NUM: &str = "<hp:ctrl><hp:pageNum/></hp:ctrl>";
+
+/// A paragraph's page-number control, for a paragraph written from the model.
+fn page_mark_xml(mark: &PageNumberMark) -> String {
+    match mark {
+        PageNumberMark::Show => BARE_PAGE_NUM.to_string(),
+        PageNumberMark::Restart(n) => format!("<hp:ctrl>{}</hp:ctrl>", new_page_num_xml(*n)),
+        PageNumberMark::Hide => "<hp:ctrl><hp:pageHiding hideHeader=\"0\" hideFooter=\"0\" hideMasterPage=\"0\" hideBorder=\"0\" hideFill=\"0\" hidePageNum=\"1\"/></hp:ctrl>".to_string(),
+    }
+}
+
+fn page_num_xml(look: &PageNumberDecoration) -> String {
+    use PageNumberFormat as F;
+    use PageNumberPosition as P;
+    let pos = match look.position {
+        P::None => "NONE",
+        P::TopLeft => "TOP_LEFT",
+        P::TopCenter => "TOP_CENTER",
+        P::TopRight => "TOP_RIGHT",
+        P::BottomLeft => "BOTTOM_LEFT",
+        P::BottomCenter => "BOTTOM_CENTER",
+        P::BottomRight => "BOTTOM_RIGHT",
+        P::OutsideTop => "OUTSIDE_TOP",
+        P::OutsideBottom => "OUTSIDE_BOTTOM",
+        P::InsideTop => "INSIDE_TOP",
+        P::InsideBottom => "INSIDE_BOTTOM",
+    };
+    let format = match look.format {
+        F::Digit => "DIGIT",
+        F::CircledDigit => "CIRCLED_DIGIT",
+        F::RomanUpper => "ROMAN_CAPITAL",
+        F::RomanLower => "ROMAN_SMALL",
+        F::LatinUpper => "LATIN_CAPITAL",
+        F::LatinLower => "LATIN_SMALL",
+    };
+    let side = look
+        .dash
+        .map(|c| xml_escape(&c.to_string()))
+        .unwrap_or_default();
+    format!("<hp:pageNum pos=\"{pos}\" formatType=\"{format}\" sideChar=\"{side}\"/>")
+}
+
+fn new_page_num_xml(n: std::num::NonZeroU16) -> String {
+    format!("<hp:newNum num=\"{n}\" numType=\"PAGE\"/>")
+}
+
+/// Put the position control (and a new first number) where Hangul keeps them: in the run that carries the
+/// section definition, after the column setup.
+fn insert_page_number(
+    s: &mut String,
+    look: &PageNumberDecoration,
+    start: Option<std::num::NonZeroU16>,
+) {
+    let Some(at) = section_controls_at(s) else {
+        return;
+    };
+    let mut xml = format!("<hp:ctrl>{}</hp:ctrl>", page_num_xml(look));
+    if let Some(n) = start {
+        xml.push_str(&format!("<hp:ctrl>{}</hp:ctrl>", new_page_num_xml(n)));
+    }
+    s.insert_str(at, &xml);
+}
+
+/// Where a section's own controls go: after its definition and column setup, or — a file without one — at the
+/// start of its first run.
+fn section_controls_at(s: &str) -> Option<usize> {
+    const CLOSE: &str = "</hp:secPr>";
+    if let Some(p) = s.find(CLOSE) {
+        return Some(after_col_pr_ctrl(s, p + CLOSE.len()));
+    }
+    let run = s.find("<hp:run>").or_else(|| s.find("<hp:run "))?;
+    let end = run + s[run..].find('>')? + 1;
+    (!s[run..end].ends_with("/>")).then_some(end)
+}
+
+/// Cut every element `gone` names (it gets the open tag, and whether that sits in a `<hp:subList>` — a cell, a
+/// header), and the `<hp:ctrl>` around it when that held nothing else.
+fn remove_controls(s: &str, gone: impl Fn(&str, bool) -> bool) -> String {
+    const OPEN: &str = "<hp:ctrl>";
+    const CLOSE: &str = "</hp:ctrl>";
+    let mut out = String::with_capacity(s.len());
+    let mut from = 0;
+    let mut at = 0;
+    let mut lists = 0usize;
+    while let Some(p) = s[at..].find('<').map(|i| at + i) {
+        if s[p..].starts_with("</hp:subList>") {
+            lists = lists.saturating_sub(1);
+        }
+        let Some(tag_end) = s[p..].find('>').map(|i| p + i + 1) else {
+            break;
+        };
+        at = tag_end;
+        let tag = &s[p..tag_end];
+        if tag.starts_with("<hp:subList") && !tag.ends_with("/>") {
+            lists += 1;
+        }
+        let name = tag[1..].split([' ', '>', '/']).next().unwrap_or_default();
+        if !gone(tag, lists > 0) {
+            continue;
+        }
+        let mut end = tag_end;
+        if !tag.ends_with("/>") {
+            let close = format!("</{name}>");
+            match s[tag_end..].find(&close) {
+                Some(i) => end = tag_end + i + close.len(),
+                None => continue,
+            }
+        }
+        let mut start = p;
+        if s[from..start].ends_with(OPEN) && s[end..].starts_with(CLOSE) {
+            start -= OPEN.len();
+            end += CLOSE.len();
+        }
+        out.push_str(&s[from..start]);
+        from = end;
+        at = end;
+    }
+    out.push_str(&s[from..]);
+    out
+}
+
+/// The section's first paragraph was deleted and every paragraph left is new: [`apply_removed_spans`] had none to
+/// move the section definition to and kept it in an empty one, which would reopen as a blank line. Move it into
+/// the paragraph after it, now that that one is written.
+fn rehome_section_start(xml: &str, sec: &Section) -> Option<String> {
+    let raw = std::str::from_utf8(sec.provenance.raw.as_deref()?).ok()?;
+    let secpr = raw.find("<hp:secPr")?;
+    sec.removed_spans
+        .iter()
+        .find(|(a, b)| *a <= secpr && secpr < *b)?;
+    let a = xml.find("<hp:p ")?;
+    let body = a + xml[a..].find('>')? + 1;
+    let b = paragraph_close_at(xml, body)? + "</hp:p>".len();
+    let (run_open, controls) = secpr_run(&xml[a..b])?;
+    let run = format!("{run_open}{controls}<hp:t></hp:t></hp:run>");
+    if xml[body..b] != format!("{run}</hp:p>") || !xml[b..].starts_with("<hp:p ") {
+        return None;
+    }
+    let next = b + xml[b..].find('>')? + 1;
+    Some(format!(
+        "{}{}{run}{}",
+        &xml[..a],
+        &xml[b..next],
+        &xml[next..]
+    ))
+}
+
+/// [`patch_section_blocks`], then the page-number controls ([`finish_page_controls`]).
+fn patch_section_xml(
+    orig: &[u8],
+    sec: &Section,
+    table_ref: Option<&str>,
+    plan: &SynthPlan,
+) -> Vec<u8> {
+    let xml = patch_section_blocks(orig, sec, table_ref, plan);
+    match String::from_utf8(xml) {
+        Ok(xml) => {
+            let xml = match rehome_section_start(&xml, sec) {
+                Some(rehomed) => rehomed,
+                None => xml,
+            };
+            finish_page_controls(xml, sec).into_bytes()
+        }
+        Err(e) => e.into_bytes(),
+    }
+}
+
 /// Surgically append new (dirty) paragraphs to a section's original XML, before its root
 /// close tag — existing content stays byte-identical (round-trip-safe).
 ///
@@ -983,7 +1233,7 @@ fn emits_table(doc: &SemanticDoc) -> bool {
 /// `pageBreak/columnBreak/merged` attrs, and VALID `paraPrIDRef`/`charPrIDRef` that exist in
 /// the header pools — so we reuse the refs of the section's last existing paragraph/run rather
 /// than guess. (linesegarray is intentionally omitted; Hancom recomputes layout on open.)
-fn patch_section_xml(
+fn patch_section_blocks(
     orig: &[u8],
     sec: &Section,
     table_ref: Option<&str>,
@@ -1044,6 +1294,7 @@ fn patch_section_xml(
                 } else {
                     reemit_paragraph_open_only(orig, p, plan)
                 };
+                let xml = fit_pics(&xml, p).unwrap_or(xml);
                 Some((src.span.0, src.span.1, xml))
             }
             _ => None,
@@ -1071,6 +1322,7 @@ fn patch_section_xml(
     // plan (1c) needs the block list while the byte offsets are still ORIGINAL-relative.
     let mut dirty: Vec<(usize, EmitBlock)> = Vec::new();
     let mut pending_pb = false;
+    let mut pending_marks = String::new(); // page-number controls of a dropped anchor paragraph (#360)
     for (bi, b) in sec.blocks.iter().enumerate() {
         if tables_in_place.contains(&bi) {
             continue;
@@ -1081,12 +1333,14 @@ fn patch_section_xml(
         if let Block::Paragraph(p) = b {
             if is_pure_table_anchor(p) {
                 pending_pb |= p.page_break_before;
+                pending_marks.extend(p.page_number_marks.iter().map(page_mark_xml));
                 continue;
             }
         }
         let mut eb = project_block(b);
         if let EmitBlock::Table(t) = &mut eb {
             t.page_break = std::mem::take(&mut pending_pb);
+            t.holder_marks = std::mem::take(&mut pending_marks);
             t.holder_para = t
                 .holder_para
                 .or_else(|| dropped_anchor_shape(&sec.blocks, bi));
@@ -1116,6 +1370,15 @@ fn patch_section_xml(
         s = synth::patch_page(&s, &sec.page);
     }
 
+    // (2.1) #701 — a header or footer of the file that an edit replaced or took away.
+    for (kind, apply) in &sec.removed_decorations {
+        let open = format!("<hp:{} ", deco_tag(*kind));
+        s = remove_controls(&s, |el, _| {
+            el.starts_with(&open)
+                && first_attr(el, "applyPageType").unwrap_or("BOTH") == apply_page_type(*apply)
+        });
+    }
+
     if dirty.is_empty() && !sec.decorations.iter().any(|d| !d.from_source) {
         // Edits / page already applied (or nothing changed) — no append needed.
         return s.into_bytes();
@@ -1138,6 +1401,7 @@ fn patch_section_xml(
         plain_ref: &plain_ref,
         bf: table_ref.unwrap_or("1"),
         bf_ref: &plan.bf_ref,
+        wide_blank_is_element: plan.wide_blank_is_element,
     };
     let mut next_id = max_id(&s) + 1;
 
@@ -1147,18 +1411,10 @@ fn patch_section_xml(
     // 바이트가 이미 그 `<hp:header>` 를 담고 있어서 다시 끼우면 머리말이 **중복**된다(편집으로
     // 섹션이 dirty 가 되는 순간 터졌을 회귀).
     if sec.decorations.iter().any(|d| !d.from_source) {
-        if let Some(pos) = s.find("</hp:secPr>") {
+        if let Some(at) = section_controls_at(&s) {
             let mut deco = String::new();
             for d in sec.decorations.iter().filter(|d| !d.from_source) {
-                let tag = match d.kind {
-                    DecoKind::Header => "header",
-                    DecoKind::Footer => "footer",
-                };
-                let apply = match d.apply {
-                    ApplyPage::Both => "BOTH",
-                    ApplyPage::Even => "EVEN",
-                    ApplyPage::Odd => "ODD",
-                };
+                let (tag, apply) = (deco_tag(d.kind), apply_page_type(d.apply));
                 let body: Vec<EmitBlock> = emit_blocks(&d.blocks);
                 let did = next_id;
                 next_id += 1;
@@ -1168,7 +1424,6 @@ fn patch_section_xml(
                 emit_cell_content(&mut deco, &body, &body_ctx, &mut next_id);
                 deco.push_str(&format!("</hp:subList></hp:{tag}></hp:ctrl>"));
             }
-            let at = after_col_pr_ctrl(&s, pos + "</hp:secPr>".len());
             s.insert_str(at, &deco);
         }
     }
@@ -1218,6 +1473,7 @@ fn patch_section_xml(
                     plain_ref: &plain_ref,
                     bf: table_ref.unwrap_or("1"),
                     bf_ref: &plan.bf_ref,
+                    wide_blank_is_element: plan.wide_blank_is_element,
                 };
                 let pid = next_id;
                 next_id += 1;
@@ -1245,15 +1501,17 @@ fn patch_section_xml(
                     .and_then(|i| plan.para_id(i))
                     .unwrap_or_else(|| base_para_ref.to_string());
                 piece.push_str(&format!(
-                    "<hp:p id=\"{pid}\" paraPrIDRef=\"{holder_ref}\" styleIDRef=\"0\" pageBreak=\"{pb}\" columnBreak=\"0\" merged=\"0\"><hp:run charPrIDRef=\"{plain_ref}\">"
+                    "<hp:p id=\"{pid}\" paraPrIDRef=\"{holder_ref}\" styleIDRef=\"0\" pageBreak=\"{pb}\" columnBreak=\"0\" merged=\"0\"><hp:run charPrIDRef=\"{}\">",
+                    tbl.holder_char.map_or_else(|| plain_ref.to_string(), &cref)
                 ));
+                piece.push_str(&tbl.holder_marks);
                 emit_table(&mut piece, tid, tbl, &body_ctx, &mut next_id);
                 piece.push_str("<hp:t></hp:t></hp:run></hp:p>");
             }
             EmitBlock::Image {
-                bin_ref,
-                width,
-                height,
+                image,
+                para_shape,
+                char_shape,
             } => {
                 let pid = next_id;
                 let picid = next_id + 1;
@@ -1262,11 +1520,9 @@ fn patch_section_xml(
                     &mut piece,
                     pid,
                     picid,
-                    bin_ref,
-                    *width,
-                    *height,
-                    base_para_ref,
-                    &plain_ref,
+                    image,
+                    &pref(*para_shape),
+                    &cref(*char_shape),
                 );
             }
             EmitBlock::Equation(eq) => {
@@ -1968,7 +2224,10 @@ fn build_table_patch(
     // #442 — rows deleted / columns inserted or deleted: the cells' grid addresses changed, so the
     // per-cell patch below would leave stale `cellAddr`s. Rebuild the rows from each cell's ORIGINAL
     // `<hp:tc>` (body verbatim, addresses re-written) — the whole-table re-emit is the fallback only.
-    if t.structure_edited {
+    // #690 — a width/height edit takes the same road: only the size attributes change, so a cell keeps
+    // everything else it holds. The stored line layout goes with it (`drop_stale_stored_lines` clears the
+    // model's copy for a table whose geometry was edited).
+    if t.structure_edited || t.geometry_edited {
         if let Some(xml) = structural_table_xml(
             original,
             (s0, e0),
@@ -1981,6 +2240,11 @@ fn build_table_patch(
             sec_plain_ref,
             next_id,
         ) {
+            let xml = if t.rewrites_whole() {
+                strip_linesegarray(&xml)
+            } else {
+                xml
+            };
             return TablePatch::Whole(s0, e0, xml);
         }
     }
@@ -2009,9 +2273,10 @@ fn build_table_patch(
                 }
             }
             match patch_cell_xml(
-                &original[cs..ce],
-                cs,
+                original,
+                (cs, ce),
                 cell,
+                table_ref,
                 plan,
                 bf,
                 sec_para_ref,
@@ -2048,6 +2313,7 @@ fn build_table_patch(
         plain_ref: sec_plain_ref,
         bf,
         bf_ref: &plan.bf_ref,
+        wide_blank_is_element: plan.wide_blank_is_element,
     };
     // Same projection as project_block's Table arm (054) — kept inline because the in-place lane
     // re-emits from a &Table, not a &Block.
@@ -2064,6 +2330,8 @@ fn build_table_patch(
         fixed_row_heights: t.fixed_row_heights,
         header_off: table_emit_props(t).1,
         title_cells_known: t.title_cells_known,
+        holder_char: None,
+        holder_marks: String::new(),
         holder_para: None, // in-place re-emit stays inside the original holder <hp:p>
         treat_as_char: table_emit_props(t).0,
         float: t.float_placement.clone(),
@@ -2227,16 +2495,19 @@ fn structural_table_xml(
     let (prefix, tail) = (&body[..first_tr], &body[last_tr..]);
     let (rows, cols) = (t.rows.max(1), t.cols.max(1));
 
-    // Per-row heights: the fixed floors, else the stored auto-fit floors (the parser keeps one per row).
-    let rh: Option<&[HwpUnit]> = if t.fixed_row_heights && t.row_heights.len() == rows {
-        Some(&t.row_heights)
-    } else if t.stored_row_heights.len() == rows {
-        Some(&t.stored_row_heights)
-    } else if t.row_heights.len() == rows {
-        Some(&t.row_heights)
-    } else {
-        None
-    };
+    // Per-row heights: the heights an op set, else the fixed floors, else the stored auto-fit floors (the
+    // parser keeps one per row).
+    let heights_set = t.row_heights_edited && t.row_heights.len() == rows;
+    let rh: Option<&[HwpUnit]> =
+        if heights_set || (t.fixed_row_heights && t.row_heights.len() == rows) {
+            Some(&t.row_heights)
+        } else if t.stored_row_heights.len() == rows {
+            Some(&t.stored_row_heights)
+        } else if t.row_heights.len() == rows {
+            Some(&t.row_heights)
+        } else {
+            None
+        };
     let span_h = |r: usize, n: usize| -> Option<i64> {
         rh.map(|h| {
             h[r.min(rows)..(r + n.max(1)).min(rows)]
@@ -2261,7 +2532,9 @@ fn structural_table_xml(
         let mut el = head[i..j].to_string();
         // #457 — ORIGINAL height + the rows the ops added/removed. Re-summing the derived per-row
         // floors would rewrite the height of a table whose stored `height` differs from that sum.
-        if t.height_delta != 0 {
+        if let Some(h) = span_h(0, rows).filter(|_| heights_set) {
+            el = synth::set_attr(&el, "height", &h.to_string());
+        } else if t.height_delta != 0 {
             if let Some(h) = first_attr(&el, "height").and_then(|v| v.trim().parse::<i64>().ok()) {
                 el = synth::set_attr(&el, "height", &(h + t.height_delta).max(0).to_string());
             }
@@ -2334,9 +2607,10 @@ fn structural_table_xml(
                 ) {
                     Some(nested) => splice_cells(original, (cs, ce), &nested),
                     None => patch_cell_xml(
-                        &original[cs..ce],
-                        cs,
+                        original,
+                        (cs, ce),
                         cell,
+                        table_ref,
                         plan,
                         bf,
                         sec_para_ref,
@@ -2357,9 +2631,10 @@ fn structural_table_xml(
                                 .find(|c| c.src_span == cell.template_span)
                                 .is_none_or(|tpl| tpl.shade_color != cell.shade_color)));
                 patch_cell_xml(
-                    &original[cs..ce],
-                    cs,
+                    original,
+                    (cs, ce),
                     cell,
+                    table_ref,
                     plan,
                     bf,
                     sec_para_ref,
@@ -2398,7 +2673,10 @@ fn structural_table_xml(
                 ],
             )?;
             let mut sz: Vec<(&str, String)> = Vec::new();
-            if let Some(w) = cell.width.filter(|&w| w > 0) {
+            // After a geometry edit a cell's own stored width is stale — the column grid decides, as in
+            // `placed_cells` and the typesetter (`place::cell_boxes`).
+            let own_width = cell.width.filter(|&w| w > 0 && !t.geometry_edited);
+            if let Some(w) = own_width {
                 sz.push(("width", w.to_string()));
             } else if widths_ok {
                 sz.push(("width", span_w(cell.col, col_span).to_string()));
@@ -2407,7 +2685,11 @@ fn structural_table_xml(
             // (`Cell::height_delta`); a fresh cell spanning as many rows as its template keeps the
             // template's height. Only without either does the derived per-row sum decide.
             let keeps_shape = orig_row_span == Some(row_span);
-            if cell.height_delta != 0 && orig_h.is_some() {
+            if heights_set {
+                if let Some(h) = span_h(r, row_span) {
+                    sz.push(("height", h.to_string()));
+                }
+            } else if cell.height_delta != 0 && orig_h.is_some() {
                 let h = orig_h.unwrap_or(0) + cell.height_delta;
                 sz.push(("height", h.max(0).to_string()));
             } else if !keeps_shape {
@@ -2438,9 +2720,10 @@ fn structural_table_xml(
 /// `<hp:tc>` fill as is (#457 — a cloned row's cell keeps its template's fill).
 #[allow(clippy::too_many_arguments)]
 fn patch_cell_xml(
-    cell_orig: &str,
-    cell_at: usize,
+    original: &str,
+    (cell_at, cell_end): (usize, usize),
     cell: &Cell,
+    table_ref: Option<&str>,
     plan: &SynthPlan,
     bf: &str,
     sec_para_ref: &str,
@@ -2448,6 +2731,7 @@ fn patch_cell_xml(
     next_id: &mut u64,
     repoint_shade: bool,
 ) -> Option<String> {
+    let cell_orig = original.get(cell_at..cell_end)?;
     if !cell_orig.starts_with("<hp:tc") {
         return None;
     }
@@ -2480,6 +2764,7 @@ fn patch_cell_xml(
             plain_ref: &plain_ref,
             bf,
             bf_ref: &plan.bf_ref,
+            wide_blank_is_element: plan.wide_blank_is_element,
         };
         // An UNTOUCHED nested table inside this cell's own original bytes rides byte-verbatim (round-
         // trip moat): re-synthesizing it from the AST would re-point its borderFills and drop what
@@ -2493,9 +2778,58 @@ fn patch_cell_xml(
             }
             verbatim_nested_table(cell_orig, cell_at, open_end, close, nt)
         };
+        // #690 — the cell's own paragraphs that still have their place in these bytes: each is written back
+        // from them (text rewritten when edited, every element copied), together with what sits INSIDE its
+        // elements — a nested table, a text box's paragraphs — which the parser lists as blocks of their own.
+        let hosts: Vec<(&Paragraph, &CellParaSource)> = cell
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Paragraph(p) if own_span => p.cell_source.as_ref().map(|s| (p, s)),
+                _ => None,
+            })
+            .filter(|(_, s)| {
+                !s.nested && valid_cell_para(original, (cell_at + open_end, cell_at + close), s)
+            })
+            .collect();
+        let hosted = |b: &Block| {
+            let span = match b {
+                Block::Paragraph(p) => p.cell_source.as_ref().map(|s| s.span),
+                Block::Table(t) => t.src_span,
+            };
+            span.is_some_and(|x| hosts.iter().any(|(_, h)| h.span.0 < x.0 && x.1 < h.span.1))
+        };
         let mut body = String::new();
         let mut pending: Vec<EmitBlock> = Vec::new();
         for b in &cell.blocks {
+            if hosted(b) {
+                continue;
+            }
+            // The empty holder of a new table: the table's own wrapper is written for it (`emit_blocks`).
+            if matches!(b, Block::Paragraph(p) if p.cell_source.is_none() && is_pure_table_anchor(p))
+            {
+                continue;
+            }
+            if let Block::Paragraph(p) = b {
+                if let Some((_, src)) = hosts.iter().find(|(h, _)| std::ptr::eq(*h, p)) {
+                    if !pending.is_empty() {
+                        emit_cell_content(&mut body, &pending, &ctx, next_id);
+                        pending.clear();
+                    }
+                    let nested = nested_table_edits(
+                        original,
+                        src,
+                        &cell.blocks,
+                        table_ref,
+                        plan,
+                        sec_para_ref,
+                        sec_plain_ref,
+                        next_id,
+                    );
+                    body.push_str(&rewrite_cell_paragraph(original, p, src, &nested, &ctx));
+                    continue;
+                }
+            }
             match verbatim(b) {
                 Some((holder, tbl)) => {
                     if !pending.is_empty() {
@@ -2531,7 +2865,7 @@ fn patch_cell_xml(
     if let Some(id) = cell
         .shade_color
         .filter(|_| repoint_shade)
-        .and_then(|_| bf_spec(&cell.borders, cell.shade_color))
+        .and_then(|_| cell_bf_spec(cell))
         .map(|s| bf_key(&s))
         .and_then(|k| plan.bf_ref.get(&k))
     {
@@ -2540,6 +2874,191 @@ fn patch_cell_xml(
         out = format!("{patched}{}", &out[tc_open_end..]);
     }
     Some(out)
+}
+
+/// Whether a cell paragraph's recorded place still addresses a `<hp:p>` inside `[lo, hi)` of the section XML,
+/// with its elements in order inside it. A stale place falls back to rebuilding from the model.
+fn valid_cell_para(original: &str, (lo, hi): (usize, usize), src: &CellParaSource) -> bool {
+    let (a, b) = src.span;
+    let Some(xml) = original.get(a..b).filter(|_| lo <= a && b <= hi) else {
+        return false;
+    };
+    let mut from = a + 1; // elements may touch each other, not the open tag
+    xml.starts_with("<hp:p")
+        && xml.ends_with("</hp:p>")
+        && src.elements.iter().all(|e| {
+            let ok = from <= e.span.0
+                && e.span.0 < e.span.1
+                && original.get(e.span.0..e.span.1).is_some();
+            from = e.span.1;
+            ok && from < b
+        })
+}
+
+/// #690 — the edits to make inside a cell paragraph's elements: every nested table it hosts that was
+/// edited (patched in place, like [`patch_nested_tables_in_cell`]) or deleted (cut).
+#[allow(clippy::too_many_arguments)]
+fn nested_table_edits(
+    original: &str,
+    src: &CellParaSource,
+    blocks: &[Block],
+    table_ref: Option<&str>,
+    plan: &SynthPlan,
+    sec_para_ref: &str,
+    sec_plain_ref: &str,
+    next_id: &mut u64,
+) -> Vec<(usize, usize, String)> {
+    let mut out = Vec::new();
+    let mut kept = Vec::new();
+    for b in blocks {
+        let Block::Table(t) = b else { continue };
+        let Some(span) = t.src_span.filter(|x| src.span.0 < x.0 && x.1 < src.span.1) else {
+            continue;
+        };
+        kept.push(span);
+        if !b.any_dirty() || !valid_tbl_span(original, span) {
+            continue;
+        }
+        match build_table_patch(
+            original,
+            span,
+            t,
+            table_ref,
+            plan,
+            sec_para_ref,
+            sec_plain_ref,
+            next_id,
+        ) {
+            TablePatch::Cells(edits) => out.extend(edits),
+            TablePatch::Whole(a, z, xml) => out.push((a, z, xml)),
+        }
+    }
+    out.extend(
+        src.elements
+            .iter()
+            .filter(|e| e.role == CellElementRole::Table && !kept.contains(&e.span))
+            .map(|e| (e.span.0, e.span.1, String::new())),
+    );
+    out
+}
+
+/// #690 — a cell paragraph written back from its original bytes. The open tag stays (its `paraPrIDRef`
+/// follows the model); an untouched body is copied; an edited one gets its text from the model with every
+/// element copied at its character position. `nested` = edits inside the elements. The layout cache
+/// (`<hp:linesegarray>`) goes, as for every paragraph of an edited cell — but an untouched nested table
+/// keeps its own (`drop_stale_stored_lines` follows the same rule).
+fn rewrite_cell_paragraph(
+    original: &str,
+    p: &Paragraph,
+    src: &CellParaSource,
+    nested: &[(usize, usize, String)],
+    ctx: &BodyCtx,
+) -> String {
+    let (a, b) = src.span;
+    let element = |e: &CellElement| {
+        let edits: Vec<_> = nested
+            .iter()
+            .filter(|(x, y, _)| e.span.0 <= *x && *y <= e.span.1)
+            .cloned()
+            .collect();
+        let xml = splice_cells(original, e.span, &edits);
+        match e.role {
+            CellElementRole::Table => xml,
+            _ => strip_linesegarray(&xml),
+        }
+    };
+    if !p.dirty.is_dirty() {
+        let mut out = String::with_capacity(b - a);
+        let mut at = a;
+        for e in &src.elements {
+            out.push_str(&strip_linesegarray(&original[at..e.span.0]));
+            out.push_str(&element(e));
+            at = e.span.1;
+        }
+        out.push_str(&strip_linesegarray(&original[at..b]));
+        return out;
+    }
+    let open_end = original[a..b].find('>').map_or(b, |i| a + i + 1);
+    let mut out = synth::set_attr(
+        &original[a..open_end],
+        "paraPrIDRef",
+        &(ctx.pref)(p.para_shape),
+    );
+    let mut elements = src.elements.iter().peekable();
+    let push_element = |out: &mut String, e: &CellElement| {
+        let xml = element(e);
+        if xml.is_empty() {
+            return; // a deleted nested table
+        }
+        // The run around it follows the model's (a format edit covers the element's own run too).
+        let run = p
+            .runs
+            .iter()
+            .find(|r| r.char_ref == e.char_ref)
+            .map(|r| (ctx.cref)(r.char_shape))
+            .or_else(|| e.char_ref.clone())
+            .unwrap_or_else(|| "0".into());
+        match e.place {
+            CellElementPlace::Paragraph => out.push_str(&xml),
+            CellElementPlace::Run => {
+                out.push_str(&format!("<hp:run charPrIDRef=\"{run}\">{xml}</hp:run>"))
+            }
+            CellElementPlace::Text => out.push_str(&format!(
+                "<hp:run charPrIDRef=\"{run}\"><hp:t>{xml}</hp:t></hp:run>"
+            )),
+        }
+    };
+    // The original text is what lies between the elements.
+    let mut pieces = Vec::with_capacity(src.elements.len() + 1);
+    let mut at = open_end;
+    for e in &src.elements {
+        pieces.push(&original[at..e.span.0]);
+        at = e.span.1;
+    }
+    pieces.push(&original[at..b]);
+    let text: String = p.runs.iter().map(run_text).collect();
+    let mut writer = TextWriter::following(&pieces, &text, ctx.wide_blank_is_element);
+    let body_at = out.len();
+    let mut pos = 0usize;
+    for run in &p.runs {
+        let text = run_text(run);
+        // Beside elements an empty run is only the element's own; without any it is the blank line itself.
+        if text.is_empty() && !src.elements.is_empty() {
+            continue;
+        }
+        let cref = (ctx.cref)(run.char_shape);
+        let mut rest = text.as_str();
+        loop {
+            while let Some(e) = elements.next_if(|e| e.at <= pos) {
+                push_element(&mut out, e);
+            }
+            let cut = elements
+                .peek()
+                .and_then(|e| rest.char_indices().nth(e.at - pos))
+                .map_or(rest.len(), |(i, _)| i);
+            let (head, tail) = rest.split_at(cut);
+            out.push_str(&format!(
+                "<hp:run charPrIDRef=\"{cref}\"><hp:t>{}</hp:t></hp:run>",
+                writer.xml(head)
+            ));
+            pos += head.chars().count();
+            rest = tail;
+            if rest.is_empty() {
+                break;
+            }
+        }
+    }
+    for e in elements {
+        push_element(&mut out, e);
+    }
+    if out.len() == body_at {
+        let cref = (ctx.cref)(p.runs.first().map_or(0, |r| r.char_shape));
+        out.push_str(&format!(
+            "<hp:run charPrIDRef=\"{cref}\"><hp:t></hp:t></hp:run>"
+        ));
+    }
+    out.push_str("</hp:p>");
+    out
 }
 
 /// The original bytes of an untouched nested table inside a cell being rebuilt: `(holder, tbl)` —
@@ -2650,6 +3169,134 @@ fn paragraph_close_at(s: &str, from: usize) -> Option<usize> {
     None
 }
 
+/// #697 — bring the `<hp:pic>`s of a paragraph written back from its original bytes to the model's sizes; the
+/// rest of each picture (crop, effects, placement) stays. The stored line layout goes: a line holding a
+/// picture is as tall as it. `None` = every size is the original's.
+fn fit_pics(xml: &str, p: &Paragraph) -> Option<String> {
+    let images: Vec<&ImageRef> = p
+        .runs
+        .iter()
+        .flat_map(|r| &r.content)
+        .filter_map(|i| match i {
+            Inline::Image(im) => Some(im),
+            _ => None,
+        })
+        .collect();
+    if images.is_empty() {
+        return None;
+    }
+    let mut pics: Vec<(usize, usize)> = Vec::new();
+    let mut at = 0;
+    while let Some(a) = xml[at..].find("<hp:pic ").map(|i| at + i) {
+        const CLOSE: &str = "</hp:pic>";
+        at = a + xml[a..].find(CLOSE)? + CLOSE.len();
+        pics.push((a, at));
+    }
+    let of = |im: &ImageRef| {
+        let same = |&&(a, b): &&(usize, usize)| {
+            first_attr(&xml[a..b], "binaryItemIDRef") == Some(im.bin_ref.as_str())
+        };
+        let mut found = pics.iter().filter(same);
+        found.next().filter(|_| found.next().is_none()).copied()
+    };
+    // In document order when they are the paragraph's own; else (a table's pictures are in there too) by name.
+    let paired = images.len() == pics.len();
+    let mut edits: Vec<(usize, usize, String)> = images
+        .iter()
+        .enumerate()
+        .filter_map(|(i, im)| {
+            let (a, b) = if paired { pics[i] } else { of(im)? };
+            Some((
+                a,
+                b,
+                resize_pic(&xml[a..b], im.width.max(1), im.height.max(1))?,
+            ))
+        })
+        .collect();
+    if edits.is_empty() {
+        return None;
+    }
+    edits.sort_by_key(|e| std::cmp::Reverse(e.0));
+    let mut out = xml.to_string();
+    for (a, b, pic) in edits {
+        out.replace_range(a..b, &pic);
+    }
+    Some(if out.contains("<hp:tbl") {
+        out
+    } else {
+        strip_linesegarray(&out)
+    })
+}
+
+/// A `<hp:pic>` at another display size: its size elements, its center and the scale and offsets of its
+/// drawing matrices. The original image's size, crop and effects are in their own units and stay. `None` when
+/// it already has that size (or states none).
+fn resize_pic(pic: &str, w: i32, h: i32) -> Option<String> {
+    fn number(el: &str, name: &str) -> Option<f64> {
+        first_attr(el, name)?.trim().parse().ok()
+    }
+    /// Rewrite the first `<name …>` tag.
+    fn tag(s: &mut String, name: &str, edit: impl Fn(&str) -> String) {
+        let open = format!("<{name} ");
+        if let Some(a) = s.find(&open) {
+            if let Some(b) = s[a..].find('>').map(|i| a + i + 1) {
+                let el = edit(&s[a..b]);
+                s.replace_range(a..b, &el);
+            }
+        }
+    }
+    let size = &pic[pic.find("<hp:sz ")?..];
+    let (w0, h0) = (number(size, "width")?, number(size, "height")?);
+    if w0 <= 0.0 || h0 <= 0.0 || (w0, h0) == (f64::from(w), f64::from(h)) {
+        return None;
+    }
+    let (rw, rh) = (f64::from(w) / w0, f64::from(h) / h0);
+    let whole = |v: f64| (v.round() as i64).to_string();
+    let sized = |el: &str, w: f64, h: f64| {
+        synth::set_attr(
+            &synth::set_attr(el, "width", &whole(w)),
+            "height",
+            &whole(h),
+        )
+    };
+    let mut out = pic.to_string();
+    tag(&mut out, "hp:sz", |el| {
+        sized(el, f64::from(w), f64::from(h))
+    });
+    // 0 = drawn at the display size.
+    tag(&mut out, "hp:curSz", |el| {
+        match (number(el, "width"), number(el, "height")) {
+            (Some(cw), Some(ch)) if cw > 0.0 && ch > 0.0 => sized(el, cw * rw, ch * rh),
+            _ => sized(el, f64::from(w), f64::from(h)),
+        }
+    });
+    let scaled = |el: &str, name: &str, by: f64, round: bool| match number(el, name) {
+        Some(v) if v != 0.0 => {
+            let v = v * by;
+            let text = if round {
+                whole(v)
+            } else {
+                ((v * 1e6).round() / 1e6).to_string()
+            };
+            synth::set_attr(el, name, &text)
+        }
+        _ => el.to_string(),
+    };
+    tag(&mut out, "hp:rotationInfo", |el| {
+        scaled(&scaled(el, "centerX", rw, true), "centerY", rh, true)
+    });
+    for (name, x, y) in [
+        ("hc:transMatrix", "e3", "e6"),
+        ("hc:scaMatrix", "e1", "e5"),
+        ("hc:rotMatrix", "e3", "e6"),
+    ] {
+        tag(&mut out, name, |el| {
+            scaled(&scaled(el, x, rw, false), y, rh, false)
+        });
+    }
+    Some(out)
+}
+
 /// Re-emit an EDITED simple paragraph in place: keep its original `<hp:p …>` open tag verbatim
 /// (preserves id/paraPrIDRef/styleIDRef/pageBreak/… attrs), and rebuild the run content from the
 /// AST. Each run references a synthesized charPr if it was re-formatted (`char_shape` interned),
@@ -2707,11 +3354,29 @@ fn reemit_paragraph(orig_para: &str, p: &Paragraph, plan: &SynthPlan) -> String 
     if p.runs.is_empty() {
         out.push_str(EMPTY_RUN_XML);
     }
+    let mut writer = text_writer(&p.runs, &[&orig_para[open_end..]], plan);
     for run in &p.runs {
-        out.push_str(&emit_text_run(run, plan));
+        out.push_str(&emit_text_run(run, plan, &mut writer));
     }
     out.push_str("</hp:p>");
     out
+}
+
+/// #691 — the writer for `runs` = the new text of a paragraph whose original text is in `pieces`.
+fn text_writer<'a>(runs: &[Run], pieces: &[&'a str], plan: &SynthPlan) -> TextWriter<'a> {
+    let text: String = runs.iter().map(run_text).collect();
+    TextWriter::following(pieces, &text, plan.wide_blank_is_element)
+}
+
+/// A run's text (its non-text inlines left out).
+fn run_text(run: &Run) -> String {
+    run.content
+        .iter()
+        .filter_map(|i| match i {
+            Inline::Text(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The placeholder run a paragraph gets when its run list came back empty — a `<hp:p>` with no
@@ -2724,8 +3389,8 @@ const EMPTY_RUN_XML: &str = "<hp:run charPrIDRef=\"0\"><hp:t></hp:t></hp:run>";
 /// keeps the shape INDEX but not the id) must not fall back to `"0"`. The run's own id stays ahead of
 /// the pool table so an untouched run keeps its exact bytes (the pool maps a value to ONE id; a header
 /// can hold equal-valued duplicates). Non-text inlines are FILTERED — callers must keep object-bearing
-/// runs off this path.
-fn emit_text_run(run: &Run, plan: &SynthPlan) -> String {
+/// runs off this path. `writer` writes the paragraph's text, so its runs come here in order.
+fn emit_text_run(run: &Run, plan: &SynthPlan, writer: &mut TextWriter) -> String {
     let cref = plan
         .char_ref
         .get(&run.char_shape)
@@ -2733,17 +3398,9 @@ fn emit_text_run(run: &Run, plan: &SynthPlan) -> String {
         .or_else(|| run.char_ref.clone())
         .or_else(|| plan.pool_char_ref.get(&run.char_shape).cloned())
         .unwrap_or_else(|| "0".to_string());
-    let text: String = run
-        .content
-        .iter()
-        .filter_map(|i| match i {
-            Inline::Text(t) => Some(t.as_str()),
-            _ => None,
-        })
-        .collect();
     format!(
         "<hp:run charPrIDRef=\"{cref}\"><hp:t>{}</hp:t></hp:run>",
-        xml_escape(&text)
+        writer.xml(&run_text(run))
     )
 }
 
@@ -2797,8 +3454,9 @@ fn reemit_paragraph_text_zone(
     if lo == hi {
         out.push_str(EMPTY_RUN_XML);
     }
+    let mut writer = text_writer(&p.runs[lo..hi], &[&orig_para[s0..e0]], plan);
     for run in &p.runs[lo..hi] {
-        out.push_str(&emit_text_run(run, plan));
+        out.push_str(&emit_text_run(run, plan, &mut writer));
     }
     // The tail keeps its objects but DROPS `<hp:linesegarray>`: it is layout cache for the text we
     // just replaced, and the `simple` lane omits it for exactly the same reason (한/글 recomputes).
@@ -2871,11 +3529,7 @@ enum RunPiece {
     Equation(EquationRef),
     /// An INLINE 그림 (a run-level `<hp:pic>` beside text). Image-ONLY paragraphs still use
     /// [`EmitBlock::Image`]; mixed hosts (issue 82) must not drop their text.
-    Image {
-        bin_ref: String,
-        width: i32,
-        height: i32,
-    },
+    Image(ImageRef),
     /// A foot/endnote whose body is emitted (via `emit_cell_content`) into a `<hp:subList>` inside
     /// the note ctrl — needs the emit context, so it's rendered at emit time, not pre-rendered.
     Note {
@@ -2928,6 +3582,10 @@ struct EmitTable {
     /// #440 — the holder `<hp:p>`'s paragraph shape (`Table::holder_para_shape`); `None` ⇒ the
     /// section fallback `paraPrIDRef` (legacy).
     holder_para: Option<usize>,
+    /// #696 — the holder run's char shape (`Table::holder_char_shape`); `None` ⇒ the section fallback.
+    holder_char: Option<usize>,
+    /// #360 — page-number controls to write in the holder's run, before the table.
+    holder_marks: String,
     /// #441 — `<hp:pos treatAsChar>`; `true` = the legacy inline table.
     treat_as_char: bool,
     /// #467 — floating placement (`Table::float_placement`); `None` = the legacy inline `<hp:pos>`.
@@ -2996,12 +3654,12 @@ enum EmitBlock {
         page_break: bool,
     },
     Table(Box<EmitTable>),
-    /// An image, emitted as a `<hp:pic>` wrapped in its own paragraph. `bin_ref` is the manifest
-    /// item id + `binaryItemIDRef`; width/height are the display size in HWPUNIT.
+    /// An image, emitted as a `<hp:pic>` wrapped in its own paragraph ([`pic_xml`]). The paragraph and its
+    /// run keep their own shapes (#696) — the line a picture stands in is spaced and aligned by them.
     Image {
-        bin_ref: String,
-        width: i32,
-        height: i32,
+        image: ImageRef,
+        para_shape: usize,
+        char_shape: usize,
     },
     /// A 수식, emitted as `<hp:equation>` wrapped in its own paragraph (the script is verbatim).
     Equation(EquationRef),
@@ -3043,19 +3701,19 @@ fn project_block(b: &Block) -> EmitBlock {
                 .any(|i| matches!(i, Inline::Image(_)))
                 && !paragraph_has_visible_text(p) =>
         {
-            let im = p
+            let (im, char_shape) = p
                 .runs
                 .iter()
-                .flat_map(|r| &r.content)
-                .find_map(|i| match i {
-                    Inline::Image(im) => Some(im),
+                .flat_map(|r| r.content.iter().map(|i| (i, r.char_shape)))
+                .find_map(|(i, shape)| match i {
+                    Inline::Image(im) => Some((im, shape)),
                     _ => None,
                 })
                 .expect("guard guarantees an image");
             EmitBlock::Image {
-                bin_ref: im.bin_ref.clone(),
-                width: im.width,
-                height: im.height,
+                image: im.clone(),
+                para_shape: p.para_shape,
+                char_shape,
             }
         }
         // An equation-ONLY paragraph → EmitBlock::Equation (also before the text path). The .hwp lift
@@ -3108,6 +3766,8 @@ fn project_block(b: &Block) -> EmitBlock {
             header_off: table_emit_props(t).1,
             title_cells_known: t.title_cells_known,
             holder_para: t.holder_para_shape,
+            holder_char: t.holder_char_shape,
+            holder_marks: String::new(),
             treat_as_char: table_emit_props(t).0,
             float: t.float_placement.clone(),
             tbl_page_break: table_emit_props(t).2,
@@ -3130,16 +3790,19 @@ fn project_block(b: &Block) -> EmitBlock {
 fn emit_blocks(blocks: &[Block]) -> Vec<EmitBlock> {
     let mut out = Vec::new();
     let mut pending_pb = false;
+    let mut pending_marks = String::new(); // page-number controls of a dropped anchor paragraph (#360)
     for (i, b) in blocks.iter().enumerate() {
         if let Block::Paragraph(p) = b {
             if is_pure_table_anchor(p) {
                 pending_pb |= p.page_break_before;
+                pending_marks.extend(p.page_number_marks.iter().map(page_mark_xml));
                 continue;
             }
         }
         let mut eb = project_block(b);
         if let EmitBlock::Table(t) = &mut eb {
             t.page_break = std::mem::take(&mut pending_pb);
+            t.holder_marks = std::mem::take(&mut pending_marks);
             t.holder_para = t.holder_para.or_else(|| dropped_anchor_shape(blocks, i));
         }
         out.push(eb);
@@ -3244,7 +3907,7 @@ fn placed_cells(t: &Table) -> Vec<PlacedCell> {
             col_span: cell.col_span.max(1),
             row_span: cell.row_span.max(1),
             content: emit_blocks(&cell.blocks),
-            bf_key: bf_spec(&cell.borders, cell.shade_color).map(|s| bf_key(&s)),
+            bf_key: cell_bf_spec(cell).map(|s| bf_key(&s)),
             padding: cell.padding,
             // 이슈 074: 셀 실폭을 그대로 재방출한다 — 열 격자 합으로 바꿔 쓰면 행마다 열 경계가
             // 다른 표(ragged)에서 폭이 최대 2배까지 틀어지고, 재열기 시 셀 글이 더 줄바꿈돼
@@ -3277,7 +3940,11 @@ fn para_runs(p: &Paragraph) -> Vec<RunPiece> {
             )
         })
     };
-    let mut out = Vec::new();
+    let mut out: Vec<RunPiece> = p
+        .page_number_marks
+        .iter()
+        .map(|m| RunPiece::Ctrl(page_mark_xml(m)))
+        .collect();
     for r in &p.runs {
         // Common case (no inline markers): collapse the run's text into one piece — byte-identical.
         if !has_marker(r) {
@@ -3322,11 +3989,7 @@ fn para_runs(p: &Paragraph) -> Vec<RunPiece> {
                 }
                 Inline::Image(im) => {
                     flush(&mut text, &mut out);
-                    out.push(RunPiece::Image {
-                        bin_ref: im.bin_ref.clone(),
-                        width: im.width,
-                        height: im.height,
-                    });
+                    out.push(RunPiece::Image(im.clone()));
                 }
                 Inline::Bookmark(name) => {
                     flush(&mut text, &mut out);
@@ -3413,15 +4076,17 @@ fn emit_cell_content(out: &mut String, blocks: &[EmitBlock], ctx: &BodyCtx, next
                     .unwrap_or_else(|| base_para_ref.to_string());
                 out.push_str(&format!(
                     "<hp:p id=\"{pid}\" paraPrIDRef=\"{holder_ref}\" styleIDRef=\"0\" pageBreak=\"{pb}\" columnBreak=\"0\" merged=\"0\"><hp:run charPrIDRef=\"{}\">",
-                    ctx.plain_ref
+                    tbl.holder_char
+                        .map_or_else(|| ctx.plain_ref.to_string(), ctx.cref)
                 ));
+                out.push_str(&tbl.holder_marks);
                 emit_table(out, tid, tbl, ctx, next_id);
                 out.push_str("<hp:t></hp:t></hp:run></hp:p>");
             }
             EmitBlock::Image {
-                bin_ref,
-                width,
-                height,
+                image,
+                para_shape,
+                char_shape,
             } => {
                 let pid = *next_id;
                 let picid = *next_id + 1;
@@ -3430,11 +4095,9 @@ fn emit_cell_content(out: &mut String, blocks: &[EmitBlock], ctx: &BodyCtx, next
                     out,
                     pid,
                     picid,
-                    bin_ref,
-                    *width,
-                    *height,
-                    base_para_ref,
-                    ctx.plain_ref,
+                    image,
+                    &(ctx.pref)(*para_shape),
+                    &(ctx.cref)(*char_shape),
                 );
             }
             EmitBlock::Equation(eq) => {
@@ -3456,23 +4119,27 @@ fn emit_pic(
     out: &mut String,
     pid: u64,
     picid: u64,
-    bin_ref: &str,
-    w: i32,
-    h: i32,
+    image: &ImageRef,
     base_para_ref: &str,
     plain_ref: &str,
 ) {
     out.push_str(&format!(
         "<hp:p id=\"{pid}\" paraPrIDRef=\"{base_para_ref}\" styleIDRef=\"0\" pageBreak=\"0\" columnBreak=\"0\" merged=\"0\"><hp:run charPrIDRef=\"{plain_ref}\">{}<hp:t></hp:t></hp:run></hp:p>",
-        pic_xml(picid, bin_ref, w, h)
+        pic_xml(picid, image)
     ));
 }
 
 /// The bare `<hp:pic …>…</hp:pic>` element (no paragraph/run wrapper) — shared by the
 /// own-paragraph emitter above and the INLINE run piece (a picture beside text, issue 82).
-fn pic_xml(picid: u64, bin_ref: &str, w: i32, h: i32) -> String {
-    let w = w.max(1);
-    let h = h.max(1);
+/// The `<hp:pic>` of a picture written from the model: its original markup at the model's size when it has one
+/// (a moved picture, #697), else a plain one.
+fn pic_xml(picid: u64, image: &ImageRef) -> String {
+    let bin_ref = &image.bin_ref;
+    let w = image.width.max(1);
+    let h = image.height.max(1);
+    if let Some(xml) = &image.source_xml {
+        return resize_pic(xml, w, h).unwrap_or_else(|| xml.clone());
+    }
     let (cx, cy) = (w / 2, h / 2);
     format!(
         "<hp:pic id=\"{picid}\" zOrder=\"0\" numberingType=\"PICTURE\" textWrap=\"TOP_AND_BOTTOM\" textFlow=\"BOTH_SIDES\" lock=\"0\" dropcapstyle=\"None\" href=\"\" groupLevel=\"0\" instid=\"{picid}\" reverse=\"0\">\
@@ -3552,6 +4219,8 @@ struct BodyCtx<'a> {
     plain_ref: &'a str,
     bf: &'a str,
     bf_ref: &'a BTreeMap<String, String>,
+    /// [`SynthPlan::wide_blank_is_element`].
+    wide_blank_is_element: bool,
 }
 
 /// Emit one `<hp:p>` from its [`RunPiece`] sequence: Text pieces resolve their char_shape via
@@ -3581,7 +4250,7 @@ fn emit_paragraph(
             RunPiece::Text(text, idx) => out.push_str(&format!(
                 "<hp:run charPrIDRef=\"{}\"><hp:t>{}</hp:t></hp:run>",
                 (ctx.cref)(*idx),
-                xml_escape(text)
+                TextWriter::fresh(ctx.wide_blank_is_element).xml(text)
             )),
             RunPiece::Ctrl(xml) => {
                 out.push_str(&format!("<hp:run charPrIDRef=\"0\">{xml}</hp:run>"));
@@ -3595,17 +4264,13 @@ fn emit_paragraph(
                     equation_xml(eqid, eq)
                 ));
             }
-            RunPiece::Image {
-                bin_ref,
-                width,
-                height,
-            } => {
+            RunPiece::Image(im) => {
                 let picid = *next_id;
                 *next_id += 1;
                 out.push_str(&format!(
                     "<hp:run charPrIDRef=\"{}\">{}<hp:t></hp:t></hp:run>",
                     ctx.plain_ref,
-                    pic_xml(picid, bin_ref, *width, *height)
+                    pic_xml(picid, im)
                 ));
             }
             RunPiece::Note {
@@ -3642,7 +4307,7 @@ fn emit_paragraph(
 fn emit_table(out: &mut String, tid: u64, t: &EmitTable, ctx: &BodyCtx, next_id: &mut u64) {
     let (bf, bf_ref) = (ctx.bf, ctx.bf_ref);
     const W_DEFAULT: u64 = 42520; // standard A4 text width in HWPUNIT (fallback when widths unknown)
-    const RH: u64 = 2200; // ~7.7mm per row (fallback when stored heights unknown)
+    const RH: u64 = hwp_model::document::NEW_TABLE_ROW_HEIGHT as u64; // when stored heights are unknown
     let (rows, cols) = (t.rows, t.cols);
     // Use the CAPTURED per-column widths when they're present and valid (one positive entry per
     // column) — this preserves a .hwp table's real proportions (e.g. a narrow label column + wide
@@ -3692,7 +4357,7 @@ fn emit_table(out: &mut String, tid: u64, t: &EmitTable, ctx: &BodyCtx, next_id:
     let w = w_total; // table box width = sum of column widths
                      // Outer margins: unknown (editor tables) → the legacy 283 box. See `emit_outer_margin`.
     let [oml, omr, omt, omb] = t.outer_margin.map_or([283; 4], |m| m.map(|v| v.max(0)));
-    let [iml, imr, imt, imb] = t.padding.unwrap_or([510, 510, 141, 141]);
+    let [iml, imr, imt, imb] = t.padding.unwrap_or(hwp_model::document::NEW_TABLE_PADDING);
     // Table OUTLINE borderFill (표 외곽): the synthesized faithful entry, else the reused document bf.
     // 이슈 247: 저장 높이가 정확값이면 HWPX 에도 그렇게 적는다(자동 맞춤 안 함).
     let no_adjust = u8::from(t.fixed_row_heights);
@@ -4076,7 +4741,7 @@ mod tests {
         assert_eq!(texts, "본문", "그림 옆 텍스트가 살아 있어야 한다");
         assert_eq!(
             runs.iter()
-                .filter(|p| matches!(p, RunPiece::Image { .. }))
+                .filter(|p| matches!(p, RunPiece::Image(_)))
                 .count(),
             1,
             "그림도 인라인 조각으로 함께 나가야 한다"
@@ -4096,6 +4761,7 @@ mod tests {
             plain_ref: "0",
             bf: "1",
             bf_ref: &BTreeMap::new(),
+            wide_blank_is_element: false,
         };
         let mixed = para_with(vec![
             Inline::Text("앞".into()),
@@ -5040,7 +5706,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            emit_text_run(&fresh, &plan),
+            emit_text_run(&fresh, &plan, &mut TextWriter::fresh(false)),
             r#"<hp:run charPrIDRef="9"><hp:t>가</hp:t></hp:run>"#
         );
         let own = Run {
@@ -5048,12 +5714,15 @@ mod tests {
             ..fresh.clone()
         };
         assert!(
-            emit_text_run(&own, &plan).starts_with(r#"<hp:run charPrIDRef="7">"#),
+            emit_text_run(&own, &plan, &mut TextWriter::fresh(false))
+                .starts_with(r#"<hp:run charPrIDRef="7">"#),
             "원래 id 가 헤더 표보다 앞선다"
         );
         plan.char_ref.insert(3, "42".into());
-        assert!(emit_text_run(&own, &plan).starts_with(r#"<hp:run charPrIDRef="42">"#));
-        assert!(emit_text_run(&fresh, &plan).starts_with(r#"<hp:run charPrIDRef="42">"#));
+        assert!(emit_text_run(&own, &plan, &mut TextWriter::fresh(false))
+            .starts_with(r#"<hp:run charPrIDRef="42">"#));
+        assert!(emit_text_run(&fresh, &plan, &mut TextWriter::fresh(false))
+            .starts_with(r#"<hp:run charPrIDRef="42">"#));
     }
 
     /// secPr 호스트: 구조 런과 `<hp:linesegarray>` 를 뺀 **텍스트 런만** 새로 쓴다.

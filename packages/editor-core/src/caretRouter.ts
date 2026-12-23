@@ -14,7 +14,7 @@ import { collectFocusTargets, type FocusCellAddress, type FocusOffset, type Focu
 import type { EngineAdapter } from "./adapter";
 import type { DocSession } from "./session";
 import type { RunStyle } from "./runs";
-import type { CellCaretRect } from "./types";
+import type { CellCaretRect, RunSpec } from "./types";
 
 /** 어느 편집 표면의 캐럿인가 — 방향키 경계 동작이 갈린다(셀은 셀 이동으로 강등, 본문은 줄 이동). */
 export type CaretKind = "cell" | "body";
@@ -201,19 +201,17 @@ export class CaretRouter {
     this.body.revalidate();
   }
 
-  /** 현재 캐럿과 같은 문단에서 시작한 마우스 드래그만 텍스트 레인이 소유한다. */
+  /** 고칠 수 있는 글 위에서 시작한 마우스 드래그를 텍스트 레인이 소유한다(#699 — 캐럿이 없어도).
+   *  캐럿은 실제로 끌리기 시작할 때 옮겨진다. 순서는 `clickAt` 과 같다: 셀 먼저, 아니면 본문 문단. */
   async beginDragAt(page: number, x: number, y: number): Promise<boolean> {
     this.endDrag();
     const generation = this.dragGeneration;
-    const kind = this.active;
-    if (!kind) return false;
-    const owned =
-      kind === "cell"
-        ? await this.cell.beginDragAt(page, x, y)
-        : await this.body.beginDragAt(page, x, y);
+    let kind: CaretKind | null = (await this.cell.beginDragAt(page, x, y)) ? "cell" : null;
     if (generation !== this.dragGeneration) return false;
-    if (owned && this.active === kind) this.dragging = kind;
-    return owned && this.active === kind;
+    if (!kind) kind = (await this.body.beginDragAt(page, x, y)) ? "body" : null;
+    if (generation !== this.dragGeneration) return false;
+    this.dragging = kind;
+    return kind !== null;
   }
 
   /** 텍스트 드래그 focus 이동. 컨트롤러가 시작 문단 경계 안으로 클램프한다. */
@@ -332,6 +330,24 @@ export class CaretRouter {
     return this.enqueueCommand(async () => {
       if (this.active === "cell") return this.cell.deleteBack();
       if (this.active === "body") return this.body.deleteBack();
+      return false;
+    });
+  }
+
+  /** 고른 글자 범위의 런(서식 포함), 범위가 없으면 null. 앞서 친 글이 다 들어간 뒤에 읽는다. */
+  async readRange(): Promise<RunSpec[] | null> {
+    return this.enqueueCommand(async () => {
+      if (this.active === "cell") return this.cell.readRange();
+      if (this.active === "body") return this.body.readRange();
+      return null;
+    });
+  }
+
+  /** 고른 글자 범위만 지운다. 범위가 없으면 false 이고 아무것도 지우지 않는다. */
+  async deleteRange(): Promise<boolean> {
+    return this.enqueueCommand(async () => {
+      if (this.active === "cell") return this.cell.deleteRange();
+      if (this.active === "body") return this.body.deleteRange();
       return false;
     });
   }

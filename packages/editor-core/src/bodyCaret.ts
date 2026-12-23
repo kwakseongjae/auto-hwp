@@ -28,7 +28,7 @@ import type { EngineAdapter } from "./adapter";
 import { clampOffset } from "./caret";
 import { type RangeRect, rectsFromCharBoxes, selRange } from "./caretRange";
 import { TypingCoalescer } from "./coalesce";
-import { inheritStyleAt, rangeHasStyle, runsText, spliceRuns, styleRunRange, type ToggleKey } from "./cellCaret";
+import { inheritStyleAt, rangeHasStyle, runsText, sliceRuns, spliceRuns, styleRunRange, type ToggleKey } from "./cellCaret";
 import { Emitter } from "./events";
 import { validFocusAddress, type FocusOffset, type FocusParagraphAddress, type PrepareFocus } from "./focus";
 import type { RunStyle } from "./runs";
@@ -347,6 +347,8 @@ export class BodyCaretController {
   private chain: Promise<unknown> = Promise.resolve();
   /** 마우스 글자 드래그가 이 문단을 소유하는 동안 true. 포인터 이동은 React state 없이 여기로 온다. */
   private dragging = false;
+  /** #699 — 살아 있는 캐럿 밖에서 누른 드래그의 시작 자리와 그 문단의 기하. 끌리기 전에는 아무것도 바꾸지 않는다. */
+  private pressed: { anchor: BodyCaretAnchor; boxes: CharBox[]; page: number } | null = null;
   /** `endDrag()` 뒤 늦게 돌아온 hit-test가 dragging=true를 부활시키지 못하게 하는 취소 세대. */
   private dragGeneration = 0;
   /** 현재 문단의 문자 박스 캐시 — 방향키 이동은 이걸로 즉답(엔진 왕복 0). 커밋 때 갱신된다. */
@@ -380,6 +382,7 @@ export class BodyCaretController {
     this.focusVersion++;
     this.dragGeneration++;
     this.dragging = false;
+    this.pressed = null;
     this.boxes = null;
     if (this.state) {
       this.state = null;
@@ -443,6 +446,16 @@ export class BodyCaretController {
     return { boxes, runs, text };
   }
 
+  /** 한 문단의 띠들 가운데 글이 온전히 놓인 것. 쪽 끝에서 다음 쪽으로 밀린 문단은 앞 쪽에 빈 띠 한 조각을 남기므로
+   *  첫 띠만 보면 안 된다 — 큰 띠부터 맞춰 본다. 글이 정말 두 쪽에 나뉘었으면 `null`. */
+  private async resolveAny(bands: { page: number; hit: BlockHit }[]): Promise<{ page: number; boxes: CharBox[]; text: string } | null> {
+    for (const { page, hit } of [...bands].sort((a, b) => b.hit.h - a.hit.h)) {
+      const geo = await this.resolve(page, hit);
+      if (geo) return { page, ...geo };
+    }
+    return null;
+  }
+
   /** 편집 가능한 **본문 문단** 밴드만 통과시킨다. 표/그림/구조 문단은 이 캐럿의 대상이 아니다.
    *  `own_hit_test`는 빈 곳을 눌러도 가장 가까운 밴드를 돌려주므로(근접 스냅), 클릭 y가 밴드 **안**일
    *  때만 캐럿을 준다 — 여백 클릭이 엉뚱한 문단에 캐럿을 남기지 않게. */
@@ -490,18 +503,32 @@ export class BodyCaretController {
     });
   }
 
-  /** 마우스 텍스트 드래그 시작. 현재 살아 있는 캐럿과 **같은 본문 문단 밴드**에서 시작할 때만
-   *  소유권을 얻는다. 시작점이 새 `{anchor, focus}`의 anchor가 되며 기존 범위는 접힌다. */
+  /** 마우스 텍스트 드래그 시작. 시작점이 새 `{anchor, focus}`의 anchor가 된다. 살아 있는 캐럿과 같은 문단
+   *  밴드면 기존 범위를 바로 접고, 다른 문단이면(#699 — 캐럿이 없을 때도) 누른 자리만 적어 두었다가 첫
+   *  `dragTo` 에 캐럿을 옮긴다. 문단 상자 밖(여백)에서 누르면 소유하지 않는다 — 상자 고르기의 자리다. */
   beginDragAt(page: number, x: number, y: number): Promise<boolean> {
     if (!this.supported) return Promise.resolve(false);
     const generation = ++this.dragGeneration;
     this.dragging = false;
+    this.pressed = null;
     return this.enqueue(async () => {
-      const a = this.state?.anchor;
-      if (!a || !this.boxes || page !== this.page) return false;
       const band = this.bandFor((await this.adapter.hitTest(page, x, y)) ?? null, y);
-      if (generation !== this.dragGeneration) return false;
-      if (!band || band.section !== a.section || band.block !== a.block) return false;
+      if (generation !== this.dragGeneration || !band) return false;
+      const a = this.state?.anchor;
+      if (!a || !this.boxes || page !== this.page || band.section !== a.section || band.block !== a.block) {
+        const { section, block } = band;
+        if (!this.session.canEdit({ kind: "paragraph", section, block, intent: "SetParagraphRuns" })) return false;
+        const geo = await this.resolve(page, band);
+        if (generation !== this.dragGeneration || !geo) return false;
+        // 밴드의 가로가 글보다 좁게 오는 백엔드도 있다 — 글자 상자까지 합쳐 잰다.
+        const left = Math.min(band.x, ...geo.boxes.map((b) => b.x));
+        const right = Math.max(band.x + band.w, ...geo.boxes.map((b) => b.x + b.adv));
+        if (x < left || x > right) return false;
+        const at = bodyOffsetAtPoint(geo.boxes, x, y);
+        this.pressed = { anchor: { section, block, offset: at, selAnchor: at, paraLen: geo.text.length }, boxes: geo.boxes, page };
+        this.dragging = true;
+        return true;
+      }
       const offset = bodyOffsetAtPoint(this.boxes, x, y);
       this.dragging = true;
       this.emit({ ...a, offset, selAnchor: offset });
@@ -513,7 +540,13 @@ export class BodyCaretController {
    *  밴드 밖/다른 페이지로 나가도 범위는 문단 경계 `[0, paraLen]` 안에 클램프된다. */
   dragTo(page: number, x: number, y: number): Promise<boolean> {
     return this.enqueue(async () => {
-      const a = this.state?.anchor;
+      if (this.dragging && this.pressed) {
+        this.typing.reset();
+        this.boxes = this.pressed.boxes;
+        this.page = this.pressed.page;
+      }
+      const a = this.pressed?.anchor ?? this.state?.anchor;
+      this.pressed = null;
       if (!this.dragging || !a || !this.boxes) return false;
       const offset =
         page === this.page ? bodyOffsetAtPoint(this.boxes, x, y) : page < this.page ? 0 : a.paraLen;
@@ -526,6 +559,7 @@ export class BodyCaretController {
   endDrag(): void {
     this.dragGeneration++;
     this.dragging = false;
+    this.pressed = null;
   }
 
   /** 좌우 방향키: 문단 안에서 `delta`만큼. 기하는 캐시된 박스로 즉답(엔진 왕복 없음).
@@ -608,6 +642,24 @@ export class BodyCaretController {
     });
   }
 
+  /** 고른 범위의 런(서식 포함). 범위가 없으면 null. 읽기 전용 — 셀 캐럿과 같은 규약. */
+  readRange(): Promise<RunSpec[] | null> {
+    return this.enqueue(async () => {
+      const a = this.state?.anchor;
+      if (!a || !this.supported || a.selAnchor === a.offset) return null;
+      const { start, end } = selRange(a.selAnchor, a.offset);
+      return sliceRuns(await this.adapter.blockRuns!(a.section, a.block), start, end);
+    });
+  }
+
+  /** 고른 범위를 지운다(undo 하나). 범위가 없으면 아무것도 지우지 않고 false. */
+  deleteRange(): Promise<boolean> {
+    return this.enqueue(async () => {
+      const a = this.state?.anchor;
+      return !!a && a.selAnchor !== a.offset && this.splice("", 0);
+    });
+  }
+
   /** Enter — 캐럿 자리에서 문단을 둘로 나눈다(`SplitParagraph` 하나 = undo 하나). 범위가 있으면 먼저
    *  그 범위를 지우고 나눈다(워드프로세서 관례)… 는 두 번의 커밋이 되므로 v1은 **범위를 지운 뒤 나누는
    *  것을 한 배치**로 보낸다(undo 하나). 커밋 뒤 캐럿은 새 문단의 맨 앞으로 간다. */
@@ -676,18 +728,13 @@ export class BodyCaretController {
    *  `offset`(고정단은 `selAnchor` ?? offset)에 세운다. 못 찾으면 **편집은 서고 캐럿만 사라진다**(018). */
   private async reanchor(section: number, block: number, offset: number, selAnchor?: number): Promise<void> {
     const from = this.state?.rect ?? { page: this.page, x: 0, top: 0, height: 1 };
-    const found = await this.reband(section, block, this.page, from);
-    if (!found) {
-      this.clear();
-      return;
-    }
-    const geo = await this.resolve(found.page, found.band);
+    const geo = await this.resolveAny(await this.reband(section, block, this.page, from));
     if (!geo) {
       this.clear();
       return;
     }
     this.boxes = geo.boxes;
-    this.page = found.page;
+    this.page = geo.page;
     const at = clampOffset(offset, geo.text.length);
     this.emit({ section, block, offset: at, selAnchor: clampOffset(selAnchor ?? at, geo.text.length), paraLen: geo.text.length });
   }
@@ -715,22 +762,23 @@ export class BodyCaretController {
     return true;
   }
 
-  /** 편집 후 문단 밴드를 다시 찾는다: 커밋으로 문단이 밀려 페이지를 옮겼을 수 있다(현재/다음/이전 순).
-   *  `blocksInRect`가 있으면 그걸로(정확), 없으면 캐럿 자리 재-히트테스트로 근사. 못 찾으면 null. */
-  private async reband(section: number, block: number, from: number, rect: CellCaretRect): Promise<{ page: number; band: BlockHit } | null> {
+  /** 편집 후 문단 밴드를 다시 찾는다: 커밋으로 문단이 밀려 페이지를 옮겼거나 두 쪽에 걸쳤을 수 있다(현재/다음/이전).
+   *  `blocksInRect`가 있으면 그걸로(정확), 없으면 캐럿 자리 재-히트테스트로 근사. */
+  private async reband(section: number, block: number, from: number, rect: CellCaretRect): Promise<{ page: number; hit: BlockHit }[]> {
     const pages = this.session.pages || from + 1;
     const order = [from, from + 1, from - 1].filter((p) => p >= 0 && p < Math.max(pages, from + 1));
-    for (const p of order) {
-      if (this.adapter.blocksInRect) {
-        const bands = await this.adapter.blocksInRect(p, 0, 0, 1e6, 1e6);
-        const b = bands.find((h) => h.section === section && h.block === block && h.kind === "paragraph");
-        if (b) return { page: p, band: b };
-      }
-      // blocksInRect가 없거나 아무것도 못 주면 캐럿 자리를 다시 찍어본다(같은 블록이면 채택).
-      const h = await this.adapter.hitTest(p, rect.x + 1, rect.top + rect.height / 2);
-      if (h && h.section === section && h.block === block && h.kind === "paragraph") return { page: p, band: h };
+    const own = (h: BlockHit | null) => !!h && h.section === section && h.block === block && h.kind === "paragraph";
+    const found: { page: number; hit: BlockHit }[] = [];
+    if (this.adapter.blocksInRect) {
+      for (const page of order) found.push(...(await this.adapter.blocksInRect(page, 0, 0, 1e6, 1e6)).filter(own).map((hit) => ({ page, hit })));
     }
-    return null;
+    if (found.length > 0) return found;
+    // blocksInRect가 없거나 아무것도 못 주면 캐럿 자리를 다시 찍어본다(같은 블록이면 채택).
+    for (const page of order) {
+      const hit = await this.adapter.hitTest(page, rect.x + 1, rect.top + rect.height / 2);
+      if (own(hit)) return [{ page, hit: hit! }];
+    }
+    return [];
   }
 
   /** 읽기 → splice → `SetParagraphRuns` 커밋 → 재앵커의 공용 레인(insertText/deleteBack).

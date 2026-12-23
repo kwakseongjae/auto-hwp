@@ -43,6 +43,12 @@ pub struct FindMatch {
     pub len: usize,
     pub section: usize,
     pub block: usize,
+    /// #692 — the cell holding the match (the path `SetTableCellRuns` takes) and the line of its text;
+    /// both absent for a body match. `node` is 0 for a cell match.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub path: Vec<hwp_ops::CellStep>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub para: Option<usize>,
 }
 
 impl From<&hwp_ops::find::Match> for FindMatch {
@@ -53,6 +59,8 @@ impl From<&hwp_ops::find::Match> for FindMatch {
             len: m.len,
             section: m.section,
             block: m.block,
+            path: m.path.clone(),
+            para: (!m.path.is_empty()).then_some(m.para),
         }
     }
 }
@@ -450,7 +458,7 @@ fn tools() -> Value {
         },
         {
             "name": "find_text",
-            "description": "Find occurrences of `query` in the open document's editable simple paragraphs (read-only). Searches top-level simple body paragraphs only (table cells / headers/footers / notes are out). Returns a count + one line per match.",
+            "description": "Find occurrences of `query` in the open document (read-only): editable simple body paragraphs and table cells, nested tables included (headers/footers / notes are out). Returns a count + one line per match.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -463,7 +471,7 @@ fn tools() -> Value {
         },
         {
             "name": "replace_text",
-            "description": "Replace `query` with `replacement` in the open document's editable simple paragraphs as ONE undo unit. With `all` true replaces every occurrence; otherwise only the first. Returns how many were replaced.",
+            "description": "Replace `query` with `replacement` in the open document's editable simple paragraphs and table cells as ONE undo unit. With `all` true replaces every occurrence; otherwise only the first. Returns how many were replaced, and how many were left because a picture or the like sits inside them.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1045,37 +1053,38 @@ fn do_find(
     Ok(hwp_ops::find::find_matches(doc, query, opts))
 }
 
-/// Replace `query` → `replacement` as ONE undo unit (replace-all when `all`, else the FIRST match).
-/// Returns the number replaced. Reused by `Intent::Replace` and the `replace_text` JSON tool.
+/// Replace `query` → `replacement` as ONE undo unit (replace-all when `all`, else the FIRST match that can
+/// be replaced). Returns the number replaced and the number of matches that cannot be
+/// ([`hwp_ops::find::replaceable`]). Reused by `Intent::Replace` and the `replace_text` JSON tool.
 fn do_replace(
     session: &mut Session,
     query: &str,
     replacement: &str,
     opts: hwp_ops::find::FindOptions,
     all: bool,
-) -> Result<usize, String> {
+) -> Result<(usize, usize), String> {
     let sess = session
         .doc
         .as_mut()
         .ok_or("no document open (call open_document first)")?;
     // Read matches/build ops against an immutable borrow first; ops own their data, so the mutable
     // `do_ops` borrow below is borrow-checker-safe.
-    let ops = if all {
-        hwp_ops::find::replace_all_ops(sess.doc(), query, replacement, opts)
-    } else {
-        match hwp_ops::find::find_matches(sess.doc(), query, opts).first() {
-            Some(m) => hwp_ops::find::replace_one_ops(sess.doc(), m, replacement),
-            None => Vec::new(),
-        }
-    };
-    // Count distinct matches replaced (robust against the op-builder's ops-per-match ratio).
-    let replaced = if all {
-        hwp_ops::find::find_count(sess.doc(), query, opts)
-    } else {
-        (!ops.is_empty()) as usize
+    let (ok, left): (Vec<_>, Vec<_>) = hwp_ops::find::find_matches(sess.doc(), query, opts)
+        .into_iter()
+        .partition(|m| hwp_ops::find::replaceable(sess.doc(), m));
+    let (ops, replaced) = match ok.first() {
+        None => (Vec::new(), 0),
+        Some(_) if all => (
+            hwp_ops::find::replace_all_ops(sess.doc(), query, replacement, opts),
+            ok.len(),
+        ),
+        Some(m) => (
+            hwp_ops::find::replace_one_ops(sess.doc(), m, replacement),
+            1,
+        ),
     };
     sess.do_ops(&ops).map_err(|e| e.to_string())?; // one undo unit; no-op if empty
-    Ok(replaced)
+    Ok((replaced, left.len()))
 }
 
 /// Insert `text` at a char-offset caret inside one simple paragraph as ONE undo unit (`do_op`). The
@@ -1153,11 +1162,8 @@ fn do_set_image_size(
     .map_err(|e| e.to_string()) // one undo unit
 }
 
-/// Move the image anchored at `(section, from)` to block index `to` as ONE undo unit: `DeleteBlock`
-/// + `InsertImageAt` batched via `do_ops`. NOTE (051 정정): a general `Op::MoveBlock` DOES exist (see
-///   [`do_move_block`]) — this image lane deliberately keeps the delete+insert pair because it
-///   RE-EMBEDS the bytes from the existing `BinData` (the moved copy is independent of the original
-///   reference). `width`/`height` preserve the image's current size across the move.
+/// Move the image anchored at `(section, from)` to block index `to` as ONE undo unit ([`hwp_ops::Op::MoveImage`]).
+/// `width`/`height` preserve the image's current size across the move.
 fn do_move_image(
     session: &mut Session,
     section: usize,
@@ -1166,62 +1172,18 @@ fn do_move_image(
     width: i32,
     height: i32,
 ) -> Result<(), String> {
-    use hwp_model::document::{Block, Inline};
-    use hwp_ops::Op;
-    let sess = session
+    session
         .doc
         .as_mut()
-        .ok_or("no document open (call open_document first)")?;
-    // Resolve the source paragraph's image bytes/kind from the store BEFORE mutating.
-    let (bytes, kind) = {
-        let doc = sess.doc();
-        let blk = doc
-            .sections
-            .get(section)
-            .and_then(|s| s.blocks.get(from))
-            .ok_or_else(|| format!("move_image: block ({section},{from}) out of range"))?;
-        let Block::Paragraph(p) = blk else {
-            return Err(format!(
-                "move_image: block ({section},{from}) is not a paragraph"
-            ));
-        };
-        let img = p
-            .runs
-            .iter()
-            .flat_map(|r| &r.content)
-            .find_map(|i| {
-                if let Inline::Image(img) = i {
-                    Some(img)
-                } else {
-                    None
-                }
-            })
-            .ok_or_else(|| format!("move_image: block ({section},{from}) has no image"))?;
-        let bin = doc
-            .bin_data
-            .iter()
-            .find(|b| b.bin_ref == img.bin_ref)
-            .ok_or_else(|| format!("move_image: bin_ref {:?} not found", img.bin_ref))?;
-        (bin.bytes.clone(), bin.kind.clone())
-    };
-    // Deleting `from` shifts later blocks down by one; rebase the insert index accordingly so the
-    // image lands where the user dropped it.
-    let insert_at = if to > from { to - 1 } else { to };
-    sess.do_ops(&[
-        Op::DeleteBlock {
+        .ok_or("no document open (call open_document first)")?
+        .do_op(&hwp_ops::Op::MoveImage {
             section,
-            index: from,
-        },
-        Op::InsertImageAt {
-            section,
-            index: insert_at,
-            bytes,
-            kind,
+            from,
+            to,
             width,
             height,
-        },
-    ])
-    .map_err(|e| e.to_string()) // one undo unit
+        })
+        .map_err(|e| e.to_string())
 }
 
 /// Move the block at `(section, from)` to block index `to` as ONE undo unit (`MoveBlock`). The
@@ -1347,6 +1309,136 @@ impl ParaAlign {
     }
 }
 
+/// #701 — where `SetPageNumber` puts the number. `outside`/`inside` = away from / next to the binding edge.
+#[cfg_attr(feature = "intent-schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageNumberPositionArg {
+    TopLeft,
+    TopCenter,
+    TopRight,
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
+    OutsideTop,
+    OutsideBottom,
+    InsideTop,
+    InsideBottom,
+}
+
+impl PageNumberPositionArg {
+    /// `None` for a control that shows nothing.
+    fn from_model(position: hwp_model::document::PageNumberPosition) -> Option<Self> {
+        [
+            Self::TopLeft,
+            Self::TopCenter,
+            Self::TopRight,
+            Self::BottomLeft,
+            Self::BottomCenter,
+            Self::BottomRight,
+            Self::OutsideTop,
+            Self::OutsideBottom,
+            Self::InsideTop,
+            Self::InsideBottom,
+        ]
+        .into_iter()
+        .find(|p| p.to_model() == position)
+    }
+
+    fn to_model(self) -> hwp_model::document::PageNumberPosition {
+        use hwp_model::document::PageNumberPosition as P;
+        match self {
+            Self::TopLeft => P::TopLeft,
+            Self::TopCenter => P::TopCenter,
+            Self::TopRight => P::TopRight,
+            Self::BottomLeft => P::BottomLeft,
+            Self::BottomCenter => P::BottomCenter,
+            Self::BottomRight => P::BottomRight,
+            Self::OutsideTop => P::OutsideTop,
+            Self::OutsideBottom => P::OutsideBottom,
+            Self::InsideTop => P::InsideTop,
+            Self::InsideBottom => P::InsideBottom,
+        }
+    }
+}
+
+/// #701 — how `SetPageNumber` spells the number: 1 · I · i · A · a.
+#[cfg_attr(feature = "intent-schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageNumberFormatArg {
+    Digit,
+    RomanUpper,
+    RomanLower,
+    LatinUpper,
+    LatinLower,
+}
+
+impl PageNumberFormatArg {
+    /// `None` for a format the commands cannot write (circled digits).
+    fn from_model(format: hwp_model::document::PageNumberFormat) -> Option<Self> {
+        [
+            Self::Digit,
+            Self::RomanUpper,
+            Self::RomanLower,
+            Self::LatinUpper,
+            Self::LatinLower,
+        ]
+        .into_iter()
+        .find(|f| f.to_model() == format)
+    }
+
+    fn to_model(self) -> hwp_model::document::PageNumberFormat {
+        use hwp_model::document::PageNumberFormat as F;
+        match self {
+            Self::Digit => F::Digit,
+            Self::RomanUpper => F::RomanUpper,
+            Self::RomanLower => F::RomanLower,
+            Self::LatinUpper => F::LatinUpper,
+            Self::LatinLower => F::LatinLower,
+        }
+    }
+}
+
+/// #701 — 머리말 or 꼬리말.
+#[cfg_attr(feature = "intent-schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HeaderFooterKind {
+    Header,
+    Footer,
+}
+
+impl HeaderFooterKind {
+    fn to_model(self) -> hwp_model::document::DecoKind {
+        match self {
+            Self::Header => hwp_model::document::DecoKind::Header,
+            Self::Footer => hwp_model::document::DecoKind::Footer,
+        }
+    }
+}
+
+/// #701 — the pages a header or footer is on.
+#[cfg_attr(feature = "intent-schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HeaderFooterPages {
+    Both,
+    Even,
+    Odd,
+}
+
+impl HeaderFooterPages {
+    fn to_model(self) -> hwp_model::document::ApplyPage {
+        use hwp_model::document::ApplyPage as A;
+        match self {
+            Self::Both => A::Both,
+            Self::Even => A::Even,
+            Self::Odd => A::Odd,
+        }
+    }
+}
+
 /// #483 — `SetTableProps.page_break` on the wire (`<hp:tbl pageBreak>` NONE/TABLE/CELL).
 #[cfg_attr(feature = "intent-schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -1426,7 +1518,7 @@ pub enum Intent {
     },
     /// Drop the pending proposal without applying it.
     DiscardProposal,
-    /// Read-only search of the open document's editable simple paragraphs.
+    /// Read-only search of the open document's editable simple paragraphs and table cells.
     Find {
         query: String,
         case_sensitive: bool,
@@ -1477,7 +1569,8 @@ pub enum Intent {
         height: i32,
     },
     /// Image overlay — move the image from block `from` to block `to` in `section` as ONE undo unit
-    /// (`DeleteBlock` + `InsertImageAt`; preserving `width`/`height`).
+    /// at `width`/`height`. It stays the file's own picture (crop, effects); refused when its paragraph holds
+    /// anything else (#697).
     MoveImage {
         section: usize,
         from: usize,
@@ -1583,6 +1676,47 @@ pub enum Intent {
         top_mm: f32,
         bottom_mm: f32,
     },
+    /// #701 — put a page number on the pages of `section` (absent = every section), in place of the one it
+    /// has. `dash` = 「- 1 -」 (default on). `start` = the first number, given to the section — with every
+    /// section, to the first one, and the others count on; absent = counting stays as it is. One undo unit.
+    SetPageNumber {
+        #[serde(default)]
+        section: Option<usize>,
+        position: PageNumberPositionArg,
+        #[serde(default)]
+        format: Option<PageNumberFormatArg>,
+        #[serde(default)]
+        dash: Option<bool>,
+        #[serde(default)]
+        start: Option<u16>,
+    },
+    /// #701 — take the page number off the pages of `section` (absent = every section). One undo unit.
+    RemovePageNumber {
+        #[serde(default)]
+        section: Option<usize>,
+    },
+    /// #701 — write the header (머리말) or footer (꼬리말) of `section` (absent = every section), in place of the
+    /// one it has. `apply` = the pages it is on (default both); `runs` like `SetParagraphRuns`, a `\n` starts
+    /// a new line; `align` default left. One undo unit.
+    SetHeaderFooter {
+        #[serde(default)]
+        section: Option<usize>,
+        kind: HeaderFooterKind,
+        #[serde(default)]
+        apply: Option<HeaderFooterPages>,
+        runs: Vec<hwp_ops::RunSpec>,
+        #[serde(default)]
+        align: Option<ParaAlign>,
+    },
+    /// #701 — take away the header or footer of `section` (absent = every section); `apply` absent = all of
+    /// that kind. One undo unit.
+    RemoveHeaderFooter {
+        #[serde(default)]
+        section: Option<usize>,
+        kind: HeaderFooterKind,
+        #[serde(default)]
+        apply: Option<HeaderFooterPages>,
+    },
     /// Character format — patch 볼드/이태릭/크기/글꼴 of a target's runs as ONE undo unit (`SetCharFmt`),
     /// preserving other attrs. `cell` = `Some((row, col))` for a table cell, `None` for the block
     /// paragraph. Each `Some` field applies; `size_pt` in points; `font` sets the family ("" clears it).
@@ -1627,6 +1761,11 @@ pub enum Intent {
         runs: Vec<hwp_ops::RunSpec>,
         #[serde(default)]
         path: Option<Vec<hwp_ops::CellStep>>,
+        /// #690 — fields to take apart in this cell with the write (`hyperlink` · `formula`): their markers go,
+        /// so the new text is neither a link to the old address nor a formula's result. Absent = every
+        /// field stays around the text, like every other element of the cell.
+        #[serde(default)]
+        unwrap_fields: Option<Vec<hwp_ops::CellField>>,
     },
     /// The WYSIWYG commit for a paragraph — replace it with STYLED runs (`SetParagraphRuns`).
     SetParagraphRuns {
@@ -1708,12 +1847,20 @@ pub enum Intent {
     /// (clamped to the section end); `None` (absent/null) appends at the section END (the upload-with-no-
     /// selection / drop-on-empty-area case). `width`/`height` are the display box in HWPUNIT (§4.5 — the
     /// px/mm→HWPUNIT conversion lives in editor-core `units.ts`, a single point).
+    ///
+    /// Optional `index` = AT that block instead (exclusive with `block`), and optional `path` = inside the
+    /// table cell it reaches: `block`/`index` then count the cell's own blocks, and leaving both out is the
+    /// cell END (#695).
     InsertImage {
         section: usize,
         block: Option<usize>,
         data_b64: String,
         width: i32,
         height: i32,
+        #[serde(default)]
+        path: Option<Vec<hwp_ops::CellStep>>,
+        #[serde(default)]
+        index: Option<usize>,
     },
     /// Structural insert (issue 051 — chat structural edit) — insert a rich table AT block `index` of
     /// `section` as ONE undo unit (the existing `InsertTableAt` op; this variant only EXPOSES it to the
@@ -1743,6 +1890,10 @@ pub enum Intent {
         /// absent/`true` = the legacy inline (글자처럼 취급) table.
         #[serde(default)]
         treat_as_char: Option<bool>,
+        /// #695 — insert inside the table cell this path reaches: `index` then counts the cell's own
+        /// blocks (absent = the cell END) and the table takes the cell's inner width.
+        #[serde(default)]
+        path: Option<Vec<hwp_ops::CellStep>>,
     },
     /// Structural insert (issue 051) — insert a rich paragraph AT block `index` of `section` as ONE undo
     /// unit (the existing `InsertParagraphAt` op, exposed to the Intent lane). `runs` are styled
@@ -1788,6 +1939,12 @@ pub enum Intent {
         /// Percent (≥ 1).
         #[serde(default)]
         line_spacing_pct: Option<u32>,
+        /// #490 — the paragraph of a table cell instead: the cell this path reaches, and its block `para`.
+        /// Both or neither.
+        #[serde(default)]
+        path: Option<Vec<hwp_ops::CellStep>>,
+        #[serde(default)]
+        para: Option<usize>,
     },
     /// #483 — placement of an EXISTING table: 글자처럼 취급 (`treat_as_char` → `<hp:pos treatAsChar>`) ·
     /// 쪽 경계 나눔 (`page_break`: `none|table|cell` → `<hp:tbl pageBreak>`) · 제목 행 반복 (`repeat_header`).
@@ -1889,6 +2046,9 @@ pub enum Intent {
     /// Empty struct (not a unit variant) so `deny_unknown_fields` still rejects extra keys
     /// (`{"intent":"DocProfile","bogus":1}` → error). Wire JSON stays `{"intent":"DocProfile"}`.
     DocProfile {},
+    /// #701 — the page number each section has, and whether it is on the pages we draw. Read-only. A section
+    /// without one is not listed. (Braced like `DocProfile`.)
+    PageNumbers {},
     /// Read the current precondition for an edit without applying it.
     InspectIntent {
         command: Value,
@@ -1971,6 +2131,44 @@ fn decode_and_validate_image(data_b64: &str) -> Result<(Vec<u8>, String), String
     Ok((bytes, kind.to_string()))
 }
 
+/// One section's page number ([`Intent::PageNumbers`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SectionPageNumber {
+    pub section: usize,
+    /// Whether our pages show it. `false` = it is in the file only, for the reason in `reason`.
+    pub shown: bool,
+    /// A stable code ([`hwp_model::document::PageNumberOff::code`]); `null` when shown.
+    pub reason: Option<&'static str>,
+    /// The look, as `SetPageNumber` takes it; `null` where that has no word for it or it was not read.
+    pub position: Option<PageNumberPositionArg>,
+    pub format: Option<PageNumberFormatArg>,
+    pub dash: Option<bool>,
+}
+
+fn section_page_numbers(doc: &hwp_model::prelude::SemanticDoc) -> Vec<SectionPageNumber> {
+    use hwp_model::document::PageNumberEdit;
+    doc.sections
+        .iter()
+        .enumerate()
+        .filter_map(|(section, s)| {
+            let look = s.page_number.or(match s.page_number_edit {
+                Some(PageNumberEdit::Set { look, .. }) => Some(look),
+                _ => None,
+            });
+            (look.is_some() || s.page_number_off.is_some()).then(|| SectionPageNumber {
+                section,
+                shown: s
+                    .page_number
+                    .is_some_and(|l| l.position != hwp_model::document::PageNumberPosition::None),
+                reason: s.page_number_off.map(|off| off.code()),
+                position: look.and_then(|l| PageNumberPositionArg::from_model(l.position)),
+                format: look.and_then(|l| PageNumberFormatArg::from_model(l.format)),
+                dash: look.map(|l| l.dash.is_some()),
+            })
+        })
+        .collect()
+}
+
 /// The typed result of an [`Intent`].
 pub enum Outcome {
     Opened {
@@ -2006,9 +2204,12 @@ pub enum Outcome {
         matches: Vec<FindMatch>,
     },
     /// Replace result: number of occurrences replaced + the new page count (0 if no rhwp render).
+    /// `skipped` = matches that stay as they are because something visible sits between their letters or
+    /// the text belongs to a text box in a cell (#692).
     Replaced {
         replaced: usize,
         pages: u32,
+        skipped: usize,
     },
     /// Hit-test result: the editable model target, or `None` for a click off any text line.
     Hit(Option<HitResult>),
@@ -2035,6 +2236,8 @@ pub enum Outcome {
     TableGrid(Option<hwp_session::TableGridDto>),
     /// Deterministic document profile (issue #64 D0).
     DocProfile(hwp_session::DocProfileDto),
+    /// The sections with a page number (#701).
+    PageNumbers(Vec<SectionPageNumber>),
     IntentTarget(Precondition),
 }
 
@@ -2076,8 +2279,16 @@ pub fn outcome_to_json(o: &Outcome) -> Value {
         Outcome::Found { matches } => {
             json!({ "kind": "found", "matches": serde_json::to_value(matches).unwrap_or(Value::Null) })
         }
-        Outcome::Replaced { replaced, pages } => {
-            json!({ "kind": "replaced", "replaced": replaced, "pages": pages })
+        Outcome::Replaced {
+            replaced,
+            pages,
+            skipped,
+        } => {
+            let mut v = json!({ "kind": "replaced", "replaced": replaced, "pages": pages });
+            if *skipped > 0 {
+                v["skipped"] = json!(skipped);
+            }
+            v
         }
         Outcome::Hit(hit) => {
             json!({ "kind": "hit", "hit": serde_json::to_value(hit).unwrap_or(Value::Null) })
@@ -2105,6 +2316,9 @@ pub fn outcome_to_json(o: &Outcome) -> Value {
             json!({ "kind": "tableGrid", "grid": serde_json::to_value(grid).unwrap_or(Value::Null) })
         }
         Outcome::IntentTarget(guard) => json!({"kind":"intentTarget", "precondition": guard}),
+        Outcome::PageNumbers(sections) => {
+            json!({ "kind": "pageNumbers", "sections": sections })
+        }
         Outcome::DocProfile(profile) => {
             json!({ "kind": "docProfile", "profile": serde_json::to_value(profile).unwrap_or(Value::Null) })
         }
@@ -2188,6 +2402,10 @@ fn proposal_intent_allowed(kind: &str) -> bool {
             | "SetTableColWidths"
             | "SetTableRowHeights"
             | "SetPageMargins"
+            | "SetPageNumber"
+            | "RemovePageNumber"
+            | "SetHeaderFooter"
+            | "RemoveHeaderFooter"
             | "SetCharFmt"
             | "SetRunCharFmt"
             | "SetTableCellRuns"
@@ -2305,7 +2523,12 @@ fn proposal_addresses(intents: &[Value]) -> Vec<AffectedAddress> {
             .map(|v| v as usize);
         // Index-shifting edits invalidate stable block addressing for the remainder of a section.
         // Authoring DSLs may touch arbitrary sections, so they deliberately declare the whole doc.
-        if matches!(kind, "ApplyContent" | "ApplyEditScript" | "Replace") {
+        let every_section = section.is_none()
+            && matches!(
+                kind,
+                "SetPageNumber" | "RemovePageNumber" | "SetHeaderFooter" | "RemoveHeaderFooter"
+            );
+        if every_section || matches!(kind, "ApplyContent" | "ApplyEditScript" | "Replace") {
             addresses.push(AffectedAddress {
                 section: None,
                 block: None,
@@ -2322,7 +2545,9 @@ fn proposal_addresses(intents: &[Value]) -> Vec<AffectedAddress> {
                 | "MergeParagraph"
                 | "MoveBlock"
                 | "MoveImage"
-        ) {
+        ) && std::ptr::eq(address, intent)
+        {
+            // (With a `path` nothing moves outside the cell: the table that holds it is the address.)
             addresses.push(AffectedAddress {
                 section,
                 block: None,
@@ -3168,10 +3393,14 @@ fn apply_at_revision(
                 case_sensitive,
                 whole_word,
             };
-            let replaced = do_replace(session, &query, &replacement, opts, all)?;
+            let (replaced, skipped) = do_replace(session, &query, &replacement, opts, all)?;
             // Live page count via OUR engine after the edit (P1: edited docs count from the IR).
             let pages = page_count_u32(session).unwrap_or(0);
-            Ok(Outcome::Replaced { replaced, pages })
+            Ok(Outcome::Replaced {
+                replaced,
+                pages,
+                skipped,
+            })
         }
         Intent::PageCount => Ok(Outcome::PageCount(page_count_u32(session)?)),
         Intent::Render { page } => Ok(Outcome::Rendered(render_current(session, page)?)),
@@ -3269,6 +3498,10 @@ fn apply_at_revision(
             Ok(Outcome::TableGrid(hwp_session::table_grid(
                 doc, section, block,
             )))
+        }
+        Intent::PageNumbers {} => {
+            let doc = session.doc.as_ref().ok_or("no document open")?.doc();
+            Ok(Outcome::PageNumbers(section_page_numbers(doc)))
         }
         Intent::DocProfile {} => {
             let doc = session
@@ -3514,6 +3747,75 @@ fn apply_at_revision(
             let pages = page_count_u32(session).unwrap_or(0);
             Ok(Outcome::Edited { pages })
         }
+        Intent::SetPageNumber {
+            section,
+            position,
+            format,
+            dash,
+            start,
+        } => {
+            let start = match start.map(std::num::NonZeroU16::new) {
+                Some(None) => return Err("invalid intent: SetPageNumber start must be ≥ 1".into()),
+                n => n.flatten(),
+            };
+            let look = hwp_ops::PageNumberSpec {
+                position: position.to_model(),
+                format: format.map_or(Default::default(), PageNumberFormatArg::to_model),
+                dash: dash.unwrap_or(true).then_some('-'),
+                start: None,
+            };
+            each_section(session, section, |section, first| {
+                Ok(hwp_ops::Op::SetPageNumber {
+                    section,
+                    number: Some(hwp_ops::PageNumberSpec {
+                        start: start.filter(|_| first),
+                        ..look
+                    }),
+                })
+            })
+        }
+        Intent::RemovePageNumber { section } => each_section(session, section, |section, _| {
+            Ok(hwp_ops::Op::SetPageNumber {
+                section,
+                number: None,
+            })
+        }),
+        Intent::SetHeaderFooter {
+            section,
+            kind,
+            apply,
+            runs,
+            align,
+        } => {
+            if runs.iter().all(|r| r.text.is_empty()) {
+                return Err(
+                    "invalid intent: SetHeaderFooter needs text (RemoveHeaderFooter takes one away)"
+                        .into(),
+                );
+            }
+            each_section(session, section, |section, _| {
+                Ok(hwp_ops::Op::SetHeaderFooter {
+                    section,
+                    kind: kind.to_model(),
+                    apply: Some(apply.unwrap_or(HeaderFooterPages::Both).to_model()),
+                    runs: runs.clone(),
+                    align: align.unwrap_or(ParaAlign::Left).to_model(),
+                })
+            })
+        }
+        Intent::RemoveHeaderFooter {
+            section,
+            kind,
+            apply,
+        } => each_section(session, section, |section, _| {
+            Ok(hwp_ops::Op::SetHeaderFooter {
+                section,
+                kind: kind.to_model(),
+                apply: apply.map(HeaderFooterPages::to_model),
+                runs: Vec::new(),
+                align: ParaAlign::Left.to_model(),
+            })
+        }),
         Intent::SetCharFmt {
             section,
             block,
@@ -3567,26 +3869,33 @@ fn apply_at_revision(
             col,
             runs,
             path,
+            unwrap_fields,
         } => {
             let doc = session.doc.as_mut().ok_or("no document open")?;
             // A NESTED leaf (path ≥ 2 levels) → walk the CellPath; else the flat quad drives the plain
             // op unchanged (issue 064 Tier-2). A length-1 path is equivalent to the flat quad, so it
             // takes the same back-compat route.
-            let op = match path {
-                Some(p) if p.len() >= 2 => hwp_ops::Op::SetTableCellPath {
-                    section,
-                    path: p,
-                    runs,
-                },
-                _ => hwp_ops::Op::SetTableCell {
-                    section,
-                    index,
+            let path = path.filter(|p| p.len() >= 2).unwrap_or_else(|| {
+                vec![hwp_ops::CellStep {
+                    block: index,
                     row,
                     col,
-                    runs,
-                },
-            };
-            doc.do_op(&op).map_err(|e| e.to_string())?;
+                }]
+            });
+            let mut ops = Vec::new();
+            if let Some(kinds) = unwrap_fields.filter(|k| !k.is_empty()) {
+                ops.push(hwp_ops::Op::UnwrapCellFields {
+                    section,
+                    path: path.clone(),
+                    kinds,
+                });
+            }
+            ops.push(hwp_ops::Op::SetTableCellPath {
+                section,
+                path,
+                runs,
+            });
+            doc.do_ops(&ops).map_err(|e| e.to_string())?; // one undo unit
             let pages = page_count_u32(session).unwrap_or(0);
             Ok(Outcome::Edited { pages })
         }
@@ -3725,32 +4034,46 @@ fn apply_at_revision(
             data_b64,
             width,
             height,
+            path,
+            index,
         } => {
+            if block.is_some() && index.is_some() {
+                return Err("invalid intent: InsertImage takes block or index, not both".into());
+            }
             // Decode + validate the bytes (magic-byte format detect + size cap) BEFORE touching the doc,
             // so a bad drop never leaves a half-applied state. `kind` is the detected format, not a claim.
             let (bytes, kind) = decode_and_validate_image(&data_b64)?;
             let sess = session.doc.as_mut().ok_or("no document open")?;
             // Resolve the insert index from the anchor (same "after / section-end" semantics the desktop
             // drop uses): `Some(b)` → after block b (clamped to the section end); `None` → the section end.
-            let sec_len = sess
-                .doc()
-                .sections
-                .get(section)
-                .map(|s| s.blocks.len())
-                .ok_or_else(|| format!("섹션 {section}이(가) 없습니다"))?;
-            let index = match block {
-                Some(b) => b.saturating_add(1).min(sec_len),
-                None => sec_len,
+            let path = insert_path(path, "InsertImage")?;
+            let end = resolve_insert_end(sess, section, &path)?;
+            let index = match (index, block) {
+                (Some(i), _) => i,
+                (None, Some(b)) => b.saturating_add(1).min(end),
+                (None, None) => end,
             };
-            sess.do_op(&hwp_ops::Op::InsertImageAt {
-                section,
-                index,
-                bytes,
-                kind,
-                width,
-                height,
-            })
-            .map_err(|e| e.to_string())?;
+            let op = if path.is_empty() {
+                hwp_ops::Op::InsertImageAt {
+                    section,
+                    index,
+                    bytes,
+                    kind,
+                    width,
+                    height,
+                }
+            } else {
+                hwp_ops::Op::InsertImageInCell {
+                    section,
+                    path,
+                    index,
+                    bytes,
+                    kind,
+                    width,
+                    height,
+                }
+            };
+            sess.do_op(&op).map_err(|e| e.to_string())?;
             let pages = page_count_u32(session).unwrap_or(0);
             Ok(Outcome::Edited { pages })
         }
@@ -3762,26 +4085,39 @@ fn apply_at_revision(
             col_widths,
             header_row,
             treat_as_char,
+            path,
         } => {
-            // `None` → the section END (resolved here so the op's `index == len` append semantics
+            // `None` → the section (or cell) END (resolved here so the op's `index == len` append semantics
             // absorb the end-append); `Some(i)` passes through — past-end stays an honest op error.
             let sess = session.doc.as_mut().ok_or("no document open")?;
+            let path = insert_path(path, "InsertTableAt")?;
             let index = match index {
                 Some(i) => i,
-                None => resolve_section_end(sess, section)?,
+                None => resolve_insert_end(sess, section, &path)?,
             };
-            sess.do_op(&hwp_ops::Op::InsertTableAt {
-                section,
-                index,
-                rows,
-                opts: hwp_ops::TableInsertOpts {
-                    border,
-                    col_widths,
-                    header_row,
-                    treat_as_char,
-                },
-            })
-            .map_err(|e| e.to_string())?;
+            let opts = hwp_ops::TableInsertOpts {
+                border,
+                col_widths,
+                header_row,
+                treat_as_char,
+            };
+            let op = if path.is_empty() {
+                hwp_ops::Op::InsertTableAt {
+                    section,
+                    index,
+                    rows,
+                    opts,
+                }
+            } else {
+                hwp_ops::Op::InsertTableInCell {
+                    section,
+                    path,
+                    index,
+                    rows,
+                    opts,
+                }
+            };
+            sess.do_op(&op).map_err(|e| e.to_string())?;
             let pages = page_count_u32(session).unwrap_or(0);
             Ok(Outcome::Edited { pages })
         }
@@ -3816,20 +4152,36 @@ fn apply_at_revision(
             page_break_before,
             align,
             line_spacing_pct,
+            path,
+            para,
         } => {
-            let sess = session.doc.as_mut().ok_or("no document open")?;
-            sess.do_op(&hwp_ops::Op::SetParagraphShape {
-                section,
-                block,
-                patch: hwp_model::style::ParaShapePatch {
-                    keep_with_next,
-                    widow_orphan,
-                    page_break_before,
-                    align: align.map(ParaAlign::to_model),
-                    line_spacing_pct,
+            let patch = hwp_model::style::ParaShapePatch {
+                keep_with_next,
+                widow_orphan,
+                page_break_before,
+                align: align.map(ParaAlign::to_model),
+                line_spacing_pct,
+            };
+            let op = match (path.filter(|p| !p.is_empty()), para) {
+                (Some(path), Some(para)) => hwp_ops::Op::SetCellParagraphShape {
+                    section,
+                    path,
+                    para,
+                    patch,
                 },
-            })
-            .map_err(|e| e.to_string())?;
+                (None, None) => hwp_ops::Op::SetParagraphShape {
+                    section,
+                    block,
+                    patch,
+                },
+                _ => {
+                    return Err(
+                        "invalid intent: SetParagraphShape takes path and para together".into(),
+                    )
+                }
+            };
+            let sess = session.doc.as_mut().ok_or("no document open")?;
+            sess.do_op(&op).map_err(|e| e.to_string())?;
             let pages = page_count_u32(session).unwrap_or(0);
             Ok(Outcome::Edited { pages })
         }
@@ -3887,6 +4239,55 @@ fn resolve_section_end(sess: &hwp_ops::EditSession, section: usize) -> Result<us
         .get(section)
         .map(|s| s.blocks.len())
         .ok_or_else(|| format!("섹션 {section}이(가) 없습니다"))
+}
+
+/// Run `op` on `section`, or on every section when none is named (its second argument: the first of them), as
+/// one undo unit.
+fn each_section(
+    session: &mut Session,
+    section: Option<usize>,
+    op: impl Fn(usize, bool) -> Result<hwp_ops::Op, String>,
+) -> Result<Outcome, String> {
+    let doc = session.doc.as_mut().ok_or("no document open")?;
+    let sections = match section {
+        Some(s) => s..s + 1,
+        None => 0..doc.doc().sections.len(),
+    };
+    let first = sections.start;
+    let ops = sections
+        .map(|s| op(s, s == first))
+        .collect::<Result<Vec<_>, _>>()?;
+    doc.do_ops(&ops).map_err(|e| e.to_string())?;
+    let pages = page_count_u32(session).unwrap_or(0);
+    Ok(Outcome::Edited { pages })
+}
+
+/// The cell an insert goes into, empty for the body. An explicitly empty path is refused: the caller meant a
+/// cell and lost its address, and `index` would land on a body block instead.
+fn insert_path(
+    path: Option<Vec<hwp_ops::CellStep>>,
+    intent: &str,
+) -> Result<Vec<hwp_ops::CellStep>, String> {
+    match path {
+        Some(path) if path.is_empty() => Err(format!(
+            "invalid intent: {intent}.path is empty (name a cell, or leave path out for the body)"
+        )),
+        path => Ok(path.unwrap_or_default()),
+    }
+}
+
+/// The block index that appends: at the end of the cell `path` reaches, or of the section without one.
+fn resolve_insert_end(
+    sess: &hwp_ops::EditSession,
+    section: usize,
+    path: &[hwp_ops::CellStep],
+) -> Result<usize, String> {
+    if path.is_empty() {
+        return resolve_section_end(sess, section);
+    }
+    hwp_ops::resolve_cell(sess.doc(), section, path)
+        .map(|c| c.blocks.len())
+        .ok_or_else(|| "cell path out of range".into())
 }
 
 /// Dispatch a tool call. Ok = result text, Err = error text (surfaced as MCP `isError`).
@@ -4053,10 +4454,20 @@ fn call_tool(name: &str, args: &Value, session: &mut Session) -> Result<String, 
             let matches = do_find(session, &query, opts)?;
             let mut out = format!("{} match(es) for {query:?}", matches.len());
             for m in &matches {
-                out.push_str(&format!(
-                    "\nsection {} block {} node {} @ char {} len {}",
-                    m.section, m.block, m.node.0, m.start, m.len
-                ));
+                out.push_str(&format!("\nsection {} block {}", m.section, m.block));
+                match m.path.as_slice() {
+                    [] => out.push_str(&format!(" node {}", m.node.0)),
+                    path => {
+                        for (i, step) in path.iter().enumerate() {
+                            if i > 0 {
+                                out.push_str(&format!(" > table in block {}", step.block));
+                            }
+                            out.push_str(&format!(" cell ({}, {})", step.row, step.col));
+                        }
+                        out.push_str(&format!(" line {}", m.para));
+                    }
+                }
+                out.push_str(&format!(" @ char {} len {}", m.start, m.len));
             }
             Ok(out)
         }
@@ -4068,8 +4479,12 @@ fn call_tool(name: &str, args: &Value, session: &mut Session) -> Result<String, 
                 case_sensitive: arg_bool("case_sensitive"),
                 whole_word: arg_bool("whole_word"),
             };
-            let replaced = do_replace(session, &query, &replacement, opts, arg_bool("all"))?;
-            Ok(format!("replaced {replaced} occurrence(s)"))
+            let (replaced, skipped) =
+                do_replace(session, &query, &replacement, opts, arg_bool("all"))?;
+            Ok(match skipped {
+                0 => format!("replaced {replaced} occurrence(s)"),
+                n => format!("replaced {replaced} occurrence(s), {n} cannot be replaced"),
+            })
         }
         other => Err(format!("unknown tool: {other}")),
     }

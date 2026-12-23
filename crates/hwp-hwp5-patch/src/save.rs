@@ -110,6 +110,11 @@ pub fn analyze(
                 "section {section_index}: 용지/여백 설정이 변경되었습니다"
             ));
         }
+        if original.page_number_edit != edited.page_number_edit {
+            reasons.insert(format!(
+                "section {section_index}: 쪽 번호 편집은 HWP5 v1 범위가 아닙니다"
+            ));
+        }
         if original.decorations.len() != edited.decorations.len()
             || edited
                 .decorations

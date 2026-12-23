@@ -349,6 +349,21 @@ describe("body paragraph caret", () => {
     expect((adapter.applied[0] as Intent & { runs: RunSpec[] }).runs.map((r) => r.text).join("")).toBe("X");
   });
 
+  it("#699 캐럿을 두지 않고 바로 끌어도 글이 골라지고, 바꿔 쓰면 그 범위만 바뀐다", async () => {
+    const adapter = bodyAdapter();
+    const { container } = workspace(adapter);
+    const sheet = await sheetOf(container);
+    await flush();
+    expect(container.querySelector(".hw-caret")).toBeNull();
+    fireEvent.pointerDown(sheet, { clientX: 101, clientY: 45, button: 0, buttons: 1, pointerId: 7 });
+    fireEvent.pointerMove(sheet, { clientX: 124, clientY: 45, button: 0, buttons: 1, pointerId: 7 });
+    fireEvent.pointerUp(sheet, { clientX: 124, clientY: 45, button: 0, buttons: 0, pointerId: 7 });
+    await waitFor(() => expect(rangeBoxes(container)).toHaveLength(1));
+    fireEvent.keyDown(window, { key: "X" });
+    await waitFor(() => expect(adapter.applied).toHaveLength(1));
+    expect((adapter.applied[0] as Intent & { runs: RunSpec[] }).runs.map((r) => r.text).join("")).toBe("X 다");
+  });
+
   it("범위 위 타이핑은 범위를 대체하고, Backspace는 범위를 지운다", async () => {
     const adapter = bodyAdapter();
     const { container } = workspace(adapter);

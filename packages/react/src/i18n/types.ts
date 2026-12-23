@@ -474,6 +474,7 @@ export interface WorkspaceShellMessages {
   copyUnsupported: string;
   copiedCount: (count: number) => string;
   copied: string;
+  cut: string;
   copyFailed: (error: string) => string;
   pasteEmpty: string;
   pasted: string;

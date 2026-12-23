@@ -36,6 +36,7 @@ fn insert_and_export(name: &str) -> (String, String) {
             col_widths: None,
             header_row: None,
             treat_as_char: None,
+            path: None,
         },
     )
     .expect("InsertTableAt applies");

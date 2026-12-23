@@ -432,6 +432,42 @@ describe("CellCaretController (headless click → caret → commit)", () => {
     expect((adapter.applied[0] as Intent & { runs: RunSpec[] }).runs).toEqual([{ text: "X" }]);
   });
 
+  it("#699 캐럿이 없거나 다른 셀에 있어도 바로 끌면 누른 자리부터 골라진다", async () => {
+    // x < 30 = 첫 셀, 그 밖은 둘째 셀(글자 넷, 10px 간격)
+    const cellText = (page: number, x: number) => {
+      const offset = x < 30 ? 0 : Math.min(4, Math.max(0, Math.round((x - 40) / 10)));
+      return hit({ col: x < 30 ? 0 : 1, offset, para_len: 4, caret: { page, x: 100 + offset * 10, top: 200, height: 13 } });
+    };
+    const { ctl } = makeController({ cellText, cellCaret: wrappingCell, runs: [{ text: "ABCD" }] });
+    expect(await ctl.beginDragAt(0, 50, 5)).toBe(true);
+    expect(ctl.get()).toBeNull(); // 누르기만 한 상태
+    expect(await ctl.dragTo(0, 70, 5)).toBe(true);
+    ctl.endDrag();
+    expect(ctl.get()!.anchor).toMatchObject({ col: 1, selAnchor: 1, offset: 3 });
+
+    // 다른 셀에 캐럿이 있을 때: 누르기만 하면 그 캐럿이 그대로고, 끌면 옮겨 간다.
+    await ctl.clickAt(0, 5, 5);
+    expect(await ctl.beginDragAt(0, 60, 5)).toBe(true);
+    expect(ctl.get()!.anchor).toMatchObject({ col: 0, offset: 0 });
+    await ctl.dragTo(0, 5, 5); // 시작 문단 밖 — 누른 자리에 캐럿만
+    expect(ctl.get()!.anchor).toMatchObject({ col: 1, selAnchor: 2, offset: 2 });
+    await ctl.dragTo(0, 80, 5);
+    expect(ctl.get()!.anchor).toMatchObject({ col: 1, selAnchor: 2, offset: 4 });
+  });
+
+  it("#699 고칠 수 없는 셀에서 누른 드래그는 소유하지 않고 살아 있는 캐럿도 건드리지 않는다", async () => {
+    const { session, ctl } = makeController({
+      cellText: (page, x) => hit({ col: x < 30 ? 0 : 1, offset: 0, para_len: 2, caret: { page, x: 100, top: 200, height: 13 } }),
+      cellCaret: wrappingCell,
+      runs: [{ text: "AB" }],
+    });
+    session.setEditPolicy({ editable: (t) => t.kind !== "cell" || t.col === 0 });
+    await ctl.clickAt(0, 5, 5);
+    expect(await ctl.beginDragAt(0, 50, 5)).toBe(false);
+    expect(await ctl.dragTo(0, 60, 5)).toBe(false);
+    expect(ctl.get()!.anchor).toMatchObject({ col: 0 });
+  });
+
   it("chains fast keystrokes strictly in order (each commit is its own undo unit)", async () => {
     const { adapter, session, ctl } = makeController({
       cellText: hit({ para: 0, offset: 2, para_len: 2 }),

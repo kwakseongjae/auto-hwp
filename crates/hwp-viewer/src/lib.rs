@@ -1198,13 +1198,21 @@ struct FindMatchDto {
     len: usize,
     section: usize,
     block: usize,
+    /// #692 — the cell and its text line, for a match inside a table.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    path: Vec<hwp_ops::CellStep>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    para: Option<usize>,
 }
 
-/// Result of a replace: occurrences replaced + the live page count (so the frontend re-renders).
+/// Result of a replace: occurrences replaced + the live page count (so the frontend re-renders), and the
+/// matches that cannot be replaced (#692).
 #[derive(serde::Serialize)]
 struct ReplaceResult {
     replaced: usize,
     pages: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    skipped: Option<usize>,
 }
 
 /// Find occurrences of `query` in the open document's editable simple paragraphs (read-only; sync —
@@ -1235,6 +1243,8 @@ fn find_text(
                 len: m.len,
                 section: m.section,
                 block: m.block,
+                path: m.path,
+                para: m.para,
             })
             .collect()),
         _ => Err("unexpected outcome".into()),
@@ -1264,7 +1274,15 @@ fn replace_text(
             all,
         },
     )? {
-        Outcome::Replaced { replaced, pages } => Ok(ReplaceResult { replaced, pages }),
+        Outcome::Replaced {
+            replaced,
+            pages,
+            skipped,
+        } => Ok(ReplaceResult {
+            replaced,
+            pages,
+            skipped: (skipped > 0).then_some(skipped),
+        }),
         _ => Err("unexpected outcome".into()),
     }
 }
@@ -2168,6 +2186,7 @@ async fn set_table_cell_runs(
                 // Desktop cell editing stays flat (length-1) for now — nested-cell editing is the web
                 // path (issue 064 Tier-2). Absent path ⇒ the plain `Op::SetTableCell` route.
                 path: None,
+                unwrap_fields: None,
             },
         )? {
             Outcome::Edited { pages } => Ok(pages),

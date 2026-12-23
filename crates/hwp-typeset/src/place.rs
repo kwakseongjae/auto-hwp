@@ -265,9 +265,9 @@ pub struct PlacedPage {
     /// Per-edge cell borders + cell diagonals (styled lines). Drawn after `rects` (which now only
     /// carry shading + the LEGACY uniform box for cells without per-edge data).
     pub lines: Vec<PlacedLine>,
-    /// Text underline rules (#405) — one segment per contiguous underlined stretch of a line (the
-    /// spaces between underlined words included), just below the baseline. Painted after the glyphs.
-    /// Empty for a document without underlined runs, so its paint output is unchanged.
+    /// Text rules: underlines (#405), just below the baseline, and strikeouts (#700), through the glyphs — one
+    /// segment per contiguous stretch of a line (the spaces between the words included). Painted after the
+    /// glyphs. Empty for a document without such runs, so its paint output is unchanged.
     pub underlines: Vec<PlacedLine>,
     /// Text background boxes (글자 음영 — charPr `shadeColor`, A-1) — one rect per contiguous shaded
     /// stretch of a line, covering the glyph EM box. Painted above cell fills, below borders and
@@ -385,33 +385,32 @@ fn push_text_shade(
 
 /// Underline offset below the baseline, as a fraction of the glyph EM (#405).
 const UNDERLINE_OFFSET_EM: f64 = 0.12;
-/// Underline stroke width as a fraction of the glyph EM in device px (#405); the SVG sink clamps to
+/// Strikeout height above the baseline, as a fraction of the glyph EM (#700).
+const STRIKEOUT_OFFSET_EM: f64 = 0.3;
+/// Underline and strikeout stroke width as a fraction of the glyph EM in device px (#405); the SVG sink clamps to
 /// its hairline floor.
 const UNDERLINE_WIDTH_EM: f64 = 0.06;
 /// HWPUNIT per device px — the same factor the renderer divides by (`hwp-render::HWPUNIT_PER_PX`).
 const UNDERLINE_HWPUNIT_PER_PX: f64 = 75.0;
 
-/// Add `[x, x + advance]` of an underlined glyph to `page.underlines`, extending the previous segment
-/// when this glyph continues it on the same line (same rule y and color, abutting x).
-fn push_underline(
-    page: &mut PlacedPage,
-    x: f64,
-    advance: f64,
-    baseline: f64,
-    size: f64,
-    color: Color,
-) {
+/// Add a rule `[x, x + advance]` at `y` under or through a glyph to `page.underlines`, extending the segment
+/// this glyph continues on the same line (same y and color, abutting x). A glyph has at most two rules, so
+/// that segment is one of the last two.
+fn push_text_rule(page: &mut PlacedPage, x: f64, advance: f64, y: f64, size: f64, color: Color) {
     if advance.is_nan() || size.is_nan() || advance <= 0.0 || size <= 0.0 {
         return;
     }
-    let y = baseline + UNDERLINE_OFFSET_EM * size;
     let x2 = x + advance;
-    if let Some(last) = page.underlines.last_mut() {
-        if (last.y1 - y).abs() < 0.5 && last.color == color && (last.x2 - x).abs() < 1.0 {
-            last.x2 = x2;
-            last.y2 = y;
-            return;
-        }
+    let continued = page
+        .underlines
+        .iter_mut()
+        .rev()
+        .take(2)
+        .find(|l| (l.y1 - y).abs() < 0.5 && l.color == color && (l.x2 - x).abs() < 1.0);
+    if let Some(last) = continued {
+        last.x2 = x2;
+        last.y2 = y;
+        return;
     }
     page.underlines.push(PlacedLine {
         x1: x,
@@ -3795,6 +3794,10 @@ struct CellLineGeom<'a> {
     x0: f64,
     top: f64,
     height: f64,
+    /// Where a click means this line, top to bottom: its box — but for the empty paragraph that holds a
+    /// table, the line that table stands in. Its caret is drawn below the table, over the next line's text
+    /// (#698).
+    band: (f64, f64),
     advances: &'a [f64],
     chars: &'a [char],
     para_len: usize,
@@ -3835,6 +3838,7 @@ fn walk_cell_lines(
     let base_y = cy + ((ch - content_h) / 2.0).max(0.0);
     let mut vy = base_y;
     let mut seg_base = 0usize; // cell-global ordinal of this model paragraph's FIRST "\n"-segment
+    let mut tables_top: Option<f64> = None; // of the tables listed since the last paragraph
     for step in &steps {
         let bi = step.index;
         let b = &blocks[bi];
@@ -3845,8 +3849,10 @@ fn walk_cell_lines(
             } else {
                 tbl_y + step.advance
             };
+            tables_top.get_or_insert(tbl_y);
             continue;
         };
+        let held_top = tables_top.take();
         // #613 — a table's empty host paragraph (`crate::cell_table_host`) draws no line; its caret sits
         // where the next line would start and the cursor moves exactly as `place_cell_content` moves it.
         let host_advance = crate::cell_table_host(blocks, bi).then_some(step.advance);
@@ -3926,16 +3932,21 @@ fn walk_cell_lines(
                 }
             }
             let s = seg_of(text_start); // a '\n' ends its line, so lines never straddle segments
-            let stop = on_line(&CellLineGeom {
-                para: seg_base + s,
-                line_start: text_start - seg_start(s),
-                x0,
-                top: vy,
-                height: ls.vert_size,
-                advances: &advances,
-                chars: &chars,
-                para_len: seg_end(s) - seg_start(s),
-            });
+            let stop = !p.not_a_line
+                && on_line(&CellLineGeom {
+                    para: seg_base + s,
+                    line_start: text_start - seg_start(s),
+                    x0,
+                    top: vy,
+                    height: ls.vert_size,
+                    band: match held_top.filter(|_| host_advance.is_some()) {
+                        Some(top) => (top, vy),
+                        None => (vy, vy + ls.vert_size),
+                    },
+                    advances: &advances,
+                    chars: &chars,
+                    para_len: seg_end(s) - seg_start(s),
+                });
             if stop {
                 return;
             }
@@ -3943,9 +3954,11 @@ fn walk_cell_lines(
                 vy += crate::line_advance(ls, ratio);
             }
         }
+        if !p.not_a_line {
+            seg_base += nl_pos.len() + 1;
+        }
         if let Some(advance) = host_advance {
             vy += advance;
-            seg_base += nl_pos.len() + 1;
             continue;
         }
         // Trailing-leading trim — LOCKSTEP with place_cell_content (see its comment).
@@ -3954,7 +3967,6 @@ fn walk_cell_lines(
                 vy -= crate::trailing_leading(last, ratio);
             }
         }
-        seg_base += nl_pos.len() + 1;
     }
 }
 
@@ -4436,7 +4448,7 @@ pub fn cell_text_hit(
     let (pad_left, pad_right) = crate::cell_horizontal_padding(table, cell);
     let (row, col, cx, cy, cw, chh) = (pc.row, pc.col, pc.x, pc.y, pc.w, pc.h);
     let hit_path = if path.len() > 1 { path } else { Vec::new() };
-    let mut best: Option<(f64, CellTextHit)> = None;
+    let mut best: Option<((f64, f64), CellTextHit)> = None;
     walk_cell_lines(
         &cell.blocks,
         cx,
@@ -4449,14 +4461,16 @@ pub fn cell_text_hit(
         fonts,
         &mut |lg| {
             // Vertical distance from the click to this line's band (0 inside it) — nearest line wins,
-            // first (upper) line on a tie.
-            let vd = if y < lg.top {
-                lg.top - y
-            } else if y > lg.top + lg.height {
-                y - (lg.top + lg.height)
-            } else {
-                0.0
-            };
+            // first (upper) line on a tie. Inside two bands (line spacing under 100 %) the nearer middle does.
+            let (top, bottom) = lg.band;
+            let vd = (
+                (top - y).max(y - bottom).max(0.0),
+                if y >= top && y <= bottom {
+                    (y - (top + bottom) / 2.0).abs()
+                } else {
+                    0.0
+                },
+            );
             if best.as_ref().map(|(d, _)| vd < *d).unwrap_or(true) {
                 // Nearest char boundary: advance while the click is past the glyph's midpoint. A forced
                 // line break ('\n') caps the walk — the caret never lands PAST it (that position IS the
@@ -4641,6 +4655,7 @@ struct GlyphInfo {
     size: f64,
     color: Color,
     underline: bool,
+    strikeout: bool,
     /// Visible text background (글자 음영, A-1) — [`CharShape::highlight`].
     shade: Option<Color>,
     bold: bool,
@@ -4675,11 +4690,14 @@ impl ParagraphAtom<'_> {
     /// an object, or a drawn 도형 (`rect`).
     fn paints(&self) -> bool {
         match self {
-            // A blank with an underline or a text shade still paints (a signature line) — only a line
+            // A blank with an underline, a strikeout or a text shade still paints (a signature line) — only a line
             // break draws nothing (#613 review).
             Self::Glyph(glyph) => {
                 glyph.ch != '\n'
-                    && (glyph_paints(glyph.ch) || glyph.underline || glyph.shade.is_some())
+                    && (glyph_paints(glyph.ch)
+                        || glyph.underline
+                        || glyph.strikeout
+                        || glyph.shade.is_some())
             }
             Self::Object { .. } => true,
             Self::Shape(shape) => shape.kind == ShapeKind::Rect,
@@ -4818,7 +4836,12 @@ fn place_atom(
                 push_text_shade(page, x, advance, baseline, glyph.size, shade);
             }
             if glyph.underline && glyph.ch != '\n' {
-                push_underline(page, x, advance, baseline, glyph.size, glyph.color);
+                let y = baseline + UNDERLINE_OFFSET_EM * glyph.size;
+                push_text_rule(page, x, advance, y, glyph.size, glyph.color);
+            }
+            if glyph.strikeout && glyph.ch != '\n' {
+                let y = baseline - STRIKEOUT_OFFSET_EM * glyph.size;
+                push_text_rule(page, x, advance, y, glyph.size, glyph.color);
             }
             if glyph_paints(glyph.ch) {
                 let (scale_x, floor_hit) =
@@ -5464,6 +5487,7 @@ fn paragraph_atoms<'a>(
         let size = cs.map(|c| c.height).filter(|&h| h > 0).unwrap_or(1000) as f64;
         let color = cs.map(|c| c.text_color).unwrap_or_default();
         let underline = cs.map(|c| c.underline).unwrap_or(false);
+        let strikeout = cs.map(|c| c.strikeout).unwrap_or(false);
         let shade = cs.and_then(CharShape::highlight);
         let bold = cs.map(|c| c.bold).unwrap_or(false);
         let italic = cs.map(|c| c.italic).unwrap_or(false);
@@ -5493,6 +5517,7 @@ fn paragraph_atoms<'a>(
                             size,
                             color,
                             underline,
+                            strikeout,
                             shade,
                             bold,
                             italic,
@@ -8343,6 +8368,7 @@ mod tests {
             width: 2_000,
             height: 1_000,
             treat_as_char: true,
+            source_xml: None,
         });
         let mut t = fixed_height_table(1, 20_000, false);
         t.cells[0].blocks = vec![
@@ -8483,6 +8509,7 @@ mod tests {
                     width: 2_000,
                     height: 10_000,
                     treat_as_char: true,
+                    source_xml: None,
                 })],
                 ..Default::default()
             }],
@@ -8904,15 +8931,23 @@ mod tests {
             5,
             "clean HWPX lineseg resets preserve a content-free minimum fragment count"
         );
-        table.geometry_edited = true;
+        table.cells[0].dirty.mark();
         assert_eq!(
             crate::over_tall_cell_fragments(&table, 1, 12_000.0, 4_000.0, 5_000.0)
-                .expect("edited geometry falls back to measured continuation")
+                .expect("an edit in another cell")
+                .len(),
+            5,
+            "an edited cell leaves the evidence of the others, as the saved file does (#694)"
+        );
+        table.cells[1].source_page_segments = 0;
+        assert_eq!(
+            crate::over_tall_cell_fragments(&table, 1, 12_000.0, 4_000.0, 5_000.0)
+                .expect("measured continuation")
                 .len(),
             3,
-            "stale source segment caches cannot constrain an edited table"
+            "an edited cell has no source segments left (`drop_stale_stored_lines`)"
         );
-        table.geometry_edited = false;
+        table.cells[0].dirty = Default::default();
         table.cells[1].source_page_segments = 257;
         assert_eq!(
             crate::over_tall_cell_fragments(&table, 1, 12_000.0, 4_000.0, 5_000.0)
@@ -9274,6 +9309,7 @@ mod tests {
         let mut edited = Vec::new();
         let mut table = clean.clone();
         table.cells[0].dirty.mark();
+        table.dirty.mark();
         edited.push(("cell dirty", table));
         let mut table = clean.clone();
         if let Block::Paragraph(paragraph) = &mut table.cells[0].blocks[0] {
@@ -9292,8 +9328,9 @@ mod tests {
         let mut table = clean;
         table.lines_reflowed = true;
         edited.push(("widths reflowed", table));
+        // The reopened file is trimmed, so the edited document is too (#694).
         for (reason, table) in edited {
-            assert_eq!(height(&table, 14_100.0, 15_900.0), 2_000.0, "{reason}");
+            assert_eq!(height(&table, 14_100.0, 15_900.0), 1_800.0, "{reason}");
         }
     }
 
@@ -9529,6 +9566,13 @@ mod tests {
         assert!(crate::keep_table_on_fresh_lane(
             &clean, &rows, 3_500.0, 10_000.0
         ));
+        // #708 — a source table whose first row holds no title cell repeats nothing and is moved all the same.
+        let mut untitled = clean.clone();
+        untitled.title_cells_known = true;
+        assert!(!untitled.repeats_first_row());
+        assert!(crate::keep_table_on_fresh_lane(
+            &untitled, &rows, 3_500.0, 10_000.0
+        ));
 
         let mut two_rows = clean.clone();
         two_rows.rows = 2;
@@ -9551,9 +9595,10 @@ mod tests {
         assert!(!crate::keep_table_on_fresh_lane(
             &captioned, &rows, 3_500.0, 10_000.0,
         ));
+        // An edit does not lift the rule: the saved file would bring it back (#694).
         let mut edited = clean.clone();
         edited.cells[0].dirty.mark();
-        assert!(!crate::keep_table_on_fresh_lane(
+        assert!(crate::keep_table_on_fresh_lane(
             &edited, &rows, 3_500.0, 10_000.0,
         ));
         let mut synthesized = clean;
@@ -14202,6 +14247,7 @@ mod tests {
             size: 1_000.0,
             color: Color::default(),
             underline: false,
+            strikeout: false,
             shade: None,
             bold: false,
             italic: false,

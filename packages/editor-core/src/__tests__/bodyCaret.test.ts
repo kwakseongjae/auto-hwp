@@ -269,6 +269,22 @@ describe("BodyCaretController — 클릭/이동/커밋", () => {
     expect(core.bodyCaret.get()).toBeNull();
   });
 
+  it("다음 쪽으로 밀린 문단에도 캐럿이 남는다 — 앞 쪽에는 빈 띠 조각만 남는다", async () => {
+    const moved = { ...BAND, y: 100, h: 20 };
+    let typed = false;
+    const adapter = bodyAdapter({
+      pages: 2,
+      blocks: (page: number) => (!typed ? (page === 0 ? [BAND] : []) : page === 0 ? [{ ...BAND, h: 9 }] : [moved]),
+      svg: (page: number) => (!typed ? (page === 0 ? SVG_3 : svgLine([])) : page === 0 ? svgLine([]) : SVG_3.split('y="50"').join('y="110"')),
+    });
+    const core = await coreWith(adapter);
+    await core.bodyCaret.clickAt(0, 112, 45);
+    typed = true;
+    await core.bodyCaret.toggleStyle("bold"); // 범위 없음 — 아무 일도 없다
+    expect(await core.bodyCaret.insertText("X")).toBe(true);
+    expect(core.bodyCaret.get()).toMatchObject({ rect: { page: 1 } });
+  });
+
   it("styleAtCaret은 캐럿 자리의 런 스타일을 읽는다(IME 미리보기 소스) — 읽기 전용", async () => {
     const adapter = bodyAdapter();
     const core = await coreWith(adapter);
@@ -341,6 +357,23 @@ describe("BodyCaretController — 클릭/이동/커밋", () => {
     expect(await core.bodyCaret.beginDragAt(0, 112, 300)).toBe(false);
     expect(await core.bodyCaret.dragTo(0, 500, 45)).toBe(false);
     expect(core.bodyCaret.get()!.anchor).toMatchObject({ selAnchor: 1, offset: 1 });
+  });
+
+  it("#699 캐럿이 없어도 글 위에서 끌면 누른 자리부터 골라지고, 끌리기 전에는 아무것도 바뀌지 않는다", async () => {
+    const core = await coreWith(bodyAdapter());
+    expect(await core.caret.beginDragAt(0, 112, 45)).toBe(true);
+    expect(core.caret.get()).toBeNull(); // 누르기만 한 상태
+    expect(await core.caret.dragTo(0, 500, 45)).toBe(true);
+    core.caret.endDrag();
+    expect(core.bodyCaret.get()!.anchor).toMatchObject({ selAnchor: 1, offset: 4 });
+    expect(core.caret.get()).toMatchObject({ kind: "body", selAnchor: 1, offset: 4 });
+  });
+
+  it("#699 문단 상자 옆 여백에서 누른 드래그는 소유하지 않는다(상자 고르기의 자리)", async () => {
+    const core = await coreWith(bodyAdapter());
+    expect(await core.caret.beginDragAt(0, 2, 45)).toBe(false);
+    expect(await core.caret.dragTo(0, 500, 45)).toBe(false);
+    expect(core.caret.get()).toBeNull();
   });
 
   it("⌘A는 문단 전체를 선택한다", async () => {

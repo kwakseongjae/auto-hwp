@@ -563,14 +563,21 @@ export interface Box {
  *  scalar) coordinates over the owning paragraph's concatenated run text — the SAME space `caretRect`
  *  reads, so a match resolves to on-page geometry through the existing caret query (no new engine
  *  arithmetic). `section`/`block` index the model for reading-order navigation. NOTE (engine scope):
- *  Find only surfaces NodeId-bearing SIMPLE body paragraphs, so an unedited binary `.hwp` (no NodeIds)
- *  yields zero matches; HWPX (and edited docs) carry NodeIds and resolve both the match and its box. */
+ *  in the BODY, Find only surfaces NodeId-bearing SIMPLE paragraphs, so an unedited binary `.hwp` (no
+ *  NodeIds) yields none there; HWPX (and edited docs) carry NodeIds and resolve both the match and its box.
+ *  Text inside TABLES is found in every document (#692): such a match has a `path`, and `node` is 0. */
 export interface FindMatch {
   node: number;
   start: number;
   len: number;
   section: number;
   block: number;
+  /** The cell holding the match (#692) — the `CellPath` that `SetTableCellRuns` and the cell caret take
+   *  (`path[0].block === block`). Absent for a body match. */
+  path?: CellAddr[];
+  /** Which line of that cell's text, in the editor ("\n"-split) space of `CellTextHit.para`; `start` counts
+   *  from the line's first character. Absent for a body match. */
+  para?: number;
 }
 
 /** Search options for `find`/`replace` (issue 045). Both default to false (case-insensitive, substring).
@@ -591,6 +598,9 @@ export interface FindReplaceOptions extends FindOptions {
 export interface ReplaceResult {
   replaced: number;
   pages: number;
+  /** Matches left as they are because something visible (a picture, a check box, …) sits between their
+   *  letters, or the text belongs to a text box in a cell (#692). Absent when there are none. */
+  skipped?: number;
 }
 
 /** A LOCATED find match (issue 045): the page it renders on + its box in own-render PAGE px, resolved

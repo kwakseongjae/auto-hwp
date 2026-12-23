@@ -821,6 +821,8 @@ pub fn parse(proj: &JsxCssProject) -> Result<SemanticDoc> {
                 .transpose()?,
             // 끈 이유는 원본을 읽을 때의 진단이라 투영에 싣지 않는다(쪽 번호 표지와 같은 부류).
             page_number_off: None,
+            page_number_edit: None,
+            removed_decorations: Vec::new(),
             page_edited: meta.page_edited,
             decorations: meta
                 .decorations
@@ -1003,6 +1005,8 @@ fn parse_para(el: &JsxElement) -> Result<Paragraph> {
         source_line_metrics: Vec::new(),
         source_line_geometry: Vec::new(),
         stored_lines: Vec::new(),
+        // #690 — byte ranges into the original section XML; like `Table::src_span` the project does not carry them.
+        cell_source: None,
         source: el.attrs.get("data-src").and_then(|s| decode_para_source(s)),
         provenance: el
             .attrs
@@ -1019,6 +1023,7 @@ fn parse_para(el: &JsxElement) -> Result<Paragraph> {
         column_break_before: false,
         column_layout_before: None,
         is_table_anchor: false,
+        not_a_line: false,
         // Original paraPrIDRef, carried losslessly (mirrors run `data-cref`) so the round-trip is exact.
         para_ref: el.attrs.get("data-pref").cloned(),
     })
@@ -1076,6 +1081,7 @@ fn parse_inline(node: &JsxNode) -> Result<Inline> {
                     .and_then(|v| v.parse().ok())
                     .unwrap_or(0),
                 treat_as_char: e.attrs.get("data-tac").map(|v| v != "0").unwrap_or(true),
+                source_xml: None,
             })),
             Some(Tag::Equation) => {
                 let bytes = unb64(e.attrs.get("data-b64").map(String::as_str).unwrap_or(""))
@@ -1194,6 +1200,7 @@ fn parse_table(el: &JsxElement) -> Result<Table> {
         structure_edited: false,
         height_delta: 0,
         holder_para_shape: None,
+        holder_char_shape: None,
         treat_as_char: None,
         float_placement: None,
         props_override: Default::default(),
@@ -1308,6 +1315,7 @@ fn parse_cell(el: &JsxElement) -> Result<Cell> {
         fill_image: None,
         // Borderless cells carry data-noborder; absence keeps the default (bordered) cell.
         has_border: !el.attrs.contains_key("data-noborder"),
+        borders_recovered: false,
         borders: el
             .attrs
             .get("data-borders")

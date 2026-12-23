@@ -74,9 +74,22 @@ export interface IntentCardMessages {
   deleteDetailUnreadable: string;
 }
 
+/** Why the selected text was not deleted — `DeleteSelectionResult.reason`, by its `code`. */
+export interface SelectionMessages {
+  "no-selection": string;
+  empty: string;
+  "not-text": string;
+  "read-only": string;
+  busy: string;
+  locked: string;
+  /** The engine or the host's adapter refused; `detail` is what it said. */
+  refused: (detail: string) => string;
+}
+
 export interface CoreMessages {
   anchor: AnchorMessages;
   intent: IntentCardMessages;
+  selection: SelectionMessages;
 }
 
 /** The default (and, before 077, the only) catalog — moved verbatim out of selection.ts/describeIntent.ts. */
@@ -119,6 +132,10 @@ export const coreMessagesKoKR: CoreMessages = {
       Replace: "찾아 바꾸기",
       SetParagraphText: "문단 수정",
       SetPageMargins: "페이지 여백",
+      SetPageNumber: "쪽 번호",
+      RemovePageNumber: "쪽 번호 지우기",
+      SetHeaderFooter: "머리말 · 꼬리말",
+      RemoveHeaderFooter: "머리말 · 꼬리말 지우기",
       SetCharFmt: "글자 서식",
       SetTableColWidths: "열 너비",
     },
@@ -150,5 +167,15 @@ export const coreMessagesKoKR: CoreMessages = {
     deleteBlock: "이 블록을 삭제합니다 — 아래 원문을 확인하고 승인하세요",
     deleteDetailTable: (firstCell) => `표 블록 — 첫 셀: “${firstCell}”`,
     deleteDetailUnreadable: "원문을 읽을 수 없는 블록입니다 (빈 문단/그림 등) — 삭제 대상 위치를 확인하세요",
+  },
+
+  selection: {
+    "no-selection": "고른 글이 없습니다",
+    empty: "고른 셀에 지울 글이 없습니다",
+    "not-text": "그림은 글과 함께 지울 수 없습니다",
+    "read-only": "읽기 전용 문서입니다",
+    busy: "입력 중인 글을 마친 뒤 다시 시도하세요",
+    locked: "고칠 수 없는 자리입니다",
+    refused: (detail) => `지우지 못했습니다: ${detail}`,
   },
 };

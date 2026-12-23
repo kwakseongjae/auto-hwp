@@ -282,6 +282,50 @@ describe("WorkspaceHandle — 서식", () => {
     expect(adapter.applied).toHaveLength(0);
   });
 
+  it("readSelection 은 고른 글을, deleteSelection 은 그것만 지우고 까닭을 값으로 준다", async () => {
+    const adapter = bodyAdapter([{ text: "가나 " }, { text: "다", bold: true }]);
+    const { ref, container } = mount(adapter, { enableEditing: true });
+    const h = ref.current!;
+    await expect(h.deleteSelection()).resolves.toMatchObject({ ok: false }); // 문서가 열리기 전에도 던지지 않는다
+    const sheet = await sheetOf(container);
+    await expect(h.readSelection()).resolves.toBeNull();
+    await expect(h.deleteSelection()).resolves.toMatchObject({ ok: false, code: "no-selection" });
+    await expect(h.selectAll()).resolves.toBe(false); // 커서가 없다
+
+    click(sheet, 101, 45);
+    await waitFor(() => expect(container.querySelector(".hw-caret")).toBeTruthy());
+    await expect(h.readSelection()).resolves.toBeNull(); // 커서만 있으면 고른 글이 없다
+    await expect(h.deleteSelection()).resolves.toMatchObject({ ok: false, code: "no-selection" });
+    expect(adapter.applied).toHaveLength(0);
+
+    await act(async () => {
+      await expect(h.selectAll()).resolves.toBe(true);
+    });
+    await expect(h.readSelection()).resolves.toEqual({
+      text: "가나 다",
+      html: '가나 <span style="font-weight:bold">다</span>',
+      parts: [{ kind: "text", runs: [{ text: "가나 " }, { text: "다", bold: true }] }],
+    });
+    await act(async () => {
+      await expect(h.deleteSelection()).resolves.toEqual({ ok: true });
+    });
+    expect(adapter.applied).toHaveLength(1);
+    expect(adapter.applied[0]).toMatchObject({ intent: "SetParagraphRuns", runs: [{ text: "" }] });
+  });
+
+  it("deleteSelection — 편집 정책이 막으면 locked, 문서는 그대로다", async () => {
+    const adapter = bodyAdapter([{ text: "가나 다" }]);
+    const { ref, container } = mount(adapter, { enableEditing: true, onBeforeApply: () => false });
+    click(await sheetOf(container), 101, 45);
+    await waitFor(() => expect(container.querySelector(".hw-caret")).toBeTruthy());
+    fireEvent.keyDown(window, { key: "a", metaKey: true });
+    await flush();
+    await act(async () => {
+      await expect(ref.current!.deleteSelection()).resolves.toMatchObject({ ok: false, code: "locked", reason: "고칠 수 없는 자리입니다" });
+    });
+    expect(adapter.applied).toHaveLength(0);
+  });
+
   it("getSelectionFormat 은 밑줄 · 글자 배경 · 섞임을 준다", async () => {
     const table: TableBox = { section: 0, block: 1, x: 40, y: 60, w: 300, h: 120, rows: 3, cols: 3, first_row: 0 };
     const cell: CellHit = { section: 0, block: 1, row: 1, col: 1, rows: 3, cols: 3, text: "칸", x: 140, y: 100, w: 100, h: 40 };

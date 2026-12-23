@@ -165,6 +165,11 @@ pub struct Section {
     /// [`PageNumberFacts::resolve`], so the decision is never skipped silently. `None` when
     /// numbering is on or the source has none.
     pub page_number_off: Option<PageNumberOff>,
+    /// A page-number edit the writer still has to put into the section's original XML (#701). `page_number`
+    /// already shows it; `None` = the file's own controls stand.
+    pub page_number_edit: Option<PageNumberEdit>,
+    /// Headers/footers of the file an edit took away (#701): the writer cuts them out of the original XML.
+    pub removed_decorations: Vec<(DecoKind, ApplyPage)>,
     /// True once `page` was explicitly edited — the serializer then patches the section's `secPr`
     /// (parsed sections leave this false so their original page setup round-trips verbatim).
     pub page_edited: bool,
@@ -183,6 +188,18 @@ pub struct Section {
     /// these spans out. Blocks without a span (fresh / .hwp lift) record nothing. Default EMPTY ⇒
     /// every existing round-trip is byte-identical.
     pub removed_spans: Vec<(usize, usize)>,
+}
+
+/// See [`Section::page_number_edit`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageNumberEdit {
+    /// One number for the whole section, in place of whatever the file has. `start` = the number of the
+    /// section's first page; `None` leaves the file's restarts alone.
+    Set {
+        look: PageNumberDecoration,
+        start: Option<NonZeroU16>,
+    },
+    Remove,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -428,6 +445,9 @@ pub struct Paragraph {
     /// separately store inter-object distance in the anchor line's `line_spacing`; that source-owned
     /// axis is diagnosed by #225 and must not be confused with restoring a phantom text line.
     pub is_table_anchor: bool,
+    /// A cell paragraph an edit left only for the table or picture it holds: the cell's new text has no line for it,
+    /// so it is not one of the cell's lines ([`Cell::lines`], #709). In memory only — read from a file, it is one.
+    pub not_a_line: bool,
     /// Requested named style (e.g. "개요 1"); resolved to a `styleIDRef` by the serializer.
     pub style_name: Option<String>,
     pub runs: Vec<Run>,
@@ -464,6 +484,10 @@ pub struct Paragraph {
     /// re-emit: if this paragraph is edited (dirty) the serializer replaces exactly its byte span;
     /// untouched paragraphs ride along byte-verbatim. `None` ⇒ synthesized/appended (legacy path).
     pub source: Option<ParaSource>,
+    /// Where a TABLE-CELL paragraph read from HWPX sits in its section XML, and the elements it holds
+    /// besides text ([`CellParaSource`]). `None` for every other paragraph (body paragraphs use `source`)
+    /// and for a paragraph an op created. Export provenance only — layout and rendering ignore it.
+    pub cell_source: Option<CellParaSource>,
     pub provenance: Provenance,
     pub passthrough: Passthrough,
     pub dirty: Dirty,
@@ -559,6 +583,63 @@ pub struct TextZone {
     /// paragraph's body BYTE-VERBATIM — a structural paragraph can also be marked dirty by an
     /// open-tag-only edit (SetParaPr/ApplyStyle), and that must not rewrite its runs.
     pub text_edited: bool,
+}
+
+/// A table-cell paragraph's place in its section XML. A cell edit rewrites only the paragraph's TEXT: every
+/// element that is not text (a picture, a check box, a field marker, …) is copied back from these bytes at
+/// the character position it was read at — including the ones the model has no type for.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CellParaSource {
+    /// Byte range of `<hp:p …>…</hp:p>` in the section XML (same buffer as [`Table::src_span`]).
+    pub span: (usize, usize),
+    /// The paragraph belongs to an element of ANOTHER paragraph of the same cell (a text box's or a
+    /// picture caption's text, which the parser lists beside the cell's own paragraphs). Its bytes ride
+    /// inside that element, so its text cannot be edited through the cell.
+    pub nested: bool,
+    /// The non-text elements, in document order.
+    pub elements: Vec<CellElement>,
+}
+
+/// One non-text element of a table-cell paragraph.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CellElement {
+    /// Characters of the paragraph's text before it — the coordinate every cell text edit keeps up to date.
+    pub at: usize,
+    /// Byte range of the element in the section XML.
+    pub span: (usize, usize),
+    /// OWPML element name (`pic`, `checkBtn`, …; for `<hp:ctrl>` the control inside it; a field start
+    /// carries its type: `fieldBegin:HYPERLINK`).
+    pub name: String,
+    pub role: CellElementRole,
+    /// `charPrIDRef` of the run it was read in.
+    pub char_ref: Option<String>,
+    pub place: CellElementPlace,
+    /// How many of the paragraph's non-text [`Inline`]s model this element (0 = not modeled).
+    pub inlines: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CellElementRole {
+    /// A nested table — also a [`Block::Table`] of the same cell.
+    Table,
+    /// Start / end of a field range; the id pairs them.
+    FieldBegin(u32),
+    FieldEnd(u32),
+    /// Nothing visible of its own (a bookmark, a page-number control, a highlight boundary, …).
+    Marker,
+    /// Something the reader sees at this position (a picture, a check box, an equation, a note, …).
+    Object,
+}
+
+/// Which element directly holds a [`CellElement`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CellElementPlace {
+    /// `<hp:run>`.
+    Run,
+    /// `<hp:t>`.
+    Text,
+    /// `<hp:p>` itself.
+    Paragraph,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -695,6 +776,10 @@ pub struct ImageRef {
     /// line. Hancom stores the host's lineseg at text height (issue 82: issue_265.hwp). Default
     /// true preserves the previous "always reserve" behaviour for HWPX / inserted images.
     pub treat_as_char: bool,
+    /// EXPORT ONLY (#697): the original `<hp:pic>…</hp:pic>` of a picture an op took out of its paragraph and
+    /// put elsewhere — written back with its crop, effects and placement. `None` for a picture still in its
+    /// source paragraph (those bytes are kept there) and for a new one.
+    pub source_xml: Option<String>,
 }
 
 impl Default for ImageRef {
@@ -704,6 +789,7 @@ impl Default for ImageRef {
             width: 0,
             height: 0,
             treat_as_char: true,
+            source_xml: None,
         }
     }
 }
@@ -804,6 +890,9 @@ pub struct Table {
     /// section-fallback `paraPrIDRef` (parsed tables keep their original holder byte-verbatim and never
     /// read this). Fixed at insert time, so the holder's look does not depend on what else was edited.
     pub holder_para_shape: Option<usize>,
+    /// EXPORT ONLY (#696): the char shape of that wrapper's run — with [`Table::holder_para_shape`] it sets
+    /// the spacing of the line the table stands in. `None` = the section's last `charPrIDRef` (legacy).
+    pub holder_char_shape: Option<usize>,
     /// EXPORT ONLY (#441): `<hp:pos treatAsChar>` for a table the serializer synthesizes. `None` = the
     /// legacy `"1"`; parsed tables keep their original `<hp:pos>` byte-verbatim and never read this.
     pub treat_as_char: Option<bool>,
@@ -1035,6 +1124,12 @@ pub struct TableCaption {
 /// Shared so the HWPX writer's #537 row growth uses the same value as layout.
 pub const CELL_PAD_DEFAULT: f64 = 280.0;
 
+/// What a new table gets when nothing says otherwise: each row's height and the cells' margins (left, right,
+/// top, bottom), HWPUNIT. The insert ops put them in the model and the HWPX writer falls back to the same
+/// numbers, so a table is drawn as it will reopen (#696).
+pub const NEW_TABLE_ROW_HEIGHT: HwpUnit = 2200; // ~7.7mm
+pub const NEW_TABLE_PADDING: [HwpUnit; 4] = [510, 510, 141, 141];
+
 /// #537 — the stored extent of a cell's lines from its stored `(vertical position, line height)` pairs, in
 /// order (positions run on across the cell's paragraphs): the last line's bottom minus the first line's
 /// top. When every line sits at one position (a file that leaves positions unfilled) the bare heights are
@@ -1150,6 +1245,7 @@ fn drop_in_target(t: &mut Table) {
                     }
                 }
             }
+            cell.source_page_segments = 0;
         } else {
             // Only nested table(s) inside this clean cell were edited: when every dirty nested
             // table carries a source span, the HWPX writer patches each nested table in place,
@@ -1177,14 +1273,17 @@ fn drop_in_target(t: &mut Table) {
                         }
                     }
                 }
+                cell.source_page_segments = 0;
             }
         }
     }
 }
 
-/// Clear every [`Paragraph::stored_lines`] in a table (nested tables included).
+/// Clear every [`Paragraph::stored_lines`] in a table (nested tables included), and the page count
+/// ([`Cell::source_page_segments`]) that was read off them.
 pub fn clear_table_stored_lines(t: &mut Table) {
     for cell in &mut t.cells {
+        cell.source_page_segments = 0;
         for b in &mut cell.blocks {
             match b {
                 Block::Paragraph(p) => p.stored_lines.clear(),
@@ -1496,6 +1595,9 @@ pub struct Cell {
     /// cells WITHOUT per-edge data (inserted/test cells, older projects) — it still draws a uniform
     /// solid box so nothing regresses.
     pub has_border: bool,
+    /// The edges below are not the file's: every cell of its table says 선없음, as a conversion that loses the
+    /// lines leaves it, and the reader drew the usual thin grid. The writer keeps saying 선없음 (#705).
+    pub borders_recovered: bool,
     /// Per-edge border styles in `[left, right, top, bottom]` order (HWP's borderFill `borders`
     /// ordering). `None` for an edge means "unspecified" — the renderer then leaves that edge to the
     /// legacy `has_border` box. A specified `Some(edge)` overrides per side; a 선없음 edge becomes
@@ -1652,6 +1754,15 @@ impl ColumnLayout {
 }
 
 impl Cell {
+    /// The paragraphs whose text is the cell's text, with their block numbers. Everything that reads or writes a
+    /// cell by line counts these and no others.
+    pub fn lines(&self) -> impl Iterator<Item = (usize, &Paragraph)> {
+        self.blocks.iter().enumerate().filter_map(|(i, b)| match b {
+            Block::Paragraph(p) if !p.not_a_line => Some((i, p)),
+            _ => None,
+        })
+    }
+
     /// True if this cell or anything inside it (recursively — own paragraphs, removed blocks,
     /// nested tables) was edited.
     pub fn any_dirty(&self) -> bool {
@@ -1695,6 +1806,7 @@ impl Default for Cell {
             shade_color: None,
             fill_image: None,
             has_border: true,
+            borders_recovered: false,
             borders: [None; 4],
             diagonal: None,
             src_span: None,
@@ -1841,6 +1953,14 @@ impl SemanticDoc {
                 + p.source
                     .as_ref()
                     .map_or(0, |src| os(&src.para_pr) + os(&src.style) + os(&src.id))
+                + p.cell_source.as_ref().map_or(0, |src| {
+                    src.elements.len() * size_of::<CellElement>()
+                        + src
+                            .elements
+                            .iter()
+                            .map(|e| e.name.len() + os(&e.char_ref))
+                            .sum::<usize>()
+                })
                 + prov(&p.provenance)
                 + pass(&p.passthrough)
                 + p.runs.len() * size_of::<Run>()

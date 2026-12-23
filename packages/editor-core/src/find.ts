@@ -1,6 +1,15 @@
 import type { EngineAdapter } from "./adapter";
 import type { DocSession } from "./session";
-import type { FindMatch, FindOptions, MatchBox, ReplaceResult } from "./types";
+import type { Box, CaretRect, CellAddr, FindMatch, FindOptions, MatchBox, ReplaceResult } from "./types";
+
+/** The box between a match's start caret and its end caret. A single-line match brackets them on the SAME
+ *  line; if it wrapped/clamped to another line (or `b` is null), fall back to ~one glyph so the highlight is
+ *  still visible (v1 single-line box). */
+function matchBox(a: CaretRect, b: CaretRect | null): Box {
+  const sameLine = !!b && Math.abs(b.top - a.top) < Math.max(a.height, 1);
+  const endX = sameLine ? b.x : a.x + a.height * 0.6;
+  return { x: Math.min(a.x, endX), y: a.top, w: Math.max(Math.abs(endX - a.x), 3), h: a.height };
+}
 
 /// FindController — the headless 찾기/바꾸기 engine (SDK-LAYERS L2, issue 045), DESCENDED from the desktop
 /// Ctrl+F bar so the web and the new-shell desktop get the SAME feature from one code path. It drives the
@@ -149,6 +158,7 @@ export class FindController {
    *  swallow that to null (highlight/scroll degrade to count + navigation after an edit — the documented
    *  fallback), never crashing the search. */
   async locate(m: FindMatch, pageCount: number, from = 0): Promise<MatchBox | null> {
+    if (m.path?.length) return this.locateInCell(m, m.path);
     const caretRect = this.adapter.caretRect?.bind(this.adapter);
     if (!caretRect) return null;
     for (let p = Math.max(0, from); p < pageCount; p++) {
@@ -165,15 +175,23 @@ export class FindController {
       } catch {
         /* keep the start caret; fall through to the one-glyph fallback below */
       }
-      // A single-line match brackets start↔end on the SAME line; if it wrapped/clamped to another line
-      // (or `b` is null), fall back to ~one glyph so the highlight is still visible (v1 single-line box).
-      const sameLine = !!b && Math.abs(b.top - a.top) < Math.max(a.height, 1);
-      const endX = sameLine ? b!.x : a.x + a.height * 0.6;
-      const x = Math.min(a.x, endX);
-      const w = Math.max(Math.abs(endX - a.x), 3);
-      return { page: p, box: { x, y: a.top, w, h: a.height } };
+      return { page: p, box: matchBox(a, b) };
     }
     return null;
+  }
+
+  /** A match inside a table cell (#692): the cell caret answers with its own page, from our own placement,
+   *  so nothing has to be probed and an edited document still has geometry. */
+  private async locateInCell(m: FindMatch, path: CellAddr[]): Promise<MatchBox | null> {
+    const caretRectCell = this.adapter.caretRectCell?.bind(this.adapter);
+    if (!caretRectCell) return null;
+    const { block, row, col } = path[0];
+    const at = (offset: number) =>
+      caretRectCell(m.section, block, row, col, m.para ?? 0, offset, path).catch(() => null);
+    const a = await at(m.start);
+    if (!a) return null;
+    const b = await at(m.start + m.len);
+    return { page: a.page, box: matchBox(a, b?.page === a.page ? b : null) };
   }
 
   /** Locate EVERY match's box for the highlight overlay, reusing a monotone page cursor so the whole pass

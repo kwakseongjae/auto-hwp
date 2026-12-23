@@ -3,10 +3,13 @@
 //! it locates matches and *emits* [`Op`]s; the caller hands them to [`EditSession::do_ops`] so a
 //! replace-all is exactly ONE undo unit (see hwp-ops `do_ops`).
 //!
-//! Scope (v1, honest + verifiable):
-//! - Searches only TOP-LEVEL SIMPLE body paragraphs that carry a [`NodeId`] (the editable path).
-//!   Table cells / headers/footers / notes and non-simple paragraphs are SKIPPED — the in-place
-//!   edit path refuses them, so we never surface a match we could not apply.
+//! Scope (honest + verifiable):
+//! - Searches TOP-LEVEL SIMPLE body paragraphs that carry a [`NodeId`] (the editable path) and every
+//!   line of every TABLE CELL, nested tables included (#692). Headers/footers, notes and non-simple body
+//!   paragraphs are SKIPPED — the in-place edit path refuses them.
+//! - A cell match is found even where it cannot be replaced (a picture between its letters, text of a
+//!   text box in the cell): "not there" would be wrong. [`replaceable`] tells; a replace-all leaves those
+//!   out and the caller reports how many.
 //! - A match is found WITHIN one paragraph's concatenated run text (a [`Caret`] is paragraph-scoped
 //!   and [`Op::DeleteRange`] cannot cross paragraphs). A query that spans a paragraph boundary is
 //!   not matched in v1.
@@ -19,14 +22,14 @@
 //! are computed ONCE against the original doc so replacement text that contains the query never
 //! re-matches; an empty query matches nothing (guards the zero-length infinite-loop at the source).
 
-use crate::{Caret, Op};
+use crate::{cell_text, resolve_cell, Caret, CellStep, Op};
 use hwp_model::prelude::*;
 
-/// A single search hit inside one top-level simple paragraph.
+/// A single search hit: inside one top-level simple paragraph, or (`path` not empty) one line of a cell.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Match {
-    /// The owning top-level simple paragraph (always a real NodeId, since only NodeId-bearing
-    /// simple paragraphs are searched). Used to build a [`Caret`].
+    /// The owning top-level simple paragraph (a real NodeId, from 1). Used to build a [`Caret`].
+    /// `NodeId(0)` for a cell match — cell paragraphs have no node; `path` + `para` address them.
     pub node: NodeId,
     /// Char (Unicode-scalar) offset of the match START over the paragraph's CONCATENATED run text —
     /// the SAME coordinate space as [`Caret::offset`] and `Op::SetRunCharPr`.
@@ -36,8 +39,15 @@ pub struct Match {
     pub len: usize,
     /// 0-based section index for UI navigation / scroll-to (cheap to fill during the walk).
     pub section: usize,
-    /// 0-based block index within the section.
+    /// 0-based block index within the section (for a cell match, its outermost table).
     pub block: usize,
+    /// The cell holding the match — a path [`resolve_cell`] takes (`path[0].block == block`). Empty for a
+    /// body match.
+    pub path: Vec<CellStep>,
+    /// The line of the cell's text holding the match, counted as the cell caret and `SetTableCellRuns`
+    /// count them: a paragraph end and a forced line break both end a line. `start` counts from the
+    /// line's first character. 0 for a body match.
+    pub para: usize,
 }
 
 /// Options controlling [`find_matches`]. `Default` = case-insensitive, not whole-word.
@@ -89,8 +99,60 @@ fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// Find every match of `query` in the doc's searchable paragraphs, in reading order (and ascending
-/// by `start` within each paragraph). Matching is in CHAR space (Korean-safe). NON-OVERLAPPING:
+/// Start offsets of every match of `query` in `hay`, ascending, non-overlapping.
+fn scan(hay: &[char], query: &[char], opts: FindOptions) -> Vec<usize> {
+    let qlen = query.len();
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    // Advancing by `qlen` (≥1) on a hit means the loop always progresses.
+    while start + qlen <= hay.len() {
+        let hit = (0..qlen).all(|k| eqc(hay[start + k], query[k], opts.case_sensitive));
+        if hit
+            && (!opts.whole_word
+                || (start.checked_sub(1).is_none_or(|i| !is_word_char(hay[i]))
+                    && hay.get(start + qlen).is_none_or(|&c| !is_word_char(c))))
+        {
+            out.push(start);
+            start += qlen; // non-overlapping
+        } else {
+            start += 1;
+        }
+    }
+    out
+}
+
+/// Visit every cell of `t` in row-major order, a nested table where its block sits in the cell.
+fn visit_cells<'a>(t: &'a Table, block: usize, path: &[CellStep], f: &mut CellVisitor<'a, '_>) {
+    let mut cells: Vec<&Cell> = t.cells.iter().filter(|c| c.active).collect();
+    cells.sort_by_key(|c| (c.row, c.col));
+    for cell in cells {
+        let mut path = path.to_vec();
+        path.push(CellStep {
+            block,
+            row: cell.row,
+            col: cell.col,
+        });
+        let mut line = 0usize;
+        for (i, b) in cell.blocks.iter().enumerate() {
+            match b {
+                Block::Paragraph(p) if p.not_a_line => {}
+                Block::Paragraph(p) => {
+                    for text in para_text(p).split('\n') {
+                        f(&path, line, text);
+                        line += 1;
+                    }
+                }
+                Block::Table(nested) => visit_cells(nested, i, &path, f),
+            }
+        }
+    }
+}
+
+/// `(cell path, line, the line's text)`.
+type CellVisitor<'a, 'f> = dyn FnMut(&[CellStep], usize, &str) + 'f;
+
+/// Find every match of `query` in the doc's searchable paragraphs and table cells, in reading order (and
+/// ascending by `start` within each paragraph). Matching is in CHAR space (Korean-safe). NON-OVERLAPPING:
 /// after a hit the scan advances by the query length, so `"aa"` in `"aaaa"` yields 2 matches.
 ///
 /// An empty `query` returns an empty `Vec` immediately (an empty query never matches — this also
@@ -100,38 +162,39 @@ pub fn find_matches(doc: &SemanticDoc, query: &str, opts: FindOptions) -> Vec<Ma
     if q_chars.is_empty() {
         return Vec::new();
     }
-    let qlen = q_chars.len();
+    let len = q_chars.len();
     let mut out = Vec::new();
 
-    for (si, sec) in doc.sections.iter().enumerate() {
-        for (bi, block) in sec.blocks.iter().enumerate() {
-            let Block::Paragraph(p) = block else { continue };
-            let Some(node) = searchable(p) else { continue };
-
-            let hay: Vec<char> = para_text(p).chars().collect();
-            if hay.len() < qlen {
-                continue;
-            }
-            let mut start = 0usize;
-            // `start` ranges over potential match starts; advancing by `qlen` (≥1) on a hit means the
-            // loop always progresses, so no infinite loop is possible.
-            while start + qlen <= hay.len() {
-                let hit = (0..qlen).all(|k| eqc(hay[start + k], q_chars[k], opts.case_sensitive));
-                if hit
-                    && (!opts.whole_word
-                        || (start.checked_sub(1).is_none_or(|i| !is_word_char(hay[i]))
-                            && hay.get(start + qlen).is_none_or(|&c| !is_word_char(c))))
-                {
-                    out.push(Match {
+    for (section, sec) in doc.sections.iter().enumerate() {
+        for (block, b) in sec.blocks.iter().enumerate() {
+            match b {
+                Block::Paragraph(p) => {
+                    let Some(node) = searchable(p) else { continue };
+                    let hay: Vec<char> = para_text(p).chars().collect();
+                    out.extend(scan(&hay, &q_chars, opts).into_iter().map(|start| Match {
                         node,
                         start,
-                        len: qlen,
-                        section: si,
-                        block: bi,
-                    });
-                    start += qlen; // non-overlapping
-                } else {
-                    start += 1;
+                        len,
+                        section,
+                        block,
+                        path: Vec::new(),
+                        para: 0,
+                    }));
+                }
+                // The first step unwraps a 1×1 frame, deeper ones do not — as `resolve_cell` walks.
+                Block::Table(t) => {
+                    visit_cells(t.edit_target(), block, &[], &mut |path, para, text| {
+                        let hay: Vec<char> = text.chars().collect();
+                        out.extend(scan(&hay, &q_chars, opts).into_iter().map(|start| Match {
+                            node: NodeId(0),
+                            start,
+                            len,
+                            section,
+                            block,
+                            path: path.to_vec(),
+                            para,
+                        }));
+                    })
                 }
             }
         }
@@ -139,10 +202,34 @@ pub fn find_matches(doc: &SemanticDoc, query: &str, opts: FindOptions) -> Vec<Ma
     out
 }
 
+/// Whether a replace can take this match — always for a body match; for a cell match, unless something
+/// visible sits between its letters or the text belongs to a text box / caption in the cell.
+pub fn replaceable(doc: &SemanticDoc, m: &Match) -> bool {
+    m.path.is_empty()
+        || resolve_cell(doc, m.section, &m.path)
+            .and_then(|cell| cell_text::line_in(cell, m.para))
+            .is_some_and(|(p, from)| cell_text::can_replace(p, from + m.start, m.len).is_ok())
+}
+
 /// Number of matches (`find_matches(..).len()`). The Tauri `find` command returns the DTO list, so
 /// this is mostly a convenience for callers that only need a count.
 pub fn find_count(doc: &SemanticDoc, query: &str, opts: FindOptions) -> usize {
     find_matches(doc, query, opts).len()
+}
+
+/// The ops that replace one match: the pair below for a body match, one [`Op::ReplaceCellText`] for a cell's.
+fn replace_ops(m: &Match, replacement: &str) -> Vec<Op> {
+    if m.path.is_empty() {
+        return replace_pair(m.node, m.start, m.len, replacement).to_vec();
+    }
+    vec![Op::ReplaceCellText {
+        section: m.section,
+        path: m.path.clone(),
+        para: m.para,
+        start: m.start,
+        len: m.len,
+        text: replacement.to_string(),
+    }]
 }
 
 /// The `[DeleteRange, InsertText]` op pair that replaces one match's char span with `replacement`.
@@ -174,12 +261,11 @@ fn replace_pair(node: NodeId, start: usize, len: usize, replacement: &str) -> [O
 /// [`EditSession::do_ops`] batch (one undo unit). The doc is only READ (via [`find_matches`]), never
 /// mutated, so this can't desync from find.
 ///
-/// OFFSET-INVALIDATION CORRECTNESS: matches arrive grouped by paragraph, ascending by start. We emit
-/// each paragraph's matches RIGHT-TO-LEFT (descending start) so every op operates at offsets strictly
-/// less than the already-applied (higher) ones — no earlier-applied edit shifts a not-yet-applied
-/// lower offset, regardless of whether `replacement` is shorter or longer than the match. Paragraph
-/// groups are independent (carets are paragraph-scoped), so inter-group order is irrelevant; groups
-/// are kept in reading order for predictability. An empty `query` → no matches → empty `Vec` →
+/// OFFSET-INVALIDATION CORRECTNESS: matches arrive in reading order. We emit them in REVERSE, so every op
+/// operates at offsets strictly less than the already-applied (higher) ones — no earlier-applied edit
+/// shifts a not-yet-applied lower offset, regardless of whether `replacement` is shorter or longer than
+/// the match. A cell match that cannot be replaced ([`replaceable`]) is
+/// left out. An empty `query` → no matches → empty `Vec` →
 /// `do_ops(&[])` is a documented no-op (no undo unit, no rev bump).
 pub fn replace_all_ops(
     doc: &SemanticDoc,
@@ -187,23 +273,17 @@ pub fn replace_all_ops(
     replacement: &str,
     opts: FindOptions,
 ) -> Vec<Op> {
-    let matches = find_matches(doc, query, opts);
-    // Group by node, preserving first-seen (reading) order; within a group keep ascending order.
-    let mut groups: Vec<(NodeId, Vec<Match>)> = Vec::new();
-    for m in matches {
-        match groups.iter_mut().find(|(n, _)| *n == m.node) {
-            Some((_, v)) => v.push(m),
-            None => groups.push((m.node, vec![m])),
-        }
-    }
-    let mut ops = Vec::new();
-    for (_, group) in &groups {
-        // Right-to-left within the paragraph (the ascending group reversed).
-        for m in group.iter().rev() {
-            ops.extend(replace_pair(m.node, m.start, m.len, replacement));
-        }
-    }
-    ops
+    let matches: Vec<Match> = find_matches(doc, query, opts)
+        .into_iter()
+        .filter(|m| replaceable(doc, m))
+        .collect();
+    // Last match first: right-to-left within a paragraph, and bottom-up within a cell — a replacement with a
+    // line break in it renumbers the cell lines below.
+    matches
+        .iter()
+        .rev()
+        .flat_map(|m| replace_ops(m, replacement))
+        .collect()
 }
 
 /// Build the ops to replace exactly the match described by `target` with `replacement`. Trusts the
@@ -211,6 +291,12 @@ pub fn replace_all_ops(
 /// `start + len` is within its current char length); returns an empty `Vec` if stale (caller surfaces
 /// `replaced: 0`). One match → exactly `[DeleteRange, InsertText]` → one `do_ops` batch = one undo unit.
 pub fn replace_one_ops(doc: &SemanticDoc, target: &Match, replacement: &str) -> Vec<Op> {
+    if !target.path.is_empty() {
+        return match replaceable(doc, target) {
+            true => replace_ops(target, replacement),
+            false => Vec::new(), // stale, or something sits inside it
+        };
+    }
     for sec in &doc.sections {
         for block in &sec.blocks {
             let Block::Paragraph(p) = block else { continue };
@@ -395,8 +481,8 @@ mod tests {
     }
 
     #[test]
-    fn find_skips_non_simple_and_tables() {
-        // simple para + structural para + a table, all containing the query → only the simple match.
+    fn find_skips_non_simple_paragraphs_and_descends_into_cells() {
+        // simple para + structural para + a table, all containing the query → the simple one and the cell.
         let mut doc = doc_with(vec![
             simple_para(1, "needle here"),
             structural_para(2, "needle there"),
@@ -405,18 +491,25 @@ mod tests {
             rows: 1,
             cols: 1,
             cells: vec![Cell {
-                blocks: vec![Block::Paragraph(simple_para(3, "needle in cell"))],
+                blocks: vec![Block::Paragraph(simple_para(3, "a needle in cell"))],
+                active: true,
                 ..Default::default()
             }],
             ..Default::default()
         }));
         let ms = find_matches(&doc, "needle", cs());
+        assert_eq!(ms.len(), 2, "{ms:?}");
+        assert_eq!((ms[0].node, ms[0].path.len()), (NodeId(1), 0));
+        let step = CellStep {
+            block: 2,
+            row: 0,
+            col: 0,
+        };
         assert_eq!(
-            ms.len(),
-            1,
-            "only the top-level simple paragraph is searched"
+            (ms[1].node, ms[1].block, ms[1].para, ms[1].start),
+            (NodeId(0), 2, 0, 2)
         );
-        assert_eq!(ms[0].node, NodeId(1));
+        assert_eq!(ms[1].path, vec![step]);
     }
 
     #[test]
@@ -544,6 +637,8 @@ mod tests {
             len: 10,
             section: 0,
             block: 0,
+            path: Vec::new(),
+            para: 0,
         };
         assert!(replace_one_ops(&doc, &stale, "Z").is_empty());
         // A Match on a node that doesn't exist → [].
@@ -553,6 +648,8 @@ mod tests {
             len: 1,
             section: 0,
             block: 0,
+            path: Vec::new(),
+            para: 0,
         };
         assert!(replace_one_ops(&doc, &gone, "Z").is_empty());
     }

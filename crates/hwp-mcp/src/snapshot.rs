@@ -184,6 +184,7 @@ impl Snapshot {
                     p.page_break_before,
                     p.column_break_before,
                     p.is_table_anchor,
+                    p.not_a_line,
                 ));
                 self.add(p.column_layout_before.as_ref().map(|c| {
                     (
@@ -359,7 +360,7 @@ impl Snapshot {
             t.split_over_tall_cells,
             t.repeat_first_row,
             t.repeat_header_off,
-            t.holder_para_shape,
+            (t.holder_para_shape, t.holder_char_shape),
             t.treat_as_char,
         ));
         let patch = &t.props_override;

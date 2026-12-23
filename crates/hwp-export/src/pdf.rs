@@ -2632,6 +2632,7 @@ mod tests {
                 width: 1500,
                 height: 1500,
                 treat_as_char: true,
+                source_xml: None,
             })],
             ..Default::default()
         });

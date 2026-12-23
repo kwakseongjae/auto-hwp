@@ -567,7 +567,8 @@ export class WasmAdapter implements EngineAdapter {
 
   /** Find (issue 045) — the read-only `Find` Intent via applyIntent JSON. The engine's `{kind:"found"}`
    *  outcome carries `matches` in the SAME shape as editor-core's `FindMatch` (node/start/len/section/
-   *  block are all single-word keys — no remap). The Intent fields are snake_case (`case_sensitive`/
+   *  block, and path/para for a match in a table cell, are all single-word keys — no remap). The Intent
+   *  fields are snake_case (`case_sensitive`/
    *  `whole_word`) because the op-bus Intent enum uses `deny_unknown_fields` with no rename. */
   find(query: string, opts: FindOptions): Promise<FindMatch[]> {
     return this.guard(async (d) => {
@@ -588,8 +589,9 @@ export class WasmAdapter implements EngineAdapter {
         case_sensitive: !!opts.caseSensitive,
         whole_word: !!opts.wholeWord,
         all: !!opts.all,
-      })) as { replaced?: number; pages?: number };
-      return { replaced: out.replaced ?? 0, pages: out.pages ?? 0 };
+      })) as { replaced?: number; pages?: number; skipped?: number };
+      const { replaced = 0, pages = 0, skipped } = out;
+      return skipped ? { replaced, pages, skipped } : { replaced, pages };
     });
     if (res.replaced > 0) this.notifyMutation(); // issue 052: an effective replace is a content mutation
     return res;

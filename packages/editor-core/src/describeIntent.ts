@@ -30,6 +30,10 @@ const OP_ICON: Record<string, string> = {
   Replace: "⇄",
   SetParagraphText: "✎",
   SetPageMargins: "▭",
+  SetPageNumber: "＃",
+  RemovePageNumber: "＃",
+  SetHeaderFooter: "▔",
+  RemoveHeaderFooter: "▔",
   SetCharFmt: "Ａ",
   SetTableColWidths: "↔",
 };
@@ -40,7 +44,10 @@ function num(v: unknown): number | null {
 
 // Human-readable insert position: `index` is a block index; null/absent = the section end (the
 // InsertTableAt/InsertParagraphAt `index: null` anchor — INTENT-SCHEMA §6.9).
-function positionLabel(index: number | null, m: IntentCardMessages): string {
+function positionLabel(index: number | null, m: IntentCardMessages, path?: unknown): string {
+  // Inside a table cell the index counts the cell's own blocks — name the cell.
+  const cell = Array.isArray(path) ? (path[path.length - 1] as { row: number; col: number } | undefined) : undefined;
+  if (cell) return m.charCell(cell.row + 1, cell.col + 1).replace(/^[\s(]+|[\s)]+$/g, "");
   return index === null ? m.positionEnd : m.positionAt(index);
 }
 
@@ -74,7 +81,7 @@ export function describeIntent(intent: Intent, messages: IntentCardMessages = co
     case "InsertTableAt": {
       const rows = Array.isArray(intent.rows) ? (intent.rows as unknown[][]) : [];
       const cols = rows.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0);
-      summary = m.insertTableAt(rows.length, cols, positionLabel(num(intent.index), m));
+      summary = m.insertTableAt(rows.length, cols, positionLabel(num(intent.index), m, intent.path));
       break;
     }
     case "InsertParagraphAt": {

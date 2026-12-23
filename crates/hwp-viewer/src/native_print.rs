@@ -240,6 +240,7 @@ mod tests {
             width: 1800,
             height: 1800,
             treat_as_char: true,
+            source_xml: None,
         })]);
         let equation_paragraph = paragraph(vec![Inline::Equation(EquationRef {
                 script: "x over 2".into(),
