@@ -104,9 +104,15 @@ fn a_range_across_paragraphs_is_deleted_and_saved() {
                 }
                 let mut want = before.clone();
                 want.splice(lo..=hi, [format!("{head}새{tail}")]);
-                assert_eq!(blocks(&s), want, "{at}");
+                // What stands beside the text of the two ends (a field's marks, a drawing) stays with them (#712).
+                let bare = |s: &Session| -> Vec<String> {
+                    let all = blocks(s).into_iter();
+                    all.map(|t| t.replace('\u{fffc}', "")).collect()
+                };
+                let want: Vec<String> = want.iter().map(|t| t.replace('\u{fffc}', "")).collect();
+                assert_eq!(bare(&s), want, "{at}");
                 let again = open(&save(&s));
-                assert_eq!(blocks(&again), want, "{at}: saved");
+                assert_eq!(blocks(&again), blocks(&s), "{at}: saved");
                 assert_eq!(
                     format!("{:?}", doc(&again).sections[0].page),
                     page,

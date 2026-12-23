@@ -562,6 +562,20 @@ pub struct ParaSource {
     /// edit: its structural children (`<hp:secPr>`, `<hp:ctrl>`, `<hp:pic>` …) all live in runs that
     /// carry no text, and the text-bearing runs are contiguous. `None` ⇒ text edits stay refused.
     pub text_zone: Option<TextZone>,
+    /// #712 — the non-text elements of a paragraph with text. Where there is no [`text_zone`](Self::text_zone) — one
+    /// run holds both (a title line that carries the page-number control), or an element stands between the letters
+    /// (a footnote) — the text is edited around them, as in a table cell ([`CellParaSource`]); splitting and joining
+    /// such paragraphs moves them. Empty for a `simple` paragraph and for one that holds a table.
+    pub elements: Vec<CellElement>,
+    /// The text around [`elements`](Self::elements) was edited: the writer rebuilds the body, else it stays verbatim.
+    pub elements_edited: bool,
+}
+
+impl ParaSource {
+    /// Whether the paragraph's text can be edited around its elements ([`ParaSource::elements`]).
+    pub fn edits_around_elements(&self) -> bool {
+        !self.simple && self.text_zone.is_none() && !self.elements.is_empty()
+    }
 }
 
 /// The editable text window of a structural (non-`simple`) paragraph — W4.2.
@@ -600,7 +614,7 @@ pub struct CellParaSource {
     pub elements: Vec<CellElement>,
 }
 
-/// One non-text element of a table-cell paragraph.
+/// One non-text element of a table-cell paragraph ([`CellParaSource`]) or of a body one ([`ParaSource::elements`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CellElement {
     /// Characters of the paragraph's text before it — the coordinate every cell text edit keeps up to date.

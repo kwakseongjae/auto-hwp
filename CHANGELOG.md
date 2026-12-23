@@ -40,6 +40,7 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ### 파괴 변경 (Breaking)
 
+- **`ParaSource.elements` · `elements_edited` 필드가 늘었다 (#712).** 구조체 리터럴로 만드는 Rust 코드는 빈 목록과 `false` 를 적는다. *(EN — Breaking, Rust only: new fields on `ParaSource`.)*
 - **⌘A(Ctrl+A)가 셀 전체 · 본문 전체를 고른다 (#703).** 전에는 커서가 선 문단 하나였다. 본문은 표 · 그림이나 고칠 수 없는 문단을 건너지 않고, 일부만 골랐으면 알림으로 말한다. 마이그레이션: 문단
   하나만 고르던 동작에 기대던 호스트는 제 단축키로 막거나 바꾼다. editor-core 의 `CaretRouter.selectAll()` 은 `"all"` · `"part"` · `null`, `CellCaretController` · `BodyCaretController` 의 것은 그 범위를
   고른다. *(EN — Breaking: ⌘A selects the whole cell, or the whole body up to the nearest table, picture or locked paragraph — it used to select one paragraph. `CaretRouter.selectAll()` resolves to
@@ -56,6 +57,9 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ### 추가 (Added)
 
+- **본문에서 표시 · 개체와 글이 한데 묶인 문단도 고친다 (#712).** 쪽 번호 제어를 품은 첫 제목 줄, 각주 · 도형 · 누름틀이 글 사이에 낀 문단이 그렇다. 글만 다시 쓰고 나머지는 원본 바이트 그대로 제자리에 둔다. Enter 로 나누고 Backspace 로 합치는 것도 된다. 눈에 보이는 요소의 앞뒤 글을
+  한꺼번에 바꾸는 편집과, 요소보다 앞에서 나누는 것은 `invalid target: …` 으로 거절한다. 표가 낀 문단은 아직 고칠 수 없다. / Body paragraphs whose text shares a run with something else, or has something between its letters, can be edited, split and joined; everything
+  beside the text is saved byte for byte.
 - **`WorkspaceHandle.getTextSelection()` — 고른 글자 범위의 두 끝을 바로 읽는다 (#703).** 셀은 줄 순번과 글자 자리, 본문은 블록과 글자 자리다. `subscribe` 의 `selection` 이 글자 범위가 바뀔 때도 온다(한 프레임에 한 번까지). React 없이는 `CaretRouter.selection()`.
   / Read the address of the live text range synchronously; `subscribe` reports `selection` when it changes.
 - **글자 고르기가 문단을 건넌다 (#703).** 본문의 이어진 문단들과 셀 안의 여러 줄을 끌기 · Shift+방향키 · Shift+클릭으로 고르고, 복사 · 오려 두기 · 덮어 치기 ·

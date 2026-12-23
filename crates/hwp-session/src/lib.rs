@@ -770,7 +770,7 @@ pub struct BlockHitDto {
 /// Whether a top-level paragraph block is inline-editable (mirrors SetParagraphText's accept rule:
 /// `source.simple` AND no non-text inline, OR — W4.2 — a structural paragraph that carries an
 /// editable [`text_zone`](hwp_model::prelude::TextZone), e.g. the section's `<hp:secPr>`-hosting
-/// first paragraph). False for tables/images/other structural paragraphs.
+/// first paragraph, or text with elements in it (#712)). False for tables/images/other structural paragraphs.
 fn model_para_editable(doc: &SemanticDoc, section: usize, block: usize) -> bool {
     use hwp_model::prelude::{Block, Inline};
     let Some(sec) = doc.sections.get(section) else {
@@ -787,10 +787,11 @@ fn model_para_editable(doc: &SemanticDoc, section: usize, block: usize) -> bool 
     if simple && all_text {
         return true;
     }
-    p.source
-        .as_ref()
-        .and_then(|s| s.text_zone)
-        .is_some_and(|z| z.runs.0 < z.runs.1 && z.runs.1 <= p.runs.len())
+    p.source.as_ref().is_some_and(|s| {
+        s.edits_around_elements()
+            || s.text_zone
+                .is_some_and(|z| z.runs.0 < z.runs.1 && z.runs.1 <= p.runs.len())
+    })
 }
 
 /// Concatenate the plain text of a top-level paragraph block `(section, block)` (empty if not a simple
@@ -4937,6 +4938,8 @@ mod tests {
                     id: None,
                     simple: false,
                     shape_edit_runs: None,
+                    elements: Vec::new(),
+                    elements_edited: false,
                     text_zone: None,
                 }),
                 ..Paragraph::default()

@@ -884,7 +884,7 @@ struct ParaAccum {
     /// `<hp:lineBreak/>`) was read: Hangul's `textpos` counts some of these in more than one unit, so the
     /// stored line starts are not character indices and are not kept.
     inline_ctrl: bool,
-    /// #690 — `Some` for a table-cell paragraph: its place in the XML and its non-text elements so far.
+    /// #690 — `Some` for a table-cell paragraph and a top-level one: its non-text elements so far.
     cell: Option<CellParaAccum>,
     /// #643 — whether the LAST table this paragraph hosts (outside any table) sits in its line
     /// (`<hp:pos treatAsChar="1">`, not floating). `None` = hosts no such table.
@@ -1306,13 +1306,13 @@ pub(crate) fn parse_section(
                 let ln = e.local_name();
                 match ln.as_ref() {
                     b"p" => paras.push(ParaAccum {
-                        cell: tbls
-                            .last()
-                            .filter(|f| f.cell.is_some())
-                            .map(|f| CellParaAccum {
+                        cell: match tbls.last().filter(|f| f.cell.is_some()) {
+                            Some(f) => Some(CellParaAccum {
                                 nested: paras.len() != f.cell_para_depth,
                                 ..Default::default()
                             }),
+                            None => paras.is_empty().then(CellParaAccum::default),
+                        },
                         start: pos_before,
                         para_pr: attr_str(&e, b"paraPrIDRef"),
                         style: attr_str(&e, b"styleIDRef"),
@@ -1811,14 +1811,19 @@ pub(crate) fn parse_section(
                         if top_level {
                             top_paragraphs_closed += 1;
                         }
-                        let source = top_level.then(|| ParaSource {
-                            span: (p.start, end),
-                            para_pr: p.para_pr.clone(),
-                            style: p.style.clone(),
-                            id: p.id.clone(),
-                            simple: p.simple,
-                            text_zone: compute_text_zone(&p),
-                            shape_edit_runs: None,
+                        let source = top_level.then(|| {
+                            let text_zone = compute_text_zone(&p);
+                            ParaSource {
+                                span: (p.start, end),
+                                para_pr: p.para_pr.clone(),
+                                style: p.style.clone(),
+                                id: p.id.clone(),
+                                simple: p.simple,
+                                elements: elements_around_text(&p, text_zone),
+                                text_zone,
+                                shape_edit_runs: None,
+                                elements_edited: false,
+                            }
                         });
                         // 표 호스트 문단 = 표를 품고 보이는 텍스트가 없는 문단. 한컴은 여기에 줄을
                         // 하나도 걸지 않는다(표가 그 자리를 차지한다) — 조판이 이 플래그를 보고
@@ -1886,7 +1891,7 @@ pub(crate) fn parse_section(
                                 // resolve in the pool pass too.
                                 para_ref: p.para_pr.clone(),
                                 source,
-                                cell_source: p.cell.map(|c| CellParaSource {
+                                cell_source: p.cell.filter(|_| in_cell).map(|c| CellParaSource {
                                     span: (p.start, end),
                                     nested: c.nested,
                                     elements: c.elements,
@@ -2249,6 +2254,18 @@ fn keep_lone_empty_run(p: &mut ParaAccum) {
             structural: false,
         });
     }
+}
+
+/// The elements of a body paragraph ([`ParaSource::elements`]): none without text to edit, nor beside a table — that
+/// one is a block of its own, saved on its own.
+fn elements_around_text(p: &ParaAccum, text_zone: Option<TextZone>) -> Vec<CellElement> {
+    let elements = p.cell.as_ref().map(|c| c.elements.as_slice());
+    let elements = elements.unwrap_or_default();
+    let has_table = p.hosts_table || elements.iter().any(|e| e.role == CellElementRole::Table);
+    if p.simple || has_table || (text_zone.is_none() && para_text_so_far(p).trim().is_empty()) {
+        return Vec::new();
+    }
+    elements.to_vec()
 }
 
 /// The paragraph's editable TEXT window (W4.2), or `None` when a text edit could not be spliced
