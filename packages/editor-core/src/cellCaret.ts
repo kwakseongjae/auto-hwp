@@ -307,6 +307,8 @@ export class CellCaretController {
   lastClickVetoed = false;
   /** 제 편집을 보내는 동안 true — 끝나면 제가 다시 세우므로 따라가지 않는다. */
   private committing = false;
+  /** 글이 줄어 끌려 온 캐럿의 원래 자리 — 다시 실행으로 글이 돌아오면 캐럿도 돌아간다. */
+  private wish: { on: CellCaretAnchor; want: CellCaretAnchor } | null = null;
   /** 밖에서 온 편집을 따라 다시 세운 자리를 알리는 동안 true — 듣는 쪽이 입력 초점을 가져오지 않게(#715). */
   following = false;
 
@@ -334,12 +336,13 @@ export class CellCaretController {
       if (!a || stale()) return;
       const runs = await this.readRuns(a).catch(() => null);
       if (!runs) {
-        if (!stale()) this.clear();
+        if (!stale()) this.clear(true);
         return;
       }
       const joined = runsText(runs);
       const at = (para: number, offset: number) => cellGlobalOffset(joined, para, offset);
-      const next = anchorAt(a, joined, at(a.para, a.offset), at(a.selPara ?? a.para, a.selAnchor));
+      const want = this.wish?.on === a ? this.wish.want : a;
+      const next = anchorAt(a, joined, at(want.para, want.offset), at(want.selPara ?? want.para, want.selAnchor));
       const bar = await this.probeRect(next, next.offset);
       if (bar && a.paraLen < next.paraLen) {
         // 글이 늘었거나, 호스트가 줄보다 짧게 캐럿을 묶어 둔 것이다 — 호스트에게 다시 묻는다
@@ -347,6 +350,8 @@ export class CellCaretController {
         if (hit && hit.para === next.para && sameCell(next, hit)) next.paraLen = hit.para_len;
       }
       await this.publish(next, bar ?? undefined, stale);
+      const now = this.state?.anchor;
+      this.wish = now && !stale() ? { on: now, want } : null;
     });
   }
 
@@ -373,7 +378,7 @@ export class CellCaretController {
   }
 
   /** Drop the caret (Escape / focus loss / document swap). Emits only when something was cleared. */
-  clear(): void {
+  clear(following = false): void {
     this.focusVersion++;
     this.dragGeneration++;
     this.dragging = null;
@@ -381,7 +386,9 @@ export class CellCaretController {
     this.rectMemo.clear();
     if (this.state) {
       this.state = null;
+      this.following = following;
       this.changed.emit(null);
+      this.following = false;
     }
   }
 
@@ -774,7 +781,7 @@ export class CellCaretController {
     const rects = bar ? await this.rangeRects(anchor) : [];
     if (stale?.()) return this.state;
     if (!bar) {
-      this.clear();
+      this.clear(true);
       return null;
     }
     this.state = { anchor, rect: bar, rects };

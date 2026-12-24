@@ -920,6 +920,8 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
           caretActiveRef.current = active;
           setTextEditing(active);
         }
+        // 캐럿이 저절로 사라졌다(되돌리기로 문단이 없어짐 · 멀리 밀림). 문단 표시를 남기면 다음 Backspace 가 문단을 통째로 지운다.
+        if (!s && core.caret.following) core.selection.clear();
         // Only entering/leaving a text target may affect the inspector. Offset moves stay render-0.
         if (!s && engineCaretEditing) {
           setEditTarget((prev) =>
@@ -2509,6 +2511,7 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
           run(core.caret.deleteBack());
           return;
         case "Delete":
+          if (e.shiftKey) return; // 윈도우의 오려 두기 키 — 복사 없이 지우지 않는다
           // 고른 글만 지운다. 커서 뒤 한 글자를 지우는 것은 아직 없다.
           e.preventDefault();
           run(core.caret.deleteRange());

@@ -537,6 +537,46 @@ describe("body paragraph caret", () => {
     expect(adapter.applied).toEqual([{ intent: "MergeParagraph", section: 0, block: 3 } as Intent]);
   });
 
+  it("#715 되돌려서 캐럿이 저절로 사라지면 문단 선택도 풀린다 — 다음 Backspace · Delete 가 문단을 지우지 않는다", async () => {
+    for (const key of ["Backspace", "Delete"]) {
+      const blocks: BlockHit[] = [wideBand];
+      const adapter = bodyAdapter({
+        hit: (_p, _x, y) => blocks.find((b) => y >= b.y && y < b.y + b.h) ?? null,
+        blocks,
+        runs: (_s: number, b: number) => (b === 4 ? [{ text: "" }] : RUNS.map((r) => ({ ...r }))),
+      });
+      const { container, unmount } = engineCaretWorkspace(adapter);
+      await caretAt(container);
+      await waitFor(() => expect(container.querySelector(".hw-mark-paragraph")).toBeTruthy());
+      blocks.push({ ...wideBand, block: 4, y: 60, text: "" });
+      fireEvent.keyDown(window, { key: "Enter" });
+      await waitFor(() => expect(adapter.applied.map((a) => a.intent)).toEqual(["SplitParagraph"]));
+      for (let i = 0; i < 5; i++) await flush();
+      expect(container.querySelector(".hw-caret")).toBeTruthy();
+      blocks.pop(); // 되돌리면 캐럿이 선 새 문단이 없다
+      fireEvent.keyDown(window, { key: "z", metaKey: true });
+      await waitFor(() => expect(container.querySelector(".hw-caret")).toBeNull());
+      for (let i = 0; i < 5; i++) await flush();
+      fireEvent.keyDown(window, { key });
+      for (let i = 0; i < 5; i++) await flush();
+      expect(adapter.applied.map((a) => a.intent)).toEqual(["SplitParagraph"]);
+      unmount();
+    }
+  });
+
+  it("Shift+Delete 는 고른 글을 지우지 않는다 — 윈도우의 오려 두기 키라 복사 없이 지우면 글을 잃는다", async () => {
+    const adapter = wideAdapter();
+    const { container } = engineCaretWorkspace(adapter);
+    await caretAt(container, 101, 45);
+    fireEvent.keyDown(window, { key: "a", metaKey: true });
+    await waitFor(() => expect(rangeBoxes(container)).toHaveLength(1));
+    fireEvent.keyDown(window, { key: "Delete", shiftKey: true });
+    for (let i = 0; i < 5; i++) await flush();
+    expect(adapter.applied).toHaveLength(0);
+    fireEvent.keyDown(window, { key: "Delete" });
+    await waitFor(() => expect(adapter.applied.map((a) => a.intent)).toEqual(["SetParagraphRuns"]));
+  });
+
   it("#401 캐럿이 없는 문단 선택의 Backspace 는 여전히 블록을 지운다(키보드 블록 편집 무회귀)", async () => {
     const adapter = wideAdapter();
     const { container } = engineCaretWorkspace(adapter);

@@ -400,6 +400,8 @@ export class BodyCaretController {
   private glyphMemo = new Map<number, PageGlyph[]>();
   /** 제 편집을 보내는 동안 true — 끝나면 제가 다시 세우므로 따라가지 않는다. */
   private committing = false;
+  /** 글이 줄어 끌려 온 캐럿의 원래 자리 — 다시 실행으로 글이 돌아오면 캐럿도 돌아간다. */
+  private wish: { on: BodyCaretAnchor; want: BodyCaretAnchor } | null = null;
   /** 밖에서 온 편집을 따라 다시 세운 자리를 알리는 동안 true — 듣는 쪽이 입력 초점을 가져오지 않게(#715). */
   following = false;
 
@@ -424,7 +426,11 @@ export class BodyCaretController {
     const stale = () => version !== this.focusVersion;
     void this.enqueue(async () => {
       const a = this.state?.anchor;
-      if (a && !stale()) await this.resettle(a, stale);
+      if (!a || stale()) return;
+      const want = this.wish?.on === a ? this.wish.want : a;
+      await this.resettle(want, stale);
+      const now = this.state?.anchor;
+      this.wish = now && !stale() ? { on: now, want } : null;
     });
   }
 
@@ -432,7 +438,7 @@ export class BodyCaretController {
   private async resettle(a: BodyCaretAnchor, stale?: () => boolean): Promise<void> {
     if (a.selBlock === undefined) return this.reanchor(a.section, a.block, a.offset, a.selAnchor, stale);
     const fixed = { block: a.selBlock, offset: a.selAnchor };
-    if (!(await this.stretch(a.section, fixed, a.block, () => a.offset, this.page, true, stale))) this.clear();
+    if (!(await this.stretch(a.section, fixed, a.block, () => a.offset, this.page, true, stale))) this.clear(true);
   }
 
   private async commit(batch: Intent[], options?: ApplyBatchOptions): Promise<void> {
@@ -459,7 +465,7 @@ export class BodyCaretController {
   }
 
   /** 캐럿 제거(Escape / 포커스 상실 / 문서 교체). 실제로 지워질 때만 emit. */
-  clear(): void {
+  clear(following = false): void {
     this.focusVersion++;
     this.dragGeneration++;
     this.dragging = false;
@@ -471,7 +477,9 @@ export class BodyCaretController {
     this.glyphMemo.clear();
     if (this.state) {
       this.state = null;
+      this.following = following;
       this.changed.emit(null);
+      this.following = false;
     }
   }
 
@@ -847,7 +855,7 @@ export class BodyCaretController {
   private emit(anchor: BodyCaretAnchor, following = false): void {
     const rect = this.boxes ? bodyCaretRectAt(this.boxes, anchor.offset, this.page) : null;
     if (!rect) {
-      this.clear();
+      this.clear(following);
       return;
     }
     if (anchor.selBlock === undefined) this.paras.clear();
@@ -992,7 +1000,7 @@ export class BodyCaretController {
     const geo = await this.resolveAny(await this.reband(section, block, this.page, from));
     if (stale?.()) return;
     if (!geo) {
-      this.clear();
+      this.clear(true);
       return;
     }
     this.boxes = geo.boxes;

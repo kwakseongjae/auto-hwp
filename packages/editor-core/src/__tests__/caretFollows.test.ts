@@ -78,6 +78,20 @@ describe("셀", () => {
     expect(core.caret.selection()).toMatchObject({ anchor: { para: 0, offset: 0 }, focus: { para: 0, offset: 0 }, ranged: false });
   });
 
+  it("되돌려 줄었던 글이 다시 실행으로 돌아오면 캐럿도 원래 자리로 간다", async () => {
+    const { core, doc, at, edit } = await openCell("하나");
+    await core.caret.clickAt(...at(0, 2));
+    await edit(() => (doc.runs = say("")));
+    expect(core.caret.get()!.offset).toBe(0);
+    await edit(() => (doc.runs = say("하나")));
+    expect(core.caret.get()!.offset).toBe(2);
+    // 사이에 캐럿을 옮겼으면 옮긴 자리가 이긴다
+    await edit(() => (doc.runs = say("하")));
+    await core.caret.move(-1);
+    await edit(() => (doc.runs = say("하나")));
+    expect(core.caret.get()!.offset).toBe(0);
+  });
+
   it("호스트가 묶어 둔 줄은 그대로 묶이고, 글이 는 줄은 새 끝까지 갈 수 있다", async () => {
     const { core, doc, at, edit } = await openCell("안내 글");
     doc.held = 0;
@@ -184,8 +198,21 @@ describe("본문", () => {
     await core.caret.clickAt(...spot(page, 1, 3));
     await edit(() => (page.texts = ["가나다", "라"]));
     expect(core.caret.get()).toMatchObject({ offset: 1, paraLen: 1 });
+    const gone: boolean[] = [];
+    core.caret.onChange((s) => !s && gone.push(core.caret.following));
     await edit(() => (page.texts = ["가나다"]));
     expect(core.caret.get()).toBeNull();
+    // 저절로 사라졌다고 알린다 — 듣는 쪽이 문단 표시도 함께 푼다
+    expect(gone).toEqual([true]);
+  });
+
+  it("되돌려 줄었던 글이 다시 실행으로 돌아오면 캐럿도 원래 자리로 간다", async () => {
+    const { page, core, edit } = await open("하나", "라마바");
+    await core.caret.clickAt(...spot(page, 0, 2));
+    await edit(() => (page.texts = ["하", "라마바"]));
+    expect(core.caret.get()!.offset).toBe(1);
+    await edit(() => (page.texts = ["하나", "라마바"]));
+    expect(core.caret.get()!.offset).toBe(2);
   });
 
   it("따라가는 사이에 캐럿이 풀렸으면 되살리지 않는다", async () => {
