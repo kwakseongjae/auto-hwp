@@ -2394,8 +2394,8 @@ fn split_runs_for_range(runs: &mut Vec<Run>, start: usize, end: usize) -> Result
 ///
 /// W4.2 staged opening: the pure TEXT commits (`SetParagraphText`/`SetParagraphRuns`) no longer use
 /// this — they take [`editable_run_window`], which also admits a structural paragraph's text zone.
-/// Split/Merge stay here on purpose: they move runs ACROSS paragraph boundaries, which the zone
-/// splice has no answer for yet (the structural runs would have to be re-homed).
+/// Split and the paragraph a Merge REMOVES stay here on purpose: their structural runs would have to be
+/// re-homed. The paragraph a Merge keeps takes the text into its zone (#703).
 fn ensure_simple_para(p: &Paragraph) -> Result<()> {
     if is_simple_para(p) {
         return Ok(());
@@ -2438,6 +2438,18 @@ fn editable_run_window(p: &Paragraph) -> Result<(usize, usize)> {
     Err(Error::Other(
         "이 문단은 인라인 편집 대상이 아닙니다 (이미지/필드/복합 구조) — 채팅으로 편집하세요"
             .into(),
+    ))
+}
+
+/// A body paragraph read with elements the writer can put back ([`ParaSource::elements`]).
+fn holds_elements(p: &Paragraph) -> bool {
+    p.source.as_ref().is_some_and(|s| !s.elements.is_empty())
+}
+
+/// The refusal of a body edit that replaces the text on both sides of `element` at once (#712).
+fn beside_element(op: &str, element: &str) -> Error {
+    Error::Other(format!(
+        "invalid target: {op}: <{element}> sits inside the text being replaced — change the text on one side of it at a time"
     ))
 }
 
@@ -2569,6 +2581,7 @@ fn host_line_edited(blocks: &mut [Block], at: usize) {
 /// decides which cell bodies keep their `<hp:linesegarray>`, so a saved and reopened document lays out as
 /// it did before saving.
 pub fn apply(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
+    settle_frames(doc);
     let applied = apply_op(doc, op);
     if applied.is_ok() {
         for section in &mut doc.sections {
@@ -2576,6 +2589,17 @@ pub fn apply(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
         }
     }
     applied
+}
+
+/// Settle which 1×1 tables are frames before the edit can change what their content says ([`Table::frame`]).
+fn settle_frames(doc: &mut SemanticDoc) {
+    for block in doc.sections.iter_mut().flat_map(|s| &mut s.blocks) {
+        if let Block::Table(t) = block {
+            if t.rows == 1 && t.cols == 1 && t.frame.is_none() {
+                t.frame = Some(t.frame_inner().is_some());
+            }
+        }
+    }
 }
 
 /// #645 — flag every table in `blocks` (nested ones too) as reflowed ([`Table::lines_reflowed`]).
@@ -3444,6 +3468,14 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
             // Refuse a paragraph we could not splice back without flattening rich content — the UI
             // surfaces this and falls back to chat (공용 가드: `editable_run_window`). A structural
             // paragraph (섹션 첫 문단의 secPr 호스트 등) edits only inside its text zone (W4.2).
+            if p.source.as_ref().is_some_and(ParaSource::edits_around_elements) {
+                let own = p.runs.iter().find(|r| run_char_len(r) > 0).map_or(0, |r| r.char_shape);
+                let shape = inherited.unwrap_or(own);
+                cell_text::rewrite_body(p, vec![(shape, text.clone())], shape)
+                    .map_err(|e| beside_element("SetParagraphText", &e))?;
+                sec.dirty.mark();
+                return Ok(());
+            }
             let (lo, hi) = editable_run_window(p)?;
             // Preserve the window's first run char shape + the paragraph's para shape (color/italic/alignment).
             let cs = inherited.unwrap_or_else(|| p.runs.get(lo).map(|r| r.char_shape).unwrap_or(0));
@@ -3505,6 +3537,13 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
             let Block::Paragraph(p) = blk else {
                 return Err(Error::Other(format!("SetParagraphRuns: block {block} is not a paragraph")));
             };
+            if p.source.as_ref().is_some_and(ParaSource::edits_around_elements) {
+                let blank = empty_shape.or(interned.first().map(|(cs, _)| *cs)).unwrap_or(0);
+                cell_text::rewrite_body(p, interned, blank)
+                    .map_err(|e| beside_element("SetParagraphRuns", &e))?;
+                sec.dirty.mark();
+                return Ok(());
+            }
             let (lo, hi) = editable_run_window(p)?;
             let new = match empty_shape {
                 Some(cs) => vec![Run { char_shape: cs, content: vec![Inline::Text(String::new())], ..Default::default() }],
@@ -3531,25 +3570,34 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
                     "SplitParagraph: block {block} is not a paragraph"
                 )));
             };
-            ensure_simple_para(p)?;
             if p.is_table_anchor {
                 return Err(Error::Other(
                     "SplitParagraph: 표 앵커 문단은 나눌 수 없습니다".into(),
                 ));
             }
+            let around = !is_simple_para(p) && holds_elements(p);
+            if !around {
+                ensure_simple_para(p)?;
+            }
             let (ri, byte) = resolve_caret(p, *at)?;
             // 자른 자리의 런을 두 쪽으로: 양쪽 모두(빈 쪽이라도) 남겨 두면 각 문단 끝/시작에서 이어 치는
             // 글자가 그 런의 스타일을 그대로 물려받는다(delete_run_range 의 경계런 보존과 같은 규율).
             let mut tail: Vec<Run> = Vec::new();
-            if p.runs.is_empty() {
-                p.runs.push(Run::default());
+            if around {
+                tail = cell_text::split_body(p, *at).map_err(|e| {
+                    Error::Other(format!("invalid target: SplitParagraph: <{e}> stands after the split"))
+                })?;
+            } else {
+                if p.runs.is_empty() {
+                    p.runs.push(Run::default());
+                }
+                let full = run_text(&p.runs[ri]);
+                let mut tail_first = p.runs[ri].clone();
+                p.runs[ri].content = vec![Inline::Text(full[..byte].to_string())];
+                tail_first.content = vec![Inline::Text(full[byte..].to_string())];
+                tail.push(tail_first);
+                tail.extend(p.runs.drain(ri + 1..));
             }
-            let full = run_text(&p.runs[ri]);
-            let mut tail_first = p.runs[ri].clone();
-            p.runs[ri].content = vec![Inline::Text(full[..byte].to_string())];
-            tail_first.content = vec![Inline::Text(full[byte..].to_string())];
-            tail.push(tail_first);
-            tail.extend(p.runs.drain(ri + 1..));
             let new_para = Paragraph {
                 id: None, // NodeId 복제 금지 — 문서 내 유일해야 한다(find/앵커가 깨진다)
                 para_shape: p.para_shape,
@@ -3581,14 +3629,40 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
                     sec.blocks.len()
                 )));
             }
-            // 양쪽 모두 "단순 본문 문단"일 때만 — 표/그림 블록이나 표 앵커와의 병합은 의미가 없다.
+            // 없어지는 문단은 "단순 본문 문단"이어야 한다. 남는 문단은 글 구간만 열려 있어도 된다(#703 — 구역의 첫
+            // 문단은 `<hp:secPr>` 를 품어 단순 문단이 아니다): 글을 그 구간 끝에 붙이고 구조 런은 그대로 둔다.
+            // 표/그림 블록이나 표 앵커와의 병합은 의미가 없다.
+            if let [Block::Paragraph(prev), Block::Paragraph(next)] = &sec.blocks[*block - 1..=*block] {
+                let anchor = prev.is_table_anchor || next.is_table_anchor;
+                let open = |p: &Paragraph| is_simple_para(p) || holds_elements(p);
+                let carried = holds_elements(next) || prev.source.as_ref().is_some_and(ParaSource::edits_around_elements);
+                // A new paragraph has no bytes of its own to write `next`'s elements among.
+                if !anchor && carried && open(prev) && open(next) && prev.source.is_some() {
+                    let Block::Paragraph(next) = sec.blocks.remove(*block) else { unreachable!("검사됨") };
+                    let Block::Paragraph(prev) = &mut sec.blocks[*block - 1] else { unreachable!("검사됨") };
+                    cell_text::join_body(prev, &next);
+                    prev.page_number_marks.extend(next.page_number_marks);
+                    sec.removed_spans.extend(next.source.map(|s| s.span));
+                    sec.dirty.mark();
+                    return Ok(());
+                }
+            }
             for idx in [*block - 1, *block] {
                 let Block::Paragraph(p) = &sec.blocks[idx] else {
                     return Err(Error::Other(format!(
                         "MergeParagraph: block {idx} is not a paragraph"
                     )));
                 };
-                ensure_simple_para(p)?;
+                if idx == *block {
+                    ensure_simple_para(p)?;
+                } else {
+                    let (_, hi) = editable_run_window(p)?;
+                    if p.runs[hi..].iter().any(|r| !r.content.is_empty()) {
+                        return Err(Error::Other(
+                            "MergeParagraph: 앞 문단의 글 뒤에 그림 · 필드가 있어 합칠 수 없습니다".into(),
+                        ));
+                    }
+                }
                 if p.is_table_anchor {
                     return Err(Error::Other(
                         "MergeParagraph: 표 앵커 문단과는 병합할 수 없습니다".into(),
@@ -3614,15 +3688,18 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
             let Block::Paragraph(prev) = &mut sec.blocks[*block - 1] else {
                 unreachable!("검사됨")
             };
-            prev.runs.extend(moved);
+            let (lo, hi) = editable_run_window(prev)?;
+            let mut text = prev.runs[lo..hi].to_vec();
+            text.extend(moved);
             prev.page_number_marks.extend(moved_marks);
             // 빈 런은 내용이 없으니 정리한다(앞 문단이 빈 문단이었던 흔한 경우) — 단, 전부 비면 한 개는 남겨
             // 문단이 런 0개가 되지 않게 한다(직렬화/조판이 첫 런의 char_shape 을 읽는다).
-            if prev.runs.iter().any(|r| run_char_len(r) > 0) {
-                prev.runs.retain(|r| run_char_len(r) > 0);
+            if text.iter().any(|r| run_char_len(r) > 0) {
+                text.retain(|r| run_char_len(r) > 0);
             } else {
-                prev.runs.truncate(1);
+                text.truncate(1);
             }
+            splice_text_window(prev, lo, hi, text);
             prev.dirty.mark();
             sec.dirty.mark();
             Ok(())

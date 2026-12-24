@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { Anchor, Box, CellAddr, CellDir, DeleteSelectionResult, DocContext, EditTarget as PolicyTarget, EngineAdapter, FocusCellAddress, FocusOffset, FocusParagraphAddress, FocusTarget, ImageBox, Intent, IntentCard, MatchBox, OutlineItem, PageGeom, PointerInput, PrepareFocus, RunSpec, Selection, SelectionContent, TableBox, XYWH } from "@auto-hwp/editor-core";
+import type { Anchor, Box, CellAddr, CellDir, DeleteSelectionResult, DocContext, EditTarget as PolicyTarget, EngineAdapter, FocusCellAddress, FocusOffset, FocusParagraphAddress, FocusTarget, ImageBox, Intent, IntentCard, MatchBox, OutlineItem, PageGeom, PointerInput, PrepareFocus, RunSpec, Selection, SelectionContent, TableBox, TextSelection, XYWH } from "@auto-hwp/editor-core";
 import { boundariesToRatios, remapFragmentHeights, appliedReflectsDrag, firstRunStyle, columnWidthMm, setColumnWidthMm, equalizeColumns, imageInsertSize, imageSizeToHwpunit, appliedReflectsResize, DRAG_THRESHOLD_PX, intentGhosts, deleteSelection, readMarks, readSelection } from "@auto-hwp/editor-core";
 import { OutlinePanel } from "./OutlinePanel";
 import { StatusBar } from "./StatusBar";
@@ -319,19 +319,25 @@ export interface WorkspaceHandle {
   pasteText(text: string): Promise<boolean>;
   /** Split the body paragraph and move to the start of the next one. Returns false in cells. */
   splitParagraph(): Promise<boolean>;
-  /** Select all text of the paragraph (or cell line) the caret is in — what ⌘A does. Returns false without a caret. */
-  selectAll(): Promise<boolean>;
+  /** Select all — what ⌘A does: the whole cell the caret is in, or the whole body. The body selection does not
+   *  cross tables, pictures or paragraphs the edit policy locks; `complete: false` says so, with the reason. */
+  selectAll(): Promise<SelectAllResult>;
   /** What is selected — the glyph caret's range, else the block/cell marks — as plain text, HTML and styled
    *  parts; `null` for nothing (a caret without a range selects nothing) or while the in-place editor or an IME
    *  composition owns the text. Rejects only when the engine fails. */
   readSelection(): Promise<SelectionContent | null>;
+  /** Where the live text range is — the model address of its two ends, read at once (no engine call). The ends are
+   *  the same for a bare caret; `null` without a caret or while the in-place editor or an IME composition is open.
+   *  `subscribe` reports `selection` when it changes. */
+  getTextSelection(): TextSelection | null;
   /** Delete exactly what `readSelection` reads, as one undo step. Never rejects and shows no toast: when nothing
    *  was deleted, the result says why (`code` + a sentence in `reason`). A marked table goes with the pictures
    *  and nested tables inside it, which the content does not carry; an emptied cell keeps its own. */
   deleteSelection(): Promise<DeleteSelectionResult>;
   /** Character format of the current selection (`designSelection.format`), or `null` without one. */
   getSelectionFormat(): WorkspaceTextFormat | null;
-  /** Called after zoom/page/history/selection settle (never per gesture tick). Returns an unsubscribe. */
+  /** Called after zoom/page/history/selection settle (never per gesture tick; the text range at most once a frame).
+   *  Returns an unsubscribe. */
   subscribe(listener: (change: WorkspaceHandleChange) => void): () => void;
 }
 
@@ -544,6 +550,49 @@ function computeMarqueeSlices(canvas: HTMLElement, start: { x: number; y: number
     slices.push({ page: Number(attr), box: { x: Math.min(p0.x, p1.x), y: Math.min(p0.y, p1.y), w: Math.abs(p1.x - p0.x), h: Math.abs(p1.y - p0.y) } });
   }
   return slices;
+}
+
+/** What `WorkspaceHandle.selectAll` did. */
+export type SelectAllResult =
+  | { ok: true; complete: true }
+  /** Selected as far as it goes: a table, a picture or a locked paragraph stands before the rest. */
+  | { ok: true; complete: false; reason: string }
+  | { ok: false; code: "no-caret"; reason: string };
+
+interface PagePoint {
+  page: number;
+  x: number;
+  y: number;
+}
+
+/** A pointer gesture that may become a text selection. */
+interface TextDrag {
+  id: number;
+  press: PageClick;
+  start: { x: number; y: number };
+  owner: Promise<boolean>;
+  moved: boolean;
+  /** `owner` answered yes and the drag began. */
+  owned: boolean;
+  /** Where it last selected whole cells, while it is outside the cell it started in. */
+  cells: PagePoint | null;
+  /** The drag's steps so far, in order. */
+  steps: Promise<void>;
+}
+
+/** The own-render point under a client point — on the page it is over, else the vertically nearest one. */
+function pagePointAt(canvas: HTMLElement, at: { x: number; y: number }): PagePoint | null {
+  let best: (PagePoint & { d: number }) | null = null;
+  for (const sheet of canvas.querySelectorAll<HTMLElement>(".hw-sheet[data-page]")) {
+    const svg = sheet.querySelector("svg") as SVGSVGElement | null;
+    const vb = svg ? readViewBox(svg) : null;
+    if (!svg || !vb) continue;
+    const rect = svg.getBoundingClientRect();
+    const d = Math.max(rect.top - at.y, at.y - rect.bottom, 0);
+    const p: { x: number; y: number } | null = best && best.d <= d ? null : screenToPage(at.x, at.y, rect, vb);
+    if (p) best = { page: Number(sheet.getAttribute("data-page")), x: p.x, y: p.y, d };
+  }
+  return best && { page: best.page, x: best.x, y: best.y };
 }
 
 /** issue 055 사후 — COUNTED refreshToken shield. An action that causes its OWN re-flow (셀음영 적용,
@@ -894,13 +943,7 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
   // 컨트롤러의 비동기 hit-test가 판정한다. 판정 중 pointermove는 여기에만 쌓이고 React state를
   // 건드리지 않는다(렌더 0); false면 기존 마퀴 레인으로 즉시 강등한다.
   const textDragSeqRef = useRef(0);
-  const textDragRef = useRef<{
-    id: number;
-    press: PageClick;
-    start: { x: number; y: number };
-    owner: Promise<boolean>;
-    moved: boolean;
-  } | null>(null);
+  const textDragRef = useRef<TextDrag | null>(null);
   // MULTI-PAGE marquee drag bookkeeping (issue: cross-page drag select). `dragStartClientRef` = the press
   // client point (the anchor of the drag rectangle); `lastMarqueeClientRef` = the latest cursor client
   // point (so the edge auto-scroll loop can re-slice at a fixed cursor while the pages scroll under it);
@@ -2444,12 +2487,14 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
           e.preventDefault();
           // 본문 캐럿은 줄 단위로 올라가고(여러 줄 문단), 셀 캐럿은 기존대로 셀 이동으로 강등된다.
           if (body) run(sel ? core.caret.extendLine(-1) : core.caret.moveLine(-1));
-          else if (!sel) fallThroughTo("up");
+          else if (sel) run(core.caret.extendLine(-1));
+          else fallThroughTo("up");
           return;
         case "ArrowDown":
           e.preventDefault();
           if (body) run(sel ? core.caret.extendLine(1) : core.caret.moveLine(1));
-          else if (!sel) fallThroughTo("down");
+          else if (sel) run(core.caret.extendLine(1));
+          else fallThroughTo("down");
           return;
         case "Home":
           e.preventDefault();
@@ -2462,6 +2507,11 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
         case "Backspace":
           e.preventDefault();
           run(core.caret.deleteBack());
+          return;
+        case "Delete":
+          // 고른 글만 지운다. 커서 뒤 한 글자를 지우는 것은 아직 없다.
+          e.preventDefault();
+          run(core.caret.deleteRange());
           return;
         case "Enter":
           e.preventDefault();
@@ -2558,7 +2608,7 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
       const activeCaret = core.caret.get();
       if (
         activeCaret != null &&
-        activeCaret.selAnchor !== activeCaret.offset &&
+        activeCaret.ranged &&
         (patch.bold !== undefined || patch.italic !== undefined)
       ) {
         void (async () => {
@@ -2918,7 +2968,7 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
           onTrap(e, msg.workspace.recoveredRetry);
           return false;
         });
-        textDragRef.current = { id, press: c, start: { x: c.client.x, y: c.client.y }, owner, moved: false };
+        textDragRef.current = { id, press: c, start: { x: c.client.x, y: c.client.y }, owner, moved: false, owned: false, cells: null, steps: Promise.resolve() };
       } else {
         textDragSeqRef.current++;
         textDragRef.current = null;
@@ -2942,6 +2992,24 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
     },
     [core],
   );
+  // An owned text drag follows the pointer (#703): inside the start cell / through body paragraphs the caret
+  // selects text; once it reaches another cell of the table the selection model takes over with whole cells, and
+  // coming back hands it to the caret again. Steps run in order — a late answer never overwrites a newer one.
+  const dragTextTo = useCallback(
+    (td: TextDrag, to: PagePoint): Promise<void> => {
+      const step = async () => {
+        const r = await core.caret.dragTo(to.page, to.x, to.y);
+        if (r === "cells") {
+          if (await core.selection.extendCellsFrom(td.press, to)) td.cells = to;
+        } else if (r && td.cells) {
+          td.cells = null;
+          await core.selection.extendCellsFrom(td.press, td.press);
+        }
+      };
+      return (td.steps = td.steps.then(step, step));
+    },
+    [core],
+  );
   // Edge AUTO-SCROLL: while a marquee is live and the cursor sits near the canvas's top/bottom edge, scroll
   // the canvas so pages beyond the fold become reachable, then RE-SLICE at the (unchanged) cursor point over
   // the newly-scrolled pages. Self-perpetuating via rAF; stops when the cursor leaves the edge zone, the
@@ -2960,9 +3028,14 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
     if (dy === 0) return; // cursor left the edge zone → stop the loop
     const before = canvas.scrollTop;
     canvas.scrollTop = before + dy;
-    if (canvas.scrollTop !== before) updateMarquee(last.x, last.y); // pages moved → re-slice at the same point
+    if (canvas.scrollTop !== before) {
+      const td = textDragRef.current;
+      const under = td?.owned ? pagePointAt(canvas, last) : null;
+      if (td && under) void dragTextTo(td, under).catch((e) => onTrap(e, msg.workspace.recoveredRetry));
+      else updateMarquee(last.x, last.y); // pages moved → re-slice at the same point
+    }
     autoScrollRafRef.current = requestAnimationFrame(autoScrollStep);
-  }, [updateMarquee]);
+  }, [updateMarquee, dragTextTo, onTrap, msg]);
   // Kick off the auto-scroll loop iff the cursor is in an edge zone AND a marquee is actually live (never
   // during a plain click / block drag / image-handle drag). Idempotent — a running loop is left alone.
   const maybeAutoScroll = useCallback(
@@ -2973,7 +3046,7 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
       const rect = canvas.getBoundingClientRect();
       if (rect.height <= 0) return;
       const inEdge = clientY < rect.top + AUTOSCROLL_EDGE || clientY > rect.bottom - AUTOSCROLL_EDGE;
-      if (inEdge && core.selection.getMarquee() != null) autoScrollRafRef.current = requestAnimationFrame(autoScrollStep);
+      if (inEdge && (core.selection.getMarquee() != null || textDragRef.current?.owned)) autoScrollRafRef.current = requestAnimationFrame(autoScrollStep);
     },
     [autoScrollStep, core],
   );
@@ -2999,7 +3072,9 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
           const live = textDragRef.current;
           if (!live || live.id !== id) return; // pointerup/새 제스처가 이미 이 후보를 폐기함
           if (owned) {
-            void core.caret.dragTo(c.page, c.x, c.y).catch((e) => onTrap(e, msg.workspace.recoveredRetry));
+            live.owned = true;
+            void dragTextTo(live, c).catch((e) => onTrap(e, msg.workspace.recoveredRetry));
+            maybeAutoScroll(c.client.y);
             return;
           }
           // 시작점이 같은 캐럿 문단이 아니었다 → 이번 제스처를 기존 블록 마퀴에 그대로 넘긴다.
@@ -3012,7 +3087,7 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
       updateMarquee(c.client.x, c.client.y);
       maybeAutoScroll(c.client.y);
     },
-    [core, onTrap, updateMarquee, maybeAutoScroll, msg],
+    [onTrap, updateMarquee, maybeAutoScroll, dragTextTo, msg],
   );
 
   // A body-text caret is an editable selection even though it deliberately does not create an AI/block
@@ -3242,7 +3317,7 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
           const stillThisRelease = textDragSeqRef.current === releaseSeq;
           if (owned && stillThisRelease) {
             try {
-              await core.caret.dragTo(c.page, c.x, c.y);
+              await dragTextTo(td, c);
               if (core.caret.get()?.kind === "body") await reflectBodyDesignAt(td.press);
             } catch (e) {
               onTrap(e, msg.workspace.recoveredRetry);
@@ -3252,6 +3327,8 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
           // selection 모델은 pointerdown 장부를 정리하고 기존 블록/셀 마크를 유지한다. 텍스트
           // 범위는 별도 caret store라 이 settle이 범위를 건드리지 않는다.
           await selectionSettle;
+          // 셀 고르기로 끝난 드래그는 그 settle(시작점 클릭 = 표 · 셀 하나)이 덮으므로 다시 세운다.
+          if (td.cells && stillThisRelease) await core.selection.extendCellsFrom(td.press, td.cells);
         });
         return;
       }
@@ -3260,7 +3337,7 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
       core.caret.endDrag();
       finishPointerUp(c, movedByPoint, doubleClick, curBeforeUp, selectionSettle, pointerSeq);
     },
-    [core, enqueuePointerUp, finishPointerUp, onTrap, reflectBodyDesignAt, registerPointerUp, stopMarqueeDrag, updateMarquee, msg],
+    [core, dragTextTo, enqueuePointerUp, finishPointerUp, onTrap, reflectBodyDesignAt, registerPointerUp, stopMarqueeDrag, updateMarquee, msg],
   );
 
   // ── issue 038: hover pre-highlight + cursor system (FG-09 + FG-06) ────────────────────────────────
@@ -3485,7 +3562,9 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
         e.preventDefault();
         const p =
           k === "a"
-            ? core.caret.selectAll()
+            ? core.caret.selectAll().then((reach) => {
+                if (reach === "part") toast(msg.core.selection.stopped);
+              })
             : core.caret.toggleStyle(k === "b" ? "bold" : k === "i" ? "italic" : "underline");
         void p.catch((err) => {
           if (!onTrap(err, msg.workspace.trapRecovered)) toast(msg.workspace.formatFailed(String(err)));
@@ -4035,13 +4114,21 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
       insertText: (text) => text ? runCaret((caret) => caret.insertText(text), "inputFailed") : Promise.resolve(false),
       pasteText: (text) => text ? runCaret((caret) => caret.pasteText(text), "pasteFailed") : Promise.resolve(false),
       splitParagraph: () => runCaret((caret) => caret.splitParagraph(), "inputFailed"),
-      selectAll: () => runCaret((caret) => caret.selectAll(), "inputFailed"),
+      selectAll: async () => {
+        const live = handleLive.current;
+        const why = live.msg.core.selection;
+        let reach: "all" | "part" | null = null;
+        await runCaret(async (caret) => !!(reach = await caret.selectAll()), "inputFailed");
+        if (reach === null) return { ok: false, code: "no-caret", reason: why["no-caret"] };
+        return reach === "all" ? { ok: true, complete: true } : { ok: true, complete: false, reason: why.stopped };
+      },
       readSelection: async () => {
         const live = handleLive.current;
         if (!live.document || openedDocumentRef.current !== live.document) return null;
         if (editorRef.current || compositionStore.get() != null) return null;
         return readSelection(live.core);
       },
+      getTextSelection: () => (editorRef.current || compositionStore.get() != null ? null : handleLive.current.core.caret.selection()),
       deleteSelection: async () => {
         const live = handleLive.current;
         const ready = live.editingOn && live.document && openedDocumentRef.current === live.document;
@@ -4079,6 +4166,13 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
   useEffect(() => {
     if (handleMountedRef.current) emitHandle({ selection: true });
   }, [designSelection, emitHandle]);
+  useEffect(() => {
+    let frame = 0;
+    const off = core.caret.onChange(() => {
+      if (!frame) frame = requestAnimationFrame(() => ((frame = 0), emitHandle({ selection: true })));
+    });
+    return () => (off(), cancelAnimationFrame(frame));
+  }, [core, emitHandle]);
   useEffect(() => {
     handleMountedRef.current = true;
   }, []);

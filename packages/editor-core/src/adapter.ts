@@ -1,4 +1,4 @@
-import type { BatchApplyOptions, BatchApplyResult, BlockHit, CaretRect, CellAddr, CellBoxItem, CellCaretRect, CellFit, CellHit, CellTextHit, DocProfile, HwpxExportOptions, PageUsage, UndoStats, FindMatch, FindOptions, FindReplaceOptions, HitResult, ImageBox, Intent, NormalizeReport, OpenResult, Outcome, OutlineItem, PageGeom, ProposalV1, ReplaceResult, RunSpec, TableBox, TableGrid } from "./types";
+import type { BatchApplyOptions, BatchApplyResult, BlockHit, CaretRect, CellAddr, CellBoxItem, CellCaretRect, CellFit, CellHit, CellTextHit, DocProfile, HwpxExportOptions, PageUsage, UndoStats, FindMatch, FindOptions, FindReplaceOptions, HitResult, ImageBox, Intent, NormalizeReport, OpenResult, Outcome, OutlineItem, PageGeom, ParagraphShape, ProposalV1, ReplaceResult, RunSpec, TableBox, TableGrid } from "./types";
 
 /// EngineAdapter — the backend seam (SDK-LAYERS L1↔L2). It abstracts the ACTUAL surface a backend
 /// exposes (open / page SVG / hit-test·tableAt / applyIntent / undo·redo / export) so the SAME
@@ -113,6 +113,14 @@ export interface EngineAdapter {
    *  Intent (`apply_intent_json`). Desktop-required (issue #64 — separate axis from this `?`): see
    *  `desktopRequired.ts`. */
   blockRunsPath?(section: number, path: CellAddr[]): Promise<RunSpec[]>;
+
+  /** OPTIONAL — alignment and line spacing of the paragraph at `(section, block)`, or of every paragraph of the
+   *  `(row, col)` cell in the order `blockRuns` joins them, in the words `SetParagraphShape` takes (#715). `[]`
+   *  when the target is not there. Without it a host cannot read back what it set. */
+  paragraphShapes?(section: number, block: number, row?: number, col?: number): Promise<ParagraphShape[]>;
+
+  /** OPTIONAL — `paragraphShapes` for the cell a `CellHit.path` reaches, tables inside cells included. */
+  paragraphShapesPath?(section: number, path: CellAddr[]): Promise<ParagraphShape[]>;
 
   /** OPTIONAL — the cell GRID of the table block at `(section, block)` (issue 066): every ACTIVE cell's
    *  MODEL `(row, col)` + current text, so the chat doc-context can show the model a table's structure

@@ -38,6 +38,55 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ## [Unreleased]
 
+## [0.0.34] — 2026-12-24
+
+4패키지(`@auto-hwp/engine` · `editor-core` · `ai-protocol` · `react`) lockstep. 글자 고르기가 문단을 건너고, 표시 · 개체와 한데 묶인 문단도 고칠 수 있고, 문단의 정렬 · 줄 간격을 읽을 수 있다. **올리기 전에 파괴 변경을 먼저 읽는다**:
+⌘A 가 고르는 넓이와, 고른 글이 있는지 보는 법이 바뀌었다. / Read the breaking changes first: ⌘A selects more, and a live text range is now told by `ActiveCaret.ranged`.
+
+### 파괴 변경 (Breaking)
+
+- **`ParaSource.elements` · `elements_edited` 필드가 늘었다 (#712).** 구조체 리터럴로 만드는 Rust 코드는 빈 목록과 `false` 를 적는다. *(EN — Breaking, Rust only: new fields on `ParaSource`.)*
+- **⌘A(Ctrl+A)가 셀 전체 · 본문 전체를 고른다 (#703).** 전에는 커서가 선 문단 하나였다. 본문은 표 · 그림이나 고칠 수 없는 문단을 건너지 않고, 일부만 골랐으면 알림으로 말한다. 마이그레이션: 문단
+  하나만 고르던 동작에 기대던 호스트는 제 단축키로 막거나 바꾼다. editor-core 의 `CaretRouter.selectAll()` 은 `"all"` · `"part"` · `null`, `CellCaretController` · `BodyCaretController` 의 것은 그 범위를
+  고른다. *(EN — Breaking: ⌘A selects the whole cell, or the whole body up to the nearest table, picture or locked paragraph — it used to select one paragraph. `CaretRouter.selectAll()` resolves to
+  `"all"`, `"part"` or `null`.)*
+- **고른 글이 있는지는 `ActiveCaret.ranged` 로 본다 (#703).** 두 끝이 다른 문단이면 `offset` 과 `selAnchor` 가 같아도 고른 글이 있다. 마이그레이션: `caret.selAnchor !== caret.offset` 을
+  `caret.ranged` 로 바꾼다. 셀 · 본문 캐럿의 앵커에는 `selPara` · `selBlock` 이 늘었다(두 끝이 다른 문단일 때만). `CaretRouter.dragTo` 는 시작 셀을 벗어나면 `"cells"` 를 준다.
+  *(EN — Breaking, TypeScript: test `ActiveCaret.ranged` instead of comparing `selAnchor` with `offset`; `CaretRouter.dragTo` may resolve to `"cells"`.)*
+- **편집 정책에 여러 명령이 한 묶음으로 온다 (#703).** 문단을 건너 고른 글을 지우거나 덮어쓰면 `editable` · `onBeforeApply` 가 `SetParagraphRuns` · `DeleteBlock` · `MergeParagraph` 를 함께 본다.
+  하나라도 거절하면 아무것도 바뀌지 않는다. *(EN — Breaking: an edit across paragraphs reaches the policy as one batch of these intents.)*
+- **`editable` 이 셀의 줄 하나를 묻기도 한다 (#703).** 글자 범위를 고르는 동안 `{ kind: "cell", …, para }` 로 부른다. `false` 면 범위가 그 줄 앞에서 멈춘다 — 셀 안에 인쇄된 제목이 ⌘A 와 지우기에 함께 지워지지 않게 한다. 마이그레이션: 셀 안에 지키는 줄이 있는 호스트는
+  `para` 가 있을 때 그 줄을 답한다. `para` 를 보지 않는 호스트는 전처럼 셀 전체로 답한다. *(EN — Breaking: while a text range grows, `editable` is also asked about single lines of a cell (`para`); return `false` to keep a printed line out of ⌘A and
+  of a drag. Hosts that ignore `para` answer for the whole cell, as before.)*
+- **`Table.frame: Option<bool>` 필드가 늘었다 (#710).** 구조체 리터럴로 만드는 Rust 코드는 `None` 을 적는다. *(EN — Breaking, Rust only: new field `Table.frame`.)*
+
+### 추가 (Added)
+
+- **`paragraphShapes` — 문단의 정렬과 줄 간격을 읽는다 (#715).** `SetParagraphShape` 가 받는 낱말 그대로(`align` · `line_spacing_pct`) 돌려준다. 셀이면 그 안의 문단마다 하나씩, `blockRuns` 가 이어 붙이는 순서로 준다. 표 안의 표는
+  `paragraphShapesPath` 로 읽는다. 고친 문단에는 고치기 전 값이 `original` 에 함께 온다. `shape` 는 그 모양의 번호라, 같은 번호끼리는 같은 모양이다. 줄 간격이 비율이 아니면(고정 · 여백만 · 최소) `line_spacing_pct` 는 `null` 이다. / Read a paragraph's alignment and line spacing in the words
+  `SetParagraphShape` takes: one entry per paragraph of a cell, with the shape before the edit in `original`.
+- **본문에서 표시 · 개체와 글이 한데 묶인 문단도 고친다 (#712).** 쪽 번호 제어를 품은 첫 제목 줄, 각주 · 도형 · 누름틀이 글 사이에 낀 문단이 그렇다. 글만 다시 쓰고 나머지는 원본 바이트 그대로 제자리에 둔다. Enter 로 나누고 Backspace 로 합치는 것도 된다. 눈에 보이는 요소의 앞뒤 글을
+  한꺼번에 바꾸는 편집과, 요소보다 앞에서 나누는 것은 `invalid target: …` 으로 거절한다. 표가 낀 문단은 아직 고칠 수 없다. / Body paragraphs whose text shares a run with something else, or has something between its letters, can be edited, split and joined; everything
+  beside the text is saved byte for byte.
+- **`WorkspaceHandle.getTextSelection()` — 고른 글자 범위의 두 끝을 바로 읽는다 (#703).** 셀은 줄 순번과 글자 자리, 본문은 블록과 글자 자리다. `subscribe` 의 `selection` 이 글자 범위가 바뀔 때도 온다(한 프레임에 한 번까지). React 없이는 `CaretRouter.selection()`.
+  / Read the address of the live text range synchronously; `subscribe` reports `selection` when it changes.
+- **글자 고르기가 문단을 건넌다 (#703).** 본문의 이어진 문단들과 셀 안의 여러 줄을 끌기 · Shift+방향키 · Shift+클릭으로 고르고, 복사 · 오려 두기 · 덮어 치기 ·
+  붙여넣기 · 굵게/기울임/밑줄 · 지우기(Backspace · Delete) · Enter 를 실행취소 한 번으로 한다. 셀에서 끌어 이웃 셀로 나가면 셀 고르기가 되고, 돌아오면 다시 글자 고르기다. 쪽 끝에 끌고 있으면 화면이 따라
+  내려간다. 표 · 그림 · 고칠 수 없는 문단 앞에서는 멈춘다. ⌘A(와 `selectAll()`)는 셀 안이면 그 셀 전체, 본문이면 본문 전체를 고르고, 막혀서 일부만 골랐으면 그렇게 알린다. 새 명령은 없다: 본문의 지우기는 `SetParagraphRuns` · `DeleteBlock` · `MergeParagraph` 한 묶음이다.
+  / Text selection crosses paragraphs, in the body and inside a cell; every edit on it is one undo step. Dragging into another cell selects cells.
+
+### 고침 (Fixed)
+
+- **밖에서 온 편집 뒤에 캐럿과 고른 글의 칠이 글을 따라간다 (#715).** 정렬 · 줄 간격 · 글자 크기를 바꾸거나 실행을 취소하거나 제안을 확정하면 글은 옮겨 가는데 캐럿과 파란 칠은 옛 자리에 남았고, 본문에서는 그 뒤의 화살표도 옛 자리에서 셌다.
+  이제 고른 두 끝을 그대로 두고 새 자리에 다시 세운다. 글이 줄었으면 새 길이에 맞추고, 그 문단이나 셀이 없어졌으면 캐럿도 사라진다. 이때 입력 초점은 옮기지 않는다. `CaretRouter.following` 이 그런 알림인지 말해 준다. / The caret and the selection highlight follow the text after an edit from
+  outside (alignment, font size, undo, an accepted proposal). Focus stays where it was; `CaretRouter.following` tells such an update apart.
+- **HWPX 의 숨은 설명이 본문으로 읽히지 않는다 (#707).** 숨은 설명 안의 문단이 화면에 빈 줄로 나오고, 거기에 쓴 글은 새 본문 문단으로 저장됐다. 이제 화면에 나오지 않고 저장본에 그대로 남는다. 숨은 설명이 든 문서는
+  그 뒤 블록 번호가 설명의 문단 수만큼 앞당겨지므로, 블록 주소를 저장해 둔 호스트는 다시 읽는다. *(EN — Paragraphs inside a HWPX hidden comment are no longer read as body text; they stay in the saved
+  file. In such a document the block numbers after the comment move down by its paragraph count.)*
+- **표를 품은 1×1 셀의 글을 모두 지우고 다시 써도 안쪽 표의 글을 덮어쓰지 않는다 (#710).** 글이 비는 순간 그 셀의 주소가 안쪽 표의 첫 셀로 바뀌어, 다음에 쓴 글이 그 셀에 들어가고 바깥 셀은 화면에서 사라졌다. 이제 문서를 연 뒤 셀의 주소는
+  편집으로 바뀌지 않는다. 빈 1×1 셀에 표를 넣거나 안쪽 표를 한 행으로 줄일 때도 같다. 글을 비운 채 저장해 다시 열면 전처럼 안쪽 표로 읽는다. / Emptying a 1×1 cell that holds a table no longer sends the next write into that table: a
+  cell keeps its address while the document is open.
+
 ## [0.0.33] — 2026-12-23
 
 4패키지(`@auto-hwp/engine` · `editor-core` · `ai-protocol` · `react`) lockstep. 셀을 고쳐도 원본이 남고, 편집 직후의 화면이 저장해서 다시 연 화면과 같게 했다. **올리기 전에 파괴 변경을 먼저 읽는다**: 셀에 글을 써도 그림이 남고,

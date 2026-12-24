@@ -449,9 +449,9 @@ describe("CellCaretController (headless click → caret → commit)", () => {
     await ctl.clickAt(0, 5, 5);
     expect(await ctl.beginDragAt(0, 60, 5)).toBe(true);
     expect(ctl.get()!.anchor).toMatchObject({ col: 0, offset: 0 });
-    await ctl.dragTo(0, 5, 5); // 시작 문단 밖 — 누른 자리에 캐럿만
-    expect(ctl.get()!.anchor).toMatchObject({ col: 1, selAnchor: 2, offset: 2 });
-    await ctl.dragTo(0, 80, 5);
+    expect(await ctl.dragTo(0, 5, 5)).toBe("cells"); // 시작 셀 밖 — 셀 고르기의 차례다(#703)
+    expect(ctl.get()).toBeNull();
+    expect(await ctl.dragTo(0, 80, 5)).toBe(true); // 돌아오면 누른 자리부터 다시
     expect(ctl.get()!.anchor).toMatchObject({ col: 1, selAnchor: 2, offset: 4 });
   });
 

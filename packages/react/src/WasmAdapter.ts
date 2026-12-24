@@ -2,7 +2,7 @@ import { HwpDoc, initEngine, resetEngine } from "@auto-hwp/engine";
 import type { EngineLoadProgress } from "@auto-hwp/engine";
 import { EngineWorkerClient } from "@auto-hwp/engine/worker-client";
 import type { EngineAdapter } from "./EngineAdapter";
-import type { BatchApplyOptions, BatchApplyResult, BlockHit, CaretRect, CellAddr, CellBoxItem, CellFit, HwpxExportOptions, PageUsage, UndoStats, CellCaretRect, CellHit, CellTextHit, DocProfile, FindMatch, FindOptions, FindReplaceOptions, HitResult, ImageBox, Intent, NormalizeReport, OpenResult, Outcome, OutlineItem, PageGeom, ProposalV1, ReplaceResult, RunSpec, TableBox, TableGrid } from "./types";
+import type { BatchApplyOptions, BatchApplyResult, BlockHit, CaretRect, CellAddr, CellBoxItem, CellFit, HwpxExportOptions, PageUsage, UndoStats, CellCaretRect, CellHit, CellTextHit, DocProfile, FindMatch, FindOptions, FindReplaceOptions, HitResult, ImageBox, Intent, NormalizeReport, OpenResult, Outcome, OutlineItem, PageGeom, ParagraphShape, ProposalV1, ReplaceResult, RunSpec, TableBox, TableGrid } from "./types";
 
 type WasmInput = string | URL | Request | BufferSource | WebAssembly.Module;
 
@@ -88,6 +88,8 @@ interface EngineDoc {
   pageGeometry(page: number): MaybePromise<unknown>;
   blockRuns(section: number, block: number, row?: number | null, col?: number | null): MaybePromise<unknown>;
   blockRunsPath(section: number, path: CellAddr[]): MaybePromise<unknown>;
+  paragraphShapes(section: number, block: number, row?: number | null, col?: number | null): MaybePromise<unknown>;
+  paragraphShapesPath(section: number, path: CellAddr[]): MaybePromise<unknown>;
   tableGrid(section: number, block: number): MaybePromise<unknown>;
   outline(): MaybePromise<unknown>;
   docProfile(): MaybePromise<unknown>;
@@ -233,6 +235,8 @@ export class WasmAdapter implements EngineAdapter {
       pageGeometry: call("pageGeometry"),
       blockRuns: call("blockRuns"),
       blockRunsPath: call("blockRunsPath"),
+      paragraphShapes: call("paragraphShapes"),
+      paragraphShapesPath: call("paragraphShapesPath"),
       tableGrid: call("tableGrid"),
       outline: call("outline"),
       docProfile: call("docProfile"),
@@ -500,6 +504,16 @@ export class WasmAdapter implements EngineAdapter {
    *  `blockRunsPath` binding, so the inline editor prefills a nested LEAF cell's runs. */
   blockRunsPath(section: number, path: CellAddr[]): Promise<RunSpec[]> {
     return this.guard(async (d) => (await d.blockRunsPath(section, path)) as RunSpec[]);
+  }
+
+  /** Alignment and line spacing of a paragraph, or of every paragraph of a cell (#715). */
+  paragraphShapes(section: number, block: number, row?: number, col?: number): Promise<ParagraphShape[]> {
+    return this.guard(async (d) => (await d.paragraphShapes(section, block, row ?? null, col ?? null)) as ParagraphShape[]);
+  }
+
+  /** `paragraphShapes` for the cell a `CellHit.path` reaches (#715). */
+  paragraphShapesPath(section: number, path: CellAddr[]): Promise<ParagraphShape[]> {
+    return this.guard(async (d) => (await d.paragraphShapesPath(section, path)) as ParagraphShape[]);
   }
 
   /** Table cell GRID (issue 066) — the engine `tableGrid` binding (a pure MODEL read, so no re-typeset

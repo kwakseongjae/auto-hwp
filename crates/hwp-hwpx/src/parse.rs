@@ -884,7 +884,7 @@ struct ParaAccum {
     /// `<hp:lineBreak/>`) was read: Hangul's `textpos` counts some of these in more than one unit, so the
     /// stored line starts are not character indices and are not kept.
     inline_ctrl: bool,
-    /// #690 — `Some` for a table-cell paragraph: its place in the XML and its non-text elements so far.
+    /// #690 — `Some` for a table-cell paragraph and a top-level one: its non-text elements so far.
     cell: Option<CellParaAccum>,
     /// #643 — whether the LAST table this paragraph hosts (outside any table) sits in its line
     /// (`<hp:pos treatAsChar="1">`, not floating). `None` = hosts no such table.
@@ -1147,6 +1147,9 @@ enum SubFrame {
     /// 한컴은 본문 문단 스트림에 넣지 않는다(overlay / 표 부속). 프레임이 없으면 그 안의
     /// `<hp:p>` 가 섹션 루트로 새어 문단 짝이 밀리고 쪽수가 늘어난다(이슈 80: 재난안전 +82문단).
     Overlay,
+    /// `<hp:hiddenComment>` (한/글의 숨은 설명): 화면에도 인쇄에도 나오지 않는 글이라 읽고 버린다. 원본
+    /// 바이트는 호스트 문단이 지킨다 (#707).
+    Hidden,
 }
 
 /// `<hp:p pageBreak="…">` 을 불리언으로 (이슈 080). OWPML 은 `0|1` 을 쓰지만 일부 변환기가
@@ -1303,13 +1306,13 @@ pub(crate) fn parse_section(
                 let ln = e.local_name();
                 match ln.as_ref() {
                     b"p" => paras.push(ParaAccum {
-                        cell: tbls
-                            .last()
-                            .filter(|f| f.cell.is_some())
-                            .map(|f| CellParaAccum {
+                        cell: match tbls.last().filter(|f| f.cell.is_some()) {
+                            Some(f) => Some(CellParaAccum {
                                 nested: paras.len() != f.cell_para_depth,
                                 ..Default::default()
                             }),
+                            None => paras.is_empty().then(CellParaAccum::default),
+                        },
                         start: pos_before,
                         para_pr: attr_str(&e, b"paraPrIDRef"),
                         style: attr_str(&e, b"styleIDRef"),
@@ -1458,6 +1461,11 @@ pub(crate) fn parse_section(
                             suffix_char: attr_wchar(&e, b"suffixChar"),
                             inst_id: attr_u64(&e, b"instId").unwrap_or(0) as u32,
                         });
+                    }
+                    b"hiddenComment" => {
+                        mark_not_simple(&mut paras);
+                        blocks.push(Vec::new());
+                        subs.push(SubFrame::Hidden);
                     }
                     // 도형 글상자 / 표 캡션 — 메모 풍선과 같은 구멍. 한컴 lineseg 오라클의 **본문**
                     // 문단 스트림에 없고, 섹션 루트로 새면 짝이 밀린다(이슈 80).
@@ -1803,14 +1811,19 @@ pub(crate) fn parse_section(
                         if top_level {
                             top_paragraphs_closed += 1;
                         }
-                        let source = top_level.then(|| ParaSource {
-                            span: (p.start, end),
-                            para_pr: p.para_pr.clone(),
-                            style: p.style.clone(),
-                            id: p.id.clone(),
-                            simple: p.simple,
-                            text_zone: compute_text_zone(&p),
-                            shape_edit_runs: None,
+                        let source = top_level.then(|| {
+                            let text_zone = compute_text_zone(&p);
+                            ParaSource {
+                                span: (p.start, end),
+                                para_pr: p.para_pr.clone(),
+                                style: p.style.clone(),
+                                id: p.id.clone(),
+                                simple: p.simple,
+                                elements: elements_around_text(&p, text_zone),
+                                text_zone,
+                                shape_edit_runs: None,
+                                elements_edited: false,
+                            }
                         });
                         // 표 호스트 문단 = 표를 품고 보이는 텍스트가 없는 문단. 한컴은 여기에 줄을
                         // 하나도 걸지 않는다(표가 그 자리를 차지한다) — 조판이 이 플래그를 보고
@@ -1878,7 +1891,7 @@ pub(crate) fn parse_section(
                                 // resolve in the pool pass too.
                                 para_ref: p.para_pr.clone(),
                                 source,
-                                cell_source: p.cell.map(|c| CellParaSource {
+                                cell_source: p.cell.filter(|_| in_cell).map(|c| CellParaSource {
                                     span: (p.start, end),
                                     nested: c.nested,
                                     elements: c.elements,
@@ -1948,11 +1961,17 @@ pub(crate) fn parse_section(
                                     target.extend(body);
                                 }
                             }
-                            SubFrame::FieldBody | SubFrame::Overlay => {
+                            SubFrame::FieldBody | SubFrame::Overlay | SubFrame::Hidden => {
                                 // `</hp:fieldBegin>` / `</hp:drawText>` 가 정상 닫힘. 여기로 오면
                                 // 태그 짝이 틀린 XML — 프레임만 버린다.
                             }
                         }
+                    }
+                }
+                b"hiddenComment" => {
+                    if matches!(subs.last(), Some(SubFrame::Hidden)) {
+                        let _ = subs.pop();
+                        let _hidden = blocks.pop();
                     }
                 }
                 // 도형 글상자 / 표 캡션 프레임을 닫는다. 본문·셀로 보내지 않는다(호스트는
@@ -2235,6 +2254,18 @@ fn keep_lone_empty_run(p: &mut ParaAccum) {
             structural: false,
         });
     }
+}
+
+/// The elements of a body paragraph ([`ParaSource::elements`]): none without text to edit, nor beside a table — that
+/// one is a block of its own, saved on its own.
+fn elements_around_text(p: &ParaAccum, text_zone: Option<TextZone>) -> Vec<CellElement> {
+    let elements = p.cell.as_ref().map(|c| c.elements.as_slice());
+    let elements = elements.unwrap_or_default();
+    let has_table = p.hosts_table || elements.iter().any(|e| e.role == CellElementRole::Table);
+    if p.simple || has_table || (text_zone.is_none() && para_text_so_far(p).trim().is_empty()) {
+        return Vec::new();
+    }
+    elements.to_vec()
 }
 
 /// The paragraph's editable TEXT window (W4.2), or `None` when a text edit could not be spliced
@@ -4542,6 +4573,41 @@ pub(crate) mod tests {
         assert!(body_text(&notes[0].body).contains("ZZFOOTNOTEZZ"));
         assert_eq!(notes[1].kind, NoteKind::End);
         assert!(body_text(&notes[1].body).contains("ZZENDNOTEZZ"));
+    }
+
+    /// #707 — a hidden comment is neither a body block nor a block of the cell it sits in, a table inside it included.
+    #[test]
+    fn a_hidden_comment_is_no_block_of_the_body_or_a_cell() {
+        let comment = |inner: &str| {
+            format!("<hp:ctrl><hp:hiddenComment><hp:subList>{inner}</hp:subList></hp:hiddenComment></hp:ctrl>")
+        };
+        let para = |inner: &str| format!("<hp:p><hp:run>{inner}</hp:run></hp:p>");
+        let table = |inner: &str| {
+            format!(
+                r#"<hp:tbl rowCnt="1" colCnt="1"><hp:tr><hp:tc><hp:subList>{inner}</hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/></hp:tc></hp:tr></hp:tbl>"#
+            )
+        };
+        let hidden = comment(&format!(
+            "{}{}",
+            para("<hp:t>ZZHIDDENZZ</hp:t>"),
+            para(&table(&para("<hp:t>ZZHIDDENZZ</hp:t>")))
+        ));
+        let xml = format!(
+            r#"<hs:sec xmlns:hs="s" xmlns:hp="p">{}{}</hs:sec>"#,
+            para(&format!("{hidden}<hp:t>body</hp:t>")),
+            para(&table(&para(&format!("{hidden}<hp:t>cell</hp:t>")))),
+        );
+        let mut blocks = Vec::new();
+        parse_section(&xml, &mut blocks, &mut Vec::new(), &Default::default()).unwrap();
+        let [Block::Paragraph(first), Block::Table(t), Block::Paragraph(_)] = &blocks[..] else {
+            panic!("{blocks:#?}")
+        };
+        assert_eq!(
+            body_text(&[Block::Paragraph(first.clone())]).trim_end(),
+            "body"
+        );
+        assert_eq!(t.cells[0].blocks.len(), 1, "{:#?}", t.cells[0].blocks);
+        assert_eq!(body_text(&t.cells[0].blocks).trim_end(), "cell");
     }
 
     /// 실물 회귀: 머리말이 있는 코퍼스 문서(창도패)를 열었을 때 머리말 문단이 본문 블록에

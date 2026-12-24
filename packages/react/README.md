@@ -142,7 +142,7 @@ open, IME composition, in-place editor or rejected edit resolves to `false`. Emp
 | `insertText(text: string)` | Type at the caret or replace the selection. | Same. Use `insertText("\n")` for cell Enter. |
 | `pasteText(text: string)` | Insert plain text or replace the selection. Line breaks stay within the paragraph. | Each line break starts another paragraph in the same cell. |
 | `splitParagraph()` | Delete any selection, split and move to offset 0 of the next paragraph in one undo step. | Returns `false` and leaves the caret in place. |
-| `selectAll()` | Select the whole paragraph, as ⌘A does. | Select the line of the cell the caret is in. |
+| `selectAll()` | Select the body, as ⌘A does. | Select the whole cell. |
 
 `pasteText` converts CRLF and CR to LF. A cell with one line still accepts multiple lines.
 For a single-line field, replace line breaks **before** calling the handle so the caret follows
@@ -154,6 +154,10 @@ await ws.current?.pasteText(text.replace(/\r\n?|\n/g, " "));
 
 `readSelection()` and `deleteSelection()` work on the same thing: the dragged text when a caret is alive, else the
 marked paragraphs, tables and cells. A caret without a range selects nothing.
+`getTextSelection()` gives the address of the text range at once — `anchor` (where it began) and `focus` (the caret), each
+a line of the cell or a body block with a character offset — so a host command can write to exactly those runs.
+A dragged range runs through the lines of one cell, or through neighbouring body paragraphs; it stops at tables,
+pictures and paragraphs the edit policy locks.
 
 ```ts
 const picked = await ws.current?.readSelection(); // { text, html, parts } | null

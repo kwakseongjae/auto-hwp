@@ -216,6 +216,17 @@ describe("body paragraph caret", () => {
     expect((adapter.applied[0] as Intent & { runs: RunSpec[] }).runs).toEqual([{ text: "나", bold: true }, { text: " 다" }]);
   });
 
+  it("Delete는 고른 글을 지운다 — 고른 것이 없으면 아무 일도 없고, 문단을 통째로 지우는 단축키로 새지 않는다", async () => {
+    const adapter = bodyAdapter();
+    const { container } = workspace(adapter);
+    await caretAt(container);
+    fireEvent.keyDown(window, { key: "Delete" });
+    fireEvent.keyDown(window, { key: "ArrowRight", shiftKey: true }); // 「나」
+    fireEvent.keyDown(window, { key: "Delete" });
+    await waitFor(() => expect(adapter.applied).toHaveLength(1));
+    expect(adapter.applied[0]).toMatchObject({ intent: "SetParagraphRuns", runs: [{ text: "가", bold: true }, { text: " 다" }] });
+  });
+
   it("좌우 방향키는 ref 쓰기로만 캐럿을 옮긴다 — 시트 0 렌더 · 워크스페이스 0 렌더 · 인텐트 0", async () => {
     const adapter = bodyAdapter();
     const { container } = workspace(adapter);

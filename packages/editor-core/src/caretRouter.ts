@@ -14,12 +14,28 @@ import { collectFocusTargets, type FocusCellAddress, type FocusOffset, type Focu
 import type { EngineAdapter } from "./adapter";
 import type { DocSession } from "./session";
 import type { RunStyle } from "./runs";
-import type { CellCaretRect, RunSpec } from "./types";
+import type { CellAddr, CellCaretRect, RunSpec } from "./types";
 
 /** 어느 편집 표면의 캐럿인가 — 방향키 경계 동작이 갈린다(셀은 셀 이동으로 강등, 본문은 줄 이동). */
 export type CaretKind = "cell" | "body";
 
 /** 지금 살아 있는 캐럿의 UI 계약: 그릴 기하 + 경계 판정에 필요한 오프셋/길이 + 출처. */
+/** 글자 범위의 모델 주소. `anchor` = 고르기 시작한 끝, `focus` = 캐럿이 선 끝 — 문서에서 앞선 쪽이 어느 쪽인지는 정해져 있지
+ *  않다. `para` 는 셀 글의 줄 순번, `offset` 은 그 줄 · 문단 안의 글자 자리(`blockRuns` 와 같은 셈). */
+export type TextSelection =
+  | {
+      kind: "cell";
+      section: number;
+      block: number;
+      row: number;
+      col: number;
+      path?: CellAddr[];
+      anchor: { para: number; offset: number };
+      focus: { para: number; offset: number };
+      ranged: boolean;
+    }
+  | { kind: "body"; section: number; anchor: { block: number; offset: number }; focus: { block: number; offset: number }; ranged: boolean };
+
 export interface ActiveCaret {
   kind: CaretKind;
   rect: CellCaretRect;
@@ -27,6 +43,8 @@ export interface ActiveCaret {
   paraLen: number;
   /** 선택 범위의 고정단(anchor) — `offset`(focus)과 같으면 범위 없음. 두 캐럿 공통 규약. */
   selAnchor: number;
+  /** 고른 글이 있는가. 두 끝이 다른 문단이면 `offset` 과 `selAnchor` 가 같아도 참이다 — 둘을 비교하지 말고 이것을 본다. */
+  ranged: boolean;
   /** 선택 범위의 줄별 하이라이트(범위가 없으면 빈 배열) — 오버레이가 ref 로 그대로 그린다. */
   rects: RangeRect[];
 }
@@ -63,6 +81,7 @@ export class CaretRouter {
           offset: s.anchor.offset,
           paraLen: s.anchor.paraLen,
           selAnchor: s.anchor.selAnchor,
+          ranged: s.anchor.selPara !== undefined || s.anchor.selAnchor !== s.anchor.offset,
           rects: s.rects,
         },
       ),
@@ -76,6 +95,7 @@ export class CaretRouter {
           offset: s.anchor.offset,
           paraLen: s.anchor.paraLen,
           selAnchor: s.anchor.selAnchor,
+          ranged: s.anchor.selBlock !== undefined || s.anchor.selAnchor !== s.anchor.offset,
           rects: s.rects,
         },
       ),
@@ -89,6 +109,28 @@ export class CaretRouter {
 
   get(): ActiveCaret | null {
     return this.state;
+  }
+
+  /** `onChange` 가 밖에서 온 편집을 따라 자리만 옮긴 것을 알리는 중인가(#715). 이때 입력 초점을 가져오면 사용자가 누르고 있던
+   *  단추에서 초점을 뺏는다. */
+  get following(): boolean {
+    return this.cell.following || this.body.following;
+  }
+
+  /** 지금 글자 범위의 주소(캐럿만 있으면 두 끝이 같다). 캐럿이 없으면 `null`. */
+  selection(): TextSelection | null {
+    const cell = this.active === "cell" ? this.cell.get()?.anchor : null;
+    if (cell) {
+      const { section, block, row, col, path, para, offset, selAnchor, selPara } = cell;
+      return {
+        kind: "cell", section, block, row, col, ...(path ? { path: path.map((p) => ({ ...p })) } : {}),
+        anchor: { para: selPara ?? para, offset: selAnchor }, focus: { para, offset }, ranged: this.state!.ranged,
+      };
+    }
+    const body = this.active === "body" ? this.body.get()?.anchor : null;
+    if (!body) return null;
+    const { section, block, offset, selAnchor, selBlock } = body;
+    return { kind: "body", section, anchor: { block: selBlock ?? block, offset: selAnchor }, focus: { block, offset }, ranged: this.state!.ranged };
   }
 
   onChange(l: (s: ActiveCaret | null) => void): () => void {
@@ -105,7 +147,7 @@ export class CaretRouter {
   }
 
   /** 클릭 해소 순서: **셀 먼저**(표 안이 우선 — 기존 053 동작 무회귀), 셀이 아니면 본문 문단.
-   *  `extend`(Shift+클릭)는 같은 문단/셀 안에서만 범위가 되고, 그 밖이면 새 캐럿이다. */
+   *  `extend`(Shift+클릭)는 같은 셀 안, 또는 이어진 본문 문단 사이에서 범위가 되고, 그 밖이면 새 캐럿이다. */
   async clickAt(page: number, x: number, y: number, extend = false): Promise<ActiveCaret | null> {
     this.focusVersion++;
     this.focusCancelVersion++;
@@ -214,8 +256,10 @@ export class CaretRouter {
     return kind !== null;
   }
 
-  /** 텍스트 드래그 focus 이동. 컨트롤러가 시작 문단 경계 안으로 클램프한다. */
-  async dragTo(page: number, x: number, y: number): Promise<boolean> {
+  /** 텍스트 드래그 focus 이동. 본문은 이웃 문단으로, 셀은 그 셀의 다른 문단으로 이어진다(#703). 표 · 그림 · 고칠 수
+   *  없는 문단 앞에서는 멈춘다. `"cells"` = 시작 셀을 벗어나 글자 범위를 거뒀다 — 호출자가 셀 고르기로 잇고
+   *  `dragTo` 를 계속 부르면, 시작 셀로 돌아왔을 때 `true` 와 함께 글자 범위가 돌아온다. */
+  async dragTo(page: number, x: number, y: number): Promise<boolean | "cells"> {
     if (this.dragging === "cell") return this.cell.dragTo(page, x, y);
     if (this.dragging === "body") return this.body.dragTo(page, x, y);
     return false;
@@ -245,22 +289,23 @@ export class CaretRouter {
     });
   }
 
-  /** Shift+↑/↓ — 줄 단위 범위 확장. **본문 캐럿 전용**(셀은 줄 개념 대신 셀 이동으로 강등되는 기존 동작).
-   *  처리했으면 true. */
+  /** Shift+↑/↓ — 줄 단위 범위 확장. 처리했으면 true. */
   async extendLine(delta: number): Promise<boolean> {
     return this.enqueueCommand(async () => {
-      if (this.active !== "body") return false;
-      await this.body.extendLine(delta);
+      if (this.active === "cell") await this.cell.extendLine(delta);
+      else if (this.active === "body") await this.body.extendLine(delta);
+      else return false;
       return true;
     });
   }
 
-  /** ⌘A — 캐럿이 든 문단(셀 문단) 전체 선택. 캐럿이 없으면 false(호출자가 브라우저 기본동작에 양보). */
-  async selectAll(): Promise<boolean> {
+  /** ⌘A — 셀 안이면 그 셀 전체, 본문이면 본문 전체. 본문은 표 · 그림이나 고칠 수 없는 문단을 건너지 않는다:
+   *  `"part"` = 그래서 일부만 골랐다. 캐럿이 없으면 `null`(호출자가 브라우저 기본동작에 양보). */
+  async selectAll(): Promise<"all" | "part" | null> {
     return this.enqueueCommand(async () => {
-      if (this.active === "cell") return !!(await this.cell.selectAll());
-      if (this.active === "body") return !!(await this.body.selectAll());
-      return false;
+      if (this.active === "cell") return this.cell.selectAll();
+      if (this.active === "body") return this.body.selectAll();
+      return null;
     });
   }
 

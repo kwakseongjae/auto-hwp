@@ -26,13 +26,13 @@
 
 import type { EngineAdapter } from "./adapter";
 import { clampOffset } from "./caret";
-import { type RangeRect, rectsFromCharBoxes, selRange } from "./caretRange";
+import { breakRect, type RangeRect, rectsFromCharBoxes, selRange } from "./caretRange";
 import { TypingCoalescer } from "./coalesce";
 import { inheritStyleAt, rangeHasStyle, runsText, sliceRuns, spliceRuns, styleRunRange, type ToggleKey } from "./cellCaret";
 import { Emitter } from "./events";
 import { validFocusAddress, type FocusOffset, type FocusParagraphAddress, type PrepareFocus } from "./focus";
 import type { RunStyle } from "./runs";
-import type { DocSession } from "./session";
+import type { ApplyBatchOptions, DocSession } from "./session";
 import type { BlockHit, CellCaretRect, Intent, RunSpec } from "./types";
 
 /** hwp-typeset `BASELINE_RATIO` — 줄 높이에서 베이스라인이 차지하는 비율(한컴 850/1000 규약). */
@@ -319,6 +319,8 @@ export interface BodyCaretAnchor {
   offset: number;
   /** 선택 범위의 **고정단**(anchor) — 셀 캐럿과 같은 규약(caretRange.ts). `offset` 과 같으면 범위 없음. */
   selAnchor: number;
+  /** 고정단이 선 문단의 블록(#703). `block` 과 같으면 적지 않는다 — 그때는 `selAnchor` 만으로 범위가 정해진다. */
+  selBlock?: number;
   /** 문단의 char 수 — 캐럿 이동의 클램프 한계. */
   paraLen: number;
 }
@@ -329,6 +331,39 @@ export interface BodyCaretState {
   rect: CellCaretRect;
   /** 선택 범위의 줄별 하이라이트(범위가 없으면 빈 배열). */
   rects: RangeRect[];
+}
+
+/** 문단 하나 안의 자리. */
+interface BodyPoint {
+  block: number;
+  offset: number;
+}
+
+/** 범위가 지나는 문단 하나. */
+interface RangePara {
+  block: number;
+  page: number;
+  len: number;
+  /** 글자 자리. 쪽을 걸친 문단은 `null` 이다 — 범위가 지나갈 수는 있어도 끝이 설 수는 없다. */
+  boxes: CharBox[] | null;
+  /** 이 문단의 띠(쪽마다 하나). */
+  bands: { page: number; hit: BlockHit }[];
+}
+
+const isRanged = (a: BodyCaretAnchor): boolean => a.selBlock !== undefined || a.selAnchor !== a.offset;
+
+/** 범위를 접어 `offset` 에 선 앵커. */
+function collapsed(a: BodyCaretAnchor, offset: number): BodyCaretAnchor {
+  const { selBlock: _, ...rest } = a;
+  return { ...rest, offset, selAnchor: offset };
+}
+
+/** 고른 범위의 두 끝, 문서 순서로. */
+function ends(a: BodyCaretAnchor): { lo: BodyPoint; hi: BodyPoint } {
+  const fixed = { block: a.selBlock ?? a.block, offset: a.selAnchor };
+  const focus = { block: a.block, offset: a.offset };
+  const forward = fixed.block < focus.block || (fixed.block === focus.block && fixed.offset <= focus.offset);
+  return forward ? { lo: fixed, hi: focus } : { lo: focus, hi: fixed };
 }
 
 /// BodyCaretController — 본문 문단 캐럿의 헤드리스 절반. 셀 캐럿(053)과 같은 계약:
@@ -355,12 +390,58 @@ export class BodyCaretController {
   private boxes: CharBox[] | null = null;
   private page = 0;
   private focusVersion = 0;
+  /** 가장 새 `dragTo` — 밀린 포인터 자리는 건너뛰고 마지막 자리만 푼다. */
+  private dragSeq = 0;
+  /** 문단을 건너는 범위가 지나는 문단들(블록 → 기하). 범위가 한 문단이면 비어 있다. */
+  private paras = new Map<number, RangePara>();
+  /** 쪽의 띠와 문단의 기하 메모 — 끄는 동안 포인터마다 다시 묻지 않게. 레이아웃이 바뀌면 버린다. */
+  private bandMemo = new Map<number, BlockHit[]>();
+  private paraMemo = new Map<string, RangePara | null>();
+  private glyphMemo = new Map<number, PageGlyph[]>();
+  /** 제 편집을 보내는 동안 true — 끝나면 제가 다시 세우므로 따라가지 않는다. */
+  private committing = false;
+  /** 밖에서 온 편집을 따라 다시 세운 자리를 알리는 동안 true — 듣는 쪽이 입력 초점을 가져오지 않게(#715). */
+  following = false;
 
   constructor(
     private adapter: EngineAdapter,
     private session: DocSession,
   ) {
-    this.session.onLayoutInvalidated(() => this.focusVersion++);
+    this.session.onLayoutInvalidated(() => {
+      this.focusVersion++;
+      this.bandMemo.clear();
+      this.paraMemo.clear();
+      this.glyphMemo.clear();
+      if (!this.committing && this.state) this.follow();
+    });
+  }
+
+  /** 밖에서 온 편집(제안 확정 · 실행취소 · 정렬 · 글자 크기) 뒤에 캐럿과 고른 범위를 글이 옮겨 간 자리에 다시 세운다(#715).
+   *  글이 줄었으면 두 끝을 새 길이에 맞추고, 그 문단이 없어졌으면 캐럿도 사라진다. */
+  private follow(): void {
+    const version = this.focusVersion;
+    // 기다리는 사이 캐럿이 풀렸거나(문서 교체 · Escape) 더 새 편집이 왔다 — 되살리지도 지우지도 않는다
+    const stale = () => version !== this.focusVersion;
+    void this.enqueue(async () => {
+      const a = this.state?.anchor;
+      if (a && !stale()) await this.resettle(a, stale);
+    });
+  }
+
+  /** 두 끝을 그대로 두고 기하만 다시 잡는다. `stale` 을 주면 밖에서 온 편집을 따라가는 것이다. */
+  private async resettle(a: BodyCaretAnchor, stale?: () => boolean): Promise<void> {
+    if (a.selBlock === undefined) return this.reanchor(a.section, a.block, a.offset, a.selAnchor, stale);
+    const fixed = { block: a.selBlock, offset: a.selAnchor };
+    if (!(await this.stretch(a.section, fixed, a.block, () => a.offset, this.page, true, stale))) this.clear();
+  }
+
+  private async commit(batch: Intent[], options?: ApplyBatchOptions): Promise<void> {
+    this.committing = true;
+    try {
+      await this.session.applyBatch(batch, options);
+    } finally {
+      this.committing = false;
+    }
   }
 
   /** 이 백엔드가 본문 캐럿을 답할 수 있는가(018: 없는 메서드 = 기능 off). */
@@ -384,6 +465,10 @@ export class BodyCaretController {
     this.dragging = false;
     this.pressed = null;
     this.boxes = null;
+    this.paras.clear();
+    this.bandMemo.clear();
+    this.paraMemo.clear();
+    this.glyphMemo.clear();
     if (this.state) {
       this.state = null;
       this.changed.emit(null);
@@ -392,6 +477,7 @@ export class BodyCaretController {
 
   /** #368 — drop the caret when the host's edit policy no longer allows its paragraph. */
   revalidate(): void {
+    this.paraMemo.clear();
     const a = this.state?.anchor;
     if (a && !this.session.canEdit({ kind: "paragraph", section: a.section, block: a.block, intent: "SetParagraphRuns" })) this.clear();
   }
@@ -440,8 +526,9 @@ export class BodyCaretController {
       const boxes = emptyParaBoxes(band, text.length);
       return boxes.length ? { boxes, runs, text } : null;
     }
-    const svg = await this.adapter.pageSvg(page);
-    const boxes = alignCharBoxes(text, glyphsInBand(parsePageGlyphs(svg), band));
+    let glyphs = this.glyphMemo.get(page);
+    if (!glyphs) this.glyphMemo.set(page, (glyphs = parsePageGlyphs(await this.adapter.pageSvg(page))));
+    const boxes = alignCharBoxes(text, glyphsInBand(glyphs, band));
     if (!boxes) return null;
     return { boxes, runs, text };
   }
@@ -466,8 +553,8 @@ export class BodyCaretController {
   }
 
   /** 페이지 로컬 px 클릭 → 본문 캐럿. 본문 텍스트가 아니면 `null`(+ 캐럿 해제).
-   *  `extend`(Shift+클릭)는 **같은 문단** 안이면 고정단을 유지해 범위를 만든다(다른 문단이면 새 캐럿 —
-   *  문단을 넘는 범위는 커밋 대상이 하나가 아니라 v1 밖). */
+   *  `extend`(Shift+클릭)는 고정단을 유지해 범위를 만든다. 다른 문단이면 사이의 문단이 모두 고칠 수 있는
+   *  본문일 때만 잇고(#703), 아니면 새 캐럿이다. */
   clickAt(page: number, x: number, y: number, extend = false): Promise<BodyCaretState | null> {
     if (!this.supported) return Promise.resolve(null);
     return this.enqueue(async () => {
@@ -487,16 +574,20 @@ export class BodyCaretController {
         this.clear();
         return null;
       }
-      const prev = extend ? this.state?.anchor : undefined;
-      const same = prev && prev.section === band.section && prev.block === band.block;
+      const prev = extend && this.state?.anchor.section === band.section ? this.state.anchor : undefined;
       const offset = bodyOffsetAtPoint(geo.boxes, x, y);
+      const fixed = prev && { block: prev.selBlock ?? prev.block, offset: prev.selAnchor };
+      if (fixed && fixed.block !== band.block && (await this.stretch(band.section, fixed, band.block, () => offset, page, true))) {
+        return this.state;
+      }
+      const same = fixed?.block === band.block;
       this.boxes = geo.boxes;
       this.page = page;
       this.emit({
         section: band.section,
         block: band.block,
         offset,
-        selAnchor: same ? clampOffset(prev!.selAnchor, geo.text.length) : offset,
+        selAnchor: same ? clampOffset(fixed!.offset, geo.text.length) : offset,
         paraLen: geo.text.length,
       });
       return this.state;
@@ -529,17 +620,18 @@ export class BodyCaretController {
         this.dragging = true;
         return true;
       }
-      const offset = bodyOffsetAtPoint(this.boxes, x, y);
       this.dragging = true;
-      this.emit({ ...a, offset, selAnchor: offset });
+      this.emit(collapsed(a, bodyOffsetAtPoint(this.boxes, x, y)));
       return true;
     });
   }
 
-  /** 소유한 마우스 드래그의 focus를 화면 점으로 옮긴다. 같은 문단의 문자 박스만 쓰므로 포인터가
-   *  밴드 밖/다른 페이지로 나가도 범위는 문단 경계 `[0, paraLen]` 안에 클램프된다. */
+  /** 소유한 마우스 드래그의 focus를 화면 점으로 옮긴다. 다른 문단에 닿으면 범위가 문단을 건넌다(#703) — 표 ·
+   *  그림 · 고칠 수 없는 문단 앞에서는 멈추고, 포인터 밑에 아무 문단도 없으면 지금 문단 안에 클램프된다. */
   dragTo(page: number, x: number, y: number): Promise<boolean> {
+    const seq = ++this.dragSeq;
     return this.enqueue(async () => {
+      if (this.dragging && seq !== this.dragSeq) return true; // 더 새 자리가 줄에 있다
       if (this.dragging && this.pressed) {
         this.typing.reset();
         this.boxes = this.pressed.boxes;
@@ -548,6 +640,15 @@ export class BodyCaretController {
       const a = this.pressed?.anchor ?? this.state?.anchor;
       this.pressed = null;
       if (!this.dragging || !a || !this.boxes) return false;
+      const hit = this.adapter.blocksInRect ? await this.adapter.hitTest(page, x, y) : null;
+      if (!this.dragging) return false; // 그 사이 끝난 드래그
+      const fixed = { block: a.selBlock ?? a.block, offset: a.selAnchor };
+      if (hit && hit.section === a.section && (hit.block !== a.block || a.selBlock !== undefined)) {
+        const at = (p: RangePara) => (page === p.page ? bodyOffsetAtPoint(p.boxes!, x, y) : page < p.page ? 0 : p.len);
+        if (a !== this.state?.anchor) this.emit(a); // 막 끌리기 시작한 드래그 — 고정단의 기하가 먼저 선다
+        await this.stretch(a.section, fixed, hit.block, at, page);
+        return true;
+      }
       const offset =
         page === this.page ? bodyOffsetAtPoint(this.boxes, x, y) : page < this.page ? 0 : a.paraLen;
       this.emit({ ...a, offset: clampOffset(offset, a.paraLen) });
@@ -568,9 +669,12 @@ export class BodyCaretController {
     return this.enqueue(async () => {
       const a = this.state?.anchor;
       if (!a || !this.boxes) return null;
-      const { start, end } = selRange(a.selAnchor, a.offset);
-      const offset = end > start && delta !== 0 ? (delta < 0 ? start : end) : clampOffset(a.offset + delta, a.paraLen);
-      this.emit({ ...a, offset, selAnchor: offset });
+      if (delta !== 0 && isRanged(a)) {
+        const { lo, hi } = ends(a);
+        this.collapseTo(a, delta < 0 ? lo : hi);
+        return this.state;
+      }
+      this.emit(collapsed(a, clampOffset(a.offset + delta, a.paraLen)));
       return this.state;
     });
   }
@@ -580,39 +684,67 @@ export class BodyCaretController {
     return this.enqueue(async () => {
       const a = this.state?.anchor;
       if (!a || !this.boxes) return null;
-      const offset = bodyLineMove(this.boxes, a.offset, delta);
-      this.emit({ ...a, offset, selAnchor: offset });
+      this.emit(collapsed(a, bodyLineMove(this.boxes, a.offset, delta)));
       return this.state;
     });
   }
 
-  /** Shift+←/→ — 고정단은 두고 이동단만 옮긴다(범위 확장/축소). */
+  /** Shift+←/→ — 고정단은 두고 이동단만 옮긴다(범위 확장/축소). 문단 끝에서는 이웃 문단으로 넘어간다. */
   extend(delta: number): Promise<BodyCaretState | null> {
     return this.enqueue(async () => {
       const a = this.state?.anchor;
       if (!a || !this.boxes) return null;
-      this.emit({ ...a, offset: clampOffset(a.offset + delta, a.paraLen) });
+      const offset = a.offset + delta;
+      const fixed = { block: a.selBlock ?? a.block, offset: a.selAnchor };
+      const over = offset < 0 ? -1 : offset > a.paraLen ? 1 : 0;
+      if (over && (await this.stretch(a.section, fixed, a.block + over, (p) => (over > 0 ? 0 : p.len), this.page, true))) return this.state;
+      this.emit({ ...a, offset: clampOffset(offset, a.paraLen) });
       return this.state;
     });
   }
 
-  /** Shift+↑/↓ — 줄 단위 범위 확장(같은 x 유지). */
+  /** Shift+↑/↓ — 줄 단위 범위 확장(같은 x 유지). 첫 줄 · 끝 줄에서는 이웃 문단의 가까운 줄로. */
   extendLine(delta: number): Promise<BodyCaretState | null> {
     return this.enqueue(async () => {
       const a = this.state?.anchor;
       if (!a || !this.boxes) return null;
+      const cur = this.boxes[Math.min(a.offset, this.boxes.length - 1)];
+      if (!this.boxes.some((b) => b.line === cur.line + delta)) {
+        const x = this.state!.rect.x;
+        const near = (p: RangePara) => offsetInLine(p.boxes!, delta > 0 ? 0 : p.boxes![p.boxes!.length - 1].line, x);
+        const fixed = { block: a.selBlock ?? a.block, offset: a.selAnchor };
+        if (await this.stretch(a.section, fixed, a.block + delta, near, this.page, true)) return this.state;
+      }
       this.emit({ ...a, offset: bodyLineMove(this.boxes, a.offset, delta) });
       return this.state;
     });
   }
 
-  /** ⌘A — 이 문단 전체 선택(캐럿의 편집 단위가 문단 하나라 문서 전체가 아니다). */
-  selectAll(): Promise<BodyCaretState | null> {
+  /** ⌘A — 본문 전체(#703). 표 · 그림이나 고칠 수 없는 문단은 건너지 않으므로 캐럿이 선 자리에서 양쪽으로 갈 수 있는
+   *  데까지다. `"all"` = 문서의 글을 다 골랐다, `"part"` = 막혀서 일부만, `null` = 캐럿이 없다. */
+  selectAll(): Promise<"all" | "part" | null> {
     return this.enqueue(async () => {
       const a = this.state?.anchor;
       if (!a || !this.boxes) return null;
-      this.emit({ ...a, selAnchor: 0, offset: a.paraLen });
-      return this.state;
+      if (!this.adapter.blocksInRect) {
+        this.emit({ ...collapsed(a, a.paraLen), selAnchor: 0 });
+        return "part";
+      }
+      const last = this.session.pages - 1;
+      /** 캐럿에서 `step` 쪽으로 이어진 문단 가운데 끝이 설 수 있는 가장 먼 것. */
+      const reach = async (step: 1 | -1): Promise<number> => {
+        let far = a.block;
+        for (let b = a.block + step; ; b += step) {
+          const p = await this.paraAt(a.section, b, 0, last);
+          if (!p) return far;
+          if (p.boxes) far = b;
+        }
+      };
+      const [from, to] = [await reach(-1), await reach(1)];
+      if (!(await this.stretch(a.section, { block: from, offset: 0 }, to, (p) => p.len, this.page, true))) return null;
+      const outside = (h: BlockHit) => h.section !== a.section || h.block < from || h.block > to;
+      for (let page = 0; page <= last; page++) if ((await this.bandsOf(page)).some(outside)) return "part";
+      return "all";
     });
   }
 
@@ -637,7 +769,7 @@ export class BodyCaretController {
   deleteBack(): Promise<boolean> {
     return this.enqueue(async () => {
       const a = this.state?.anchor;
-      if (a && a.selAnchor === a.offset && a.offset === 0) return this.mergeBack();
+      if (a && !isRanged(a) && a.offset === 0) return this.mergeBack();
       return this.splice("", 1);
     });
   }
@@ -646,9 +778,9 @@ export class BodyCaretController {
   readRange(): Promise<RunSpec[] | null> {
     return this.enqueue(async () => {
       const a = this.state?.anchor;
-      if (!a || !this.supported || a.selAnchor === a.offset) return null;
-      const { start, end } = selRange(a.selAnchor, a.offset);
-      return sliceRuns(await this.adapter.blockRuns!(a.section, a.block), start, end);
+      if (!a || !this.supported || !isRanged(a)) return null;
+      const parts = (await this.pieces(a)).map((p) => (p.end > p.start ? sliceRuns(p.runs, p.start, p.end) : []));
+      return parts.flatMap((runs, i) => (i > 0 ? [{ text: "\n" }, ...runs] : runs));
     });
   }
 
@@ -656,7 +788,7 @@ export class BodyCaretController {
   deleteRange(): Promise<boolean> {
     return this.enqueue(async () => {
       const a = this.state?.anchor;
-      return !!a && a.selAnchor !== a.offset && this.splice("", 0);
+      return !!a && isRanged(a) && this.splice("", 0);
     });
   }
 
@@ -667,6 +799,7 @@ export class BodyCaretController {
     return this.enqueue(async () => {
       const a = this.state?.anchor;
       if (!a || !this.supported) return false;
+      if (a.selBlock !== undefined) return this.replaceAcross(a, null);
       const runs = await this.adapter.blockRuns!(a.section, a.block);
       const text = runsText(runs);
       const { start, end } = selRange(a.selAnchor, a.offset);
@@ -678,7 +811,7 @@ export class BodyCaretController {
       }
       batch.push({ intent: "SplitParagraph", section: a.section, block: a.block, at });
       this.typing.reset();
-      await this.session.applyBatch(batch);
+      await this.commit(batch);
       // 새 문단은 block + 1, 캐럿은 그 맨 앞. 밴드를 다시 찾아 기하를 잡는다(실패하면 캐럿만 사라진다).
       await this.reanchor(a.section, a.block + 1, 0);
       return true;
@@ -690,16 +823,15 @@ export class BodyCaretController {
     return this.enqueue(async () => {
       const a = this.state?.anchor;
       if (!a || !this.supported) return false;
-      const { start, end } = selRange(a.selAnchor, a.offset);
-      if (end <= start) return false;
-      const runs = await this.adapter.blockRuns!(a.section, a.block);
-      const on = !rangeHasStyle(runs, start, end, key);
+      const pieces = (isRanged(a) ? await this.pieces(a) : []).filter((p) => p.end > p.start);
+      if (pieces.length === 0) return false;
+      const on = !pieces.every((p) => rangeHasStyle(p.runs, p.start, p.end, key));
       this.typing.reset();
-      await this.session.applyBatch([
-        { intent: "SetParagraphRuns", section: a.section, block: a.block, runs: styleRunRange(runs, start, end, key, on) },
-      ]);
+      await this.commit(
+        pieces.map((p) => ({ intent: "SetParagraphRuns", section: a.section, block: p.block, runs: styleRunRange(p.runs, p.start, p.end, key, on) })),
+      );
       // 서식은 글자 폭을 바꾼다 → 기하를 다시 잡되 **선택은 유지**한다(연속 ⌘B/⌘I 가 가능하게).
-      await this.reanchor(a.section, a.block, a.offset, a.selAnchor);
+      await this.resettle(a);
       return true;
     });
   }
@@ -712,23 +844,153 @@ export class BodyCaretController {
     return inheritStyleAt(runs, a.offset);
   }
 
-  private emit(anchor: BodyCaretAnchor): void {
+  private emit(anchor: BodyCaretAnchor, following = false): void {
     const rect = this.boxes ? bodyCaretRectAt(this.boxes, anchor.offset, this.page) : null;
     if (!rect) {
       this.clear();
       return;
     }
+    if (anchor.selBlock === undefined) this.paras.clear();
     const { start, end } = selRange(anchor.selAnchor, anchor.offset);
-    const rects = this.boxes ? rectsFromCharBoxes(this.boxes, start, end, this.page) : [];
+    const rects = anchor.selBlock !== undefined ? this.rectsAcross(anchor) : rectsFromCharBoxes(this.boxes!, start, end, this.page);
     this.state = { anchor, rect, rects };
+    this.following = following;
     this.changed.emit(this.state);
+    this.following = false;
+  }
+
+  // ── 문단을 건너는 범위(#703) ──────────────────────────────────────────────────────────────────
+
+  /** 쪽 하나의 블록 띠. */
+  private async bandsOf(page: number): Promise<BlockHit[]> {
+    let bands = this.bandMemo.get(page);
+    if (!bands) this.bandMemo.set(page, (bands = await this.adapter.blocksInRect!(page, 0, 0, 1e6, 1e6)));
+    return bands;
+  }
+
+  /** 범위가 지날 수 있는 문단이면 그 기하, 아니면 `null` — 표 · 그림 · 구조 문단이거나 호스트가 못 고치게 한 문단.
+   *  고를 수 있는 것은 지울 수도 있어야 하므로 캐럿이 설 수 있는 문단과 같은 기준이다. */
+  private async paraAt(section: number, block: number, from: number, to: number): Promise<RangePara | null> {
+    const key = `${section}/${block}`;
+    if (this.paraMemo.has(key)) return this.paraMemo.get(key)!;
+    const bands: RangePara["bands"] = [];
+    for (let page = Math.max(0, from); page <= Math.min(this.session.pages - 1, to); page++) {
+      for (const hit of await this.bandsOf(page)) if (hit.section === section && hit.block === block) bands.push({ page, hit });
+    }
+    if (bands.length === 0) return null; // 이 쪽들에 없을 뿐일 수 있다 — 적어 두지 않는다
+    let para: RangePara | null = null;
+    if (
+      bands.every(({ hit }) => hit.kind === "paragraph" && hit.editable) &&
+      this.session.canEdit({ kind: "paragraph", section, block, intent: "SetParagraphRuns" })
+    ) {
+      const geo = await this.resolveAny(bands);
+      const len = geo ? geo.text.length : runsText(await this.adapter.blockRuns!(section, block)).length;
+      para = { block, page: geo?.page ?? bands[0].page, len, boxes: geo?.boxes ?? null, bands };
+    }
+    this.paraMemo.set(key, para);
+    return para;
+  }
+
+  /** 고정단 `fixed` 에서 `block` 문단의 `at` 자리까지 범위를 잇는다. 사이에 지날 수 없는 블록이 있으면 그 앞에서
+   *  멈춘다. `exact` 면 닿지 못할 때 아무것도 바꾸지 않고 `false`. */
+  private async stretch(section: number, fixed: BodyPoint, block: number, at: (p: RangePara) => number, page: number, exact = false, stale?: () => boolean): Promise<boolean> {
+    if (!this.adapter.blocksInRect) return false;
+    const known = [page, this.page, this.paras.get(fixed.block)?.page ?? this.page];
+    const [from, to] = [Math.min(...known) - 1, Math.max(...known) + 1];
+    const step = block < fixed.block ? -1 : 1;
+    const paras: RangePara[] = [];
+    for (let b = fixed.block; ; b += step) {
+      const p = await this.paraAt(section, b, from, to);
+      if (!p) break;
+      paras.push(p);
+      if (b === block) break;
+    }
+    if (stale?.()) return true;
+    // 끝이 설 수 없는 문단(쪽을 걸친 것)이면 그 앞 문단의 끝으로 물러난다.
+    while (paras.length > 0 && !paras[paras.length - 1].boxes) paras.pop();
+    const last = paras[paras.length - 1];
+    if (!last || !paras[0].boxes || (exact && last.block !== block)) return false;
+    const offset = last.block === block ? clampOffset(at(last), last.len) : step > 0 ? last.len : 0;
+    this.paras = new Map(paras.map((p) => [p.block, p]));
+    this.boxes = last.boxes;
+    this.page = last.page;
+    this.emit({
+      section,
+      block: last.block,
+      offset,
+      selAnchor: clampOffset(fixed.offset, paras[0].len),
+      ...(last.block !== fixed.block ? { selBlock: fixed.block } : {}),
+      paraLen: last.len,
+    }, stale !== undefined);
+    return true;
+  }
+
+  /** 범위를 한쪽 끝의 캐럿으로 접는다. */
+  private collapseTo(a: BodyCaretAnchor, to: BodyPoint): void {
+    const p = this.paras.get(to.block);
+    if (p?.boxes) {
+      this.boxes = p.boxes;
+      this.page = p.page;
+    }
+    this.emit(collapsed({ ...a, block: to.block, paraLen: p?.len ?? a.paraLen }, to.offset));
+  }
+
+  private rectsAcross(a: BodyCaretAnchor): RangeRect[] {
+    const { lo, hi } = ends(a);
+    const out: RangeRect[] = [];
+    for (let block = lo.block; block <= hi.block; block++) {
+      const p = this.paras.get(block);
+      if (!p) continue;
+      if (!p.boxes) {
+        out.push(...p.bands.map(({ page, hit }) => ({ page, x: hit.x, top: hit.y, width: hit.w, height: hit.h })));
+        continue;
+      }
+      out.push(...rectsFromCharBoxes(p.boxes, block === lo.block ? lo.offset : 0, block === hi.block ? hi.offset : p.len, p.page));
+      const tail = block < hi.block ? bodyCaretRectAt(p.boxes, p.len, p.page) : null;
+      if (tail) out.push(breakRect(tail)); // 빈 문단도 골라진 것이 보이게
+    }
+    return out;
+  }
+
+  /** 범위가 덮는 문단마다 그 런과 구간. */
+  private async pieces(a: BodyCaretAnchor): Promise<{ block: number; runs: RunSpec[]; start: number; end: number }[]> {
+    const { lo, hi } = ends(a);
+    const out = [];
+    for (let block = lo.block; block <= hi.block; block++) {
+      const runs = await this.adapter.blockRuns!(a.section, block);
+      out.push({ block, runs, start: block === lo.block ? lo.offset : 0, end: block === hi.block ? hi.offset : runsText(runs).length });
+    }
+    return out;
+  }
+
+  /** 문단을 건너는 범위를 `insert` 로 바꾼다 — 한 묶음(undo 하나)이고 하나라도 거절되면 아무것도 바뀌지 않는다.
+   *  양 끝 문단에서 고른 글을 지우고, 사이 문단을 없애고, 둘을 합친다(남는 문단은 앞 문단의 모양). `null` = Enter:
+   *  합치지 않고 뒤 문단의 맨 앞에 선다. */
+  private async replaceAcross(a: BodyCaretAnchor, insert: string | null): Promise<boolean> {
+    const { lo, hi } = ends(a);
+    const { section } = a;
+    const [head, tail] = await Promise.all([this.adapter.blockRuns!(section, lo.block), this.adapter.blockRuns!(section, hi.block)]);
+    const headLen = runsText(head).length;
+    const batch: Intent[] = [];
+    if (lo.offset < headLen || insert) {
+      batch.push({ intent: "SetParagraphRuns", section, block: lo.block, runs: spliceRuns(head, headLen, headLen - lo.offset, insert ?? "") });
+    }
+    if (hi.offset > 0) batch.push({ intent: "SetParagraphRuns", section, block: hi.block, runs: spliceRuns(tail, hi.offset, hi.offset, "") });
+    for (let block = hi.block - 1; block > lo.block; block--) batch.push({ intent: "DeleteBlock", section, index: block });
+    if (insert !== null) batch.push({ intent: "MergeParagraph", section, block: lo.block + 1 });
+    this.typing.reset();
+    if (batch.length > 0) await this.commit(batch);
+    if (insert === null) await this.reanchor(section, lo.block + 1, 0);
+    else await this.reanchor(section, lo.block, lo.offset + insert.length);
+    return true;
   }
 
   /** 커밋 뒤 공용 재앵커: 문단 밴드를 다시 찾고(페이지가 바뀌었을 수 있다) 기하를 새로 만든 뒤 캐럿을
    *  `offset`(고정단은 `selAnchor` ?? offset)에 세운다. 못 찾으면 **편집은 서고 캐럿만 사라진다**(018). */
-  private async reanchor(section: number, block: number, offset: number, selAnchor?: number): Promise<void> {
+  private async reanchor(section: number, block: number, offset: number, selAnchor?: number, stale?: () => boolean): Promise<void> {
     const from = this.state?.rect ?? { page: this.page, x: 0, top: 0, height: 1 };
     const geo = await this.resolveAny(await this.reband(section, block, this.page, from));
+    if (stale?.()) return;
     if (!geo) {
       this.clear();
       return;
@@ -736,7 +998,7 @@ export class BodyCaretController {
     this.boxes = geo.boxes;
     this.page = geo.page;
     const at = clampOffset(offset, geo.text.length);
-    this.emit({ section, block, offset: at, selAnchor: clampOffset(selAnchor ?? at, geo.text.length), paraLen: geo.text.length });
+    this.emit({ section, block, offset: at, selAnchor: clampOffset(selAnchor ?? at, geo.text.length), paraLen: geo.text.length }, stale !== undefined);
   }
 
   /** 문단 첫머리 Backspace = 앞 문단과 병합(`MergeParagraph`). 앞 블록이 표/그림/구조 문단이면 엔진이
@@ -754,7 +1016,7 @@ export class BodyCaretController {
     }
     this.typing.reset();
     try {
-      await this.session.applyBatch([{ intent: "MergeParagraph", section: a.section, block: a.block }]);
+      await this.commit([{ intent: "MergeParagraph", section: a.section, block: a.block }]);
     } catch {
       return false; // 엔진의 정직한 거절(표/구조 문단/표 앵커) — 사용자 콘텐츠는 그대로다
     }
@@ -770,7 +1032,7 @@ export class BodyCaretController {
     const own = (h: BlockHit | null) => !!h && h.section === section && h.block === block && h.kind === "paragraph";
     const found: { page: number; hit: BlockHit }[] = [];
     if (this.adapter.blocksInRect) {
-      for (const page of order) found.push(...(await this.adapter.blocksInRect(page, 0, 0, 1e6, 1e6)).filter(own).map((hit) => ({ page, hit })));
+      for (const page of order) found.push(...(await this.bandsOf(page)).filter(own).map((hit) => ({ page, hit })));
     }
     if (found.length > 0) return found;
     // blocksInRect가 없거나 아무것도 못 주면 캐럿 자리를 다시 찍어본다(같은 블록이면 채택).
@@ -786,6 +1048,7 @@ export class BodyCaretController {
   private async splice(insert: string, del: number, typing = false): Promise<boolean> {
     const a = this.state?.anchor;
     if (!a || !this.supported) return false;
+    if (a.selBlock !== undefined) return this.replaceAcross(a, insert);
     const runs = await this.adapter.blockRuns!(a.section, a.block);
     const text = runsText(runs);
     const { start, end } = selRange(a.selAnchor, a.offset);
@@ -797,7 +1060,7 @@ export class BodyCaretController {
     const nextRuns = spliceRuns(runs, at, delChars, insert);
     // #369 — plain typing coalesces into word-level undo steps; paste / delete / replace end the run.
     const coalesceKey = typing && !ranged && delChars === 0 ? this.typing.keyFor(`para:${a.section}/${a.block}`, at, insert) : (this.typing.reset(), undefined);
-    await this.session.applyBatch([{ intent: "SetParagraphRuns", section: a.section, block: a.block, runs: nextRuns }], { coalesceKey });
+    await this.commit([{ intent: "SetParagraphRuns", section: a.section, block: a.block, runs: nextRuns }], { coalesceKey });
     // 편집은 이미 섰다. 이제 기하만 다시 잡는다 — 실패하면 캐럿만 사라진다(018).
     await this.reanchor(a.section, a.block, Math.max(0, at - delChars) + insert.length);
     return true;

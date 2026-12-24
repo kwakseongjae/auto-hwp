@@ -4,7 +4,8 @@
 // 캐럿은 지금까지 오프셋 **하나**였다. 범위를 열려면 두 개가 필요하다:
 //   · `selAnchor` = 고정단(shift 를 누르기 시작한 자리),
 //   · `offset`    = 이동단(focus, 캐럿 막대가 그려지는 자리).
-// 둘이 같으면 그냥 캐럿이다. `offset` 의 의미가 그대로라 기존 코드(캐럿 사각형/커밋/IME)는 손대지 않아도
+// 둘이 같으면 그냥 캐럿이다. 두 끝이 다른 문단에 있으면 고정단의 문단도 적는다(#703 — 셀은 `selPara`,
+// 본문은 `selBlock`). 그때는 두 오프셋이 같아도 범위다. `offset` 의 의미가 그대로라 기존 코드(캐럿 사각형/커밋/IME)는 손대지 않아도
 // 되고, 확장은 **additive** 다 — 새 필드 하나뿐.
 //
 // ## 기하: 두 캐럿이 자리를 아는 방식이 달라 하이라이트 산출도 둘이다
@@ -43,6 +44,11 @@ export interface RangeRect {
 
 /** 같은 줄로 볼 baseline/top 허용 오차(px) — SVG/엔진 좌표가 소수 반올림되므로 약간의 여유를 준다. */
 const LINE_EPS = 0.05;
+
+/** 끝까지 고른 문단의 줄바꿈 표시(#703) — 문단 끝 캐럿 자리에 붙는 좁은 조각. */
+export function breakRect(end: CellCaretRect): RangeRect {
+  return { page: end.page, x: end.x, top: end.top, width: end.height * 0.3, height: end.height };
+}
 
 /** 한 줄분 하이라이트를 만든다(폭이 0 이하면 버린다 — 빈 사각형은 그리지 않는다). */
 function box(page: number, x0: number, x1: number, top: number, height: number): RangeRect | null {

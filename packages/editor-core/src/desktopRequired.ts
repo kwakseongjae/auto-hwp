@@ -39,6 +39,10 @@ export const DESKTOP_UNSUPPORTED = {
     "Not implemented on TauriAdapter (packages/react/src/TauriAdapter.ts); no batch-apply command is registered in crates/hwp-viewer/src/lib.rs generate_handler![] (apply_intent_json dispatches a single Intent) and no hwp_mcp::Intent variant exists. Support is deferred to the desktop redesign round.",
   tableCellFits:
     "Not implemented on TauriAdapter (packages/react/src/TauriAdapter.ts); no corresponding command is registered in crates/hwp-viewer/src/lib.rs generate_handler![] and no hwp_mcp::Intent variant exists. Support is deferred to the desktop redesign round.",
+  paragraphShapes:
+    "Not implemented on TauriAdapter (packages/react/src/TauriAdapter.ts); no corresponding command is registered in crates/hwp-viewer/src/lib.rs generate_handler![] and no hwp_mcp::Intent variant exists. Support is deferred to the desktop redesign round.",
+  paragraphShapesPath:
+    "Not implemented on TauriAdapter (packages/react/src/TauriAdapter.ts); no corresponding command is registered in crates/hwp-viewer/src/lib.rs generate_handler![] and no hwp_mcp::Intent variant exists. Support is deferred to the desktop redesign round.",
   pageUsage:
     "Not implemented on TauriAdapter (packages/react/src/TauriAdapter.ts); no corresponding command is registered in crates/hwp-viewer/src/lib.rs generate_handler![] and no hwp_mcp::Intent variant exists. Support is deferred to the desktop redesign round.",
   setUndoLimits:
