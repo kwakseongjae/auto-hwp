@@ -38,6 +38,11 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ## [Unreleased]
 
+## [0.0.34] — 2026-12-24
+
+4패키지(`@auto-hwp/engine` · `editor-core` · `ai-protocol` · `react`) lockstep. 글자 고르기가 문단을 건너고, 표시 · 개체와 한데 묶인 문단도 고칠 수 있고, 문단의 정렬 · 줄 간격을 읽을 수 있다. **올리기 전에 파괴 변경을 먼저 읽는다**:
+⌘A 가 고르는 넓이와, 고른 글이 있는지 보는 법이 바뀌었다. / Read the breaking changes first: ⌘A selects more, and a live text range is now told by `ActiveCaret.ranged`.
+
 ### 파괴 변경 (Breaking)
 
 - **`ParaSource.elements` · `elements_edited` 필드가 늘었다 (#712).** 구조체 리터럴로 만드는 Rust 코드는 빈 목록과 `false` 를 적는다. *(EN — Breaking, Rust only: new fields on `ParaSource`.)*
