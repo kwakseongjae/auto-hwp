@@ -766,6 +766,34 @@ impl HwpDoc {
         serde_json::to_string(&runs).map_err(|e| js_err("serialize", &e.to_string()))
     }
 
+    /// Shape of the paragraph at (section, block), or of every paragraph of the (row, col) cell in the order
+    /// `blockRuns` joins them — a JSON **string** of
+    /// `{block,shape,align,line_spacing_pct,original,line_breaks}[]` (#715).
+    #[wasm_bindgen(js_name = paragraphShapes)]
+    pub fn paragraph_shapes(
+        &self,
+        section: usize,
+        block: usize,
+        row: Option<usize>,
+        col: Option<usize>,
+    ) -> Result<String, JsValue> {
+        let shapes = hwp_session::paragraph_shapes(self.doc()?, section, block, row, col);
+        serde_json::to_string(&shapes).map_err(|e| js_err("serialize", &e.to_string()))
+    }
+
+    /// [`Self::paragraph_shapes`] for the cell a CellPath reaches. Bad JSON → an error; an unresolved path → "[]".
+    #[wasm_bindgen(js_name = paragraphShapesPath)]
+    pub fn paragraph_shapes_path(
+        &self,
+        section: usize,
+        path_json: &str,
+    ) -> Result<String, JsValue> {
+        let path: Vec<hwp_session::CellAddrDto> =
+            serde_json::from_str(path_json).map_err(|e| js_err("parse path", &e.to_string()))?;
+        let shapes = hwp_session::paragraph_shapes_path(self.doc()?, section, &path);
+        serde_json::to_string(&shapes).map_err(|e| js_err("serialize", &e.to_string()))
+    }
+
     /// Read-only HwpFormIR v1. The JS facade parses JSON and passes HTML through.
     #[wasm_bindgen(js_name = formIR)]
     pub fn form_ir(&self, view: Option<String>) -> Result<String, JsValue> {

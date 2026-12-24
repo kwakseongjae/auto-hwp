@@ -183,6 +183,8 @@ export type {
   ProfileTable,
   DocProfile,
   ReplaceResult,
+  ParagraphShape,
+  ParagraphShapeWords,
   RunSpec,
   Selection,
   SelMark,

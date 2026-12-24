@@ -57,6 +57,9 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ### 추가 (Added)
 
+- **`paragraphShapes` — 문단의 정렬과 줄 간격을 읽는다 (#715).** `SetParagraphShape` 가 받는 낱말 그대로(`align` · `line_spacing_pct`) 돌려준다. 셀이면 그 안의 문단마다 하나씩, `blockRuns` 가 이어 붙이는 순서로 준다. 표 안의 표는
+  `paragraphShapesPath` 로 읽는다. 고친 문단에는 고치기 전 값이 `original` 에 함께 온다. `shape` 는 그 모양의 번호라, 같은 번호끼리는 같은 모양이다. 줄 간격이 비율이 아니면(고정 · 여백만 · 최소) `line_spacing_pct` 는 `null` 이다. / Read a paragraph's alignment and line spacing in the words
+  `SetParagraphShape` takes: one entry per paragraph of a cell, with the shape before the edit in `original`.
 - **본문에서 표시 · 개체와 글이 한데 묶인 문단도 고친다 (#712).** 쪽 번호 제어를 품은 첫 제목 줄, 각주 · 도형 · 누름틀이 글 사이에 낀 문단이 그렇다. 글만 다시 쓰고 나머지는 원본 바이트 그대로 제자리에 둔다. Enter 로 나누고 Backspace 로 합치는 것도 된다. 눈에 보이는 요소의 앞뒤 글을
   한꺼번에 바꾸는 편집과, 요소보다 앞에서 나누는 것은 `invalid target: …` 으로 거절한다. 표가 낀 문단은 아직 고칠 수 없다. / Body paragraphs whose text shares a run with something else, or has something between its letters, can be edited, split and joined; everything
   beside the text is saved byte for byte.

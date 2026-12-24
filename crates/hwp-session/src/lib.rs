@@ -2485,6 +2485,106 @@ pub fn block_runs_path(doc: &SemanticDoc, section: usize, path: &[CellAddrDto]) 
     }
 }
 
+/// One paragraph's shape in the words the `SetParagraphShape` intent takes, so a host reads back what it set (#715).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ParaShapeDto {
+    /// The paragraph's block number: in the section, or in its cell (the intent's `para`).
+    pub block: usize,
+    #[serde(flatten)]
+    pub shape: ParaShapeWords,
+    /// The shape the paragraph had before `SetParagraphShape` changed it. `None` while it is as the file made it.
+    pub original: Option<ParaShapeWords>,
+    /// Line breaks inside the paragraph's own text. [`block_runs`] joins paragraphs with the same `\n`.
+    pub line_breaks: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ParaShapeWords {
+    /// The document's number for the whole shape, indents and borders included. Paragraphs made from one another (a split)
+    /// keep it. Good until the document is closed.
+    pub shape: usize,
+    /// `left|center|right|justify|distribute|distribute_space`.
+    pub align: &'static str,
+    /// Percent; `None` for the other kinds (fixed, between lines, at least).
+    pub line_spacing_pct: Option<u32>,
+}
+
+fn para_shape_words(doc: &SemanticDoc, index: usize) -> ParaShapeWords {
+    use hwp_model::prelude::{HorizontalAlign, LineSpacingType};
+    let shape = doc.para_shapes.get(index).cloned().unwrap_or_default();
+    ParaShapeWords {
+        shape: index,
+        align: match shape.align {
+            HorizontalAlign::Left => "left",
+            HorizontalAlign::Center => "center",
+            HorizontalAlign::Right => "right",
+            HorizontalAlign::Justify => "justify",
+            HorizontalAlign::Distribute => "distribute",
+            HorizontalAlign::DistributeSpace => "distribute_space",
+        },
+        line_spacing_pct: match (shape.line_spacing_type, shape.line_spacing_value) {
+            (LineSpacingType::Percent, 0) if !shape.zero_line_spacing => Some(160),
+            (LineSpacingType::Percent, v) => u32::try_from(v).ok(),
+            _ => None,
+        },
+    }
+}
+
+fn para_shape_dto(
+    doc: &SemanticDoc,
+    block: usize,
+    p: &hwp_model::prelude::Paragraph,
+) -> ParaShapeDto {
+    use hwp_model::prelude::Inline;
+    let breaks = |i: &Inline| match i {
+        Inline::Text(t) => t.matches('\n').count(),
+        _ => 0,
+    };
+    ParaShapeDto {
+        block,
+        shape: para_shape_words(doc, p.para_shape),
+        original: doc
+            .para_shape_derived
+            .get(&p.para_shape)
+            .map(|d| para_shape_words(doc, d.base)),
+        line_breaks: p.runs.iter().flat_map(|r| &r.content).map(breaks).sum(),
+    }
+}
+
+/// The shape of a paragraph, or of every paragraph of a cell in the order [`block_runs`] joins them. Empty when the
+/// target is not there (#715).
+pub fn paragraph_shapes(
+    doc: &SemanticDoc,
+    section: usize,
+    block: usize,
+    row: Option<usize>,
+    col: Option<usize>,
+) -> Vec<ParaShapeDto> {
+    use hwp_model::prelude::Block;
+    if let (Some(row), Some(col)) = (row, col) {
+        return paragraph_shapes_path(doc, section, &[CellAddrDto { block, row, col }]);
+    }
+    match doc.sections.get(section).and_then(|s| s.blocks.get(block)) {
+        Some(Block::Paragraph(p)) => vec![para_shape_dto(doc, block, p)],
+        _ => Vec::new(),
+    }
+}
+
+/// [`paragraph_shapes`] for a cell a CellPath reaches, tables inside cells included.
+pub fn paragraph_shapes_path(
+    doc: &SemanticDoc,
+    section: usize,
+    path: &[CellAddrDto],
+) -> Vec<ParaShapeDto> {
+    resolve_cell_path(doc, section, path)
+        .map(|cell| {
+            cell.lines()
+                .map(|(block, p)| para_shape_dto(doc, block, p))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// The target cell/paragraph's BACKGROUND fill + horizontal alignment + per-paragraph indent — the
 /// WYSIWYG inline editor paints itself to MATCH the original (shaded cell stays shaded, centered header
 /// stays centered, numbered list keeps its indent) instead of a plain white left-aligned box.

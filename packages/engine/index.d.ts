@@ -396,6 +396,26 @@ export interface RunSpec {
   font?: string;
 }
 
+/** Alignment and line spacing in the words the `SetParagraphShape` intent takes. */
+export interface ParagraphShapeWords {
+  /** The document's number for the whole shape, indents and borders included. Paragraphs made from one another (a
+   *  split) keep it. Good until the document is closed. */
+  shape: number;
+  align: 'left' | 'center' | 'right' | 'justify' | 'distribute' | 'distribute_space';
+  /** Percent; `null` for the other kinds (fixed, between lines, at least). */
+  line_spacing_pct: number | null;
+}
+
+/** One paragraph's shape, as `paragraphShapes` reads it (#715). */
+export interface ParagraphShape extends ParagraphShapeWords {
+  /** Block number of the paragraph: in the section, or in its cell (the intent's `para`). */
+  block: number;
+  /** The shape before `SetParagraphShape` changed it; `null` while it is as the file made it. */
+  original: ParagraphShapeWords | null;
+  /** Line breaks inside the paragraph's own text — `blockRuns` joins paragraphs with the same "\n". */
+  line_breaks: number;
+}
+
 /** `toHwpx` options. `hwpRowHeights` (tables that came from a binary `.hwp` only — HWPX-input tables
  *  always keep their own `noAdjust`):
  *  - `"exact"` (default, 0.0.6+): `noAdjust="1"` — rows keep the `.hwp`'s saved heights, so the page
@@ -567,6 +587,11 @@ export class HwpDoc {
   /** The CURRENT styled runs of a (possibly NESTED) cell by its descending CellPath (issue 064 Tier-2) —
    *  the nested-cell twin of `blockRuns`, so the inline editor prefills a nested LEAF cell. */
   blockRunsPath(section: number, path: CellAddr[]): RunSpec[];
+  /** Alignment and line spacing of the paragraph at `(section, block)`, or of every paragraph of the `(row, col)` cell
+   *  in the order `blockRuns` joins them — the words `SetParagraphShape` takes (#715). */
+  paragraphShapes(section: number, block: number, row?: number | null, col?: number | null): ParagraphShape[];
+  /** `paragraphShapes` for the cell a `CellHit.path` reaches, tables inside cells included. */
+  paragraphShapesPath(section: number, path: CellAddr[]): ParagraphShape[];
   /** Read-only, zero-based paths in this snapshot. Marks use Unicode scalar offsets. */
   formIR(view?: "full"): HwpFormIR;
   formIR(view: "ai"): HwpFormIR<CompactFormTable>;
