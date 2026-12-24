@@ -27,8 +27,8 @@ import { Emitter } from "./events";
 import { validFocusCell, type FocusCellAddress, type FocusOffset, type PrepareFocus } from "./focus";
 import type { RunStyle } from "./runs";
 import type { EditTarget } from "./editPolicy";
-import type { DocSession } from "./session";
-import type { CellAddr, CellCaretRect, CellTextHit, RunSpec } from "./types";
+import type { ApplyBatchOptions, DocSession } from "./session";
+import type { CellAddr, CellCaretRect, CellTextHit, Intent, RunSpec } from "./types";
 
 /** The MODEL half of a cell caret: the cell address + the editor-space (para, offset) within it. */
 export interface CellCaretAnchor {
@@ -305,6 +305,10 @@ export class CellCaretController {
   private typing = new TypingCoalescer();
   /** #368 — the last `clickAt` landed on cell text the host's edit policy refuses. */
   lastClickVetoed = false;
+  /** 제 편집을 보내는 동안 true — 끝나면 제가 다시 세우므로 따라가지 않는다. */
+  private committing = false;
+  /** 밖에서 온 편집을 따라 다시 세운 자리를 알리는 동안 true — 듣는 쪽이 입력 초점을 가져오지 않게(#715). */
+  following = false;
 
   constructor(
     private adapter: EngineAdapter,
@@ -315,7 +319,44 @@ export class CellCaretController {
     this.session.onLayoutInvalidated(() => {
       this.rectMemo.clear();
       this.focusVersion++;
+      if (!this.committing && this.state) this.follow();
     });
+  }
+
+  /** 밖에서 온 편집(제안 확정 · 실행취소 · 정렬 · 글자 크기) 뒤에 캐럿과 고른 범위를 글이 옮겨 간 자리에 다시 세운다(#715).
+   *  글이 줄었으면 두 끝을 새 길이에 맞추고, 그 셀이 없어졌으면 캐럿도 사라진다. */
+  private follow(): void {
+    const version = this.focusVersion;
+    // 기다리는 사이 캐럿이 풀렸거나(문서 교체 · Escape) 더 새 편집이 왔다 — 되살리지도 지우지도 않는다
+    const stale = () => version !== this.focusVersion;
+    void this.enqueue(async () => {
+      const a = this.state?.anchor;
+      if (!a || stale()) return;
+      const runs = await this.readRuns(a).catch(() => null);
+      if (!runs) {
+        if (!stale()) this.clear();
+        return;
+      }
+      const joined = runsText(runs);
+      const at = (para: number, offset: number) => cellGlobalOffset(joined, para, offset);
+      const next = anchorAt(a, joined, at(a.para, a.offset), at(a.selPara ?? a.para, a.selAnchor));
+      const bar = await this.probeRect(next, next.offset);
+      if (bar && a.paraLen < next.paraLen) {
+        // 글이 늘었거나, 호스트가 줄보다 짧게 캐럿을 묶어 둔 것이다 — 호스트에게 다시 묻는다
+        const hit = await this.adapter.hitTestCellText!(bar.page, bar.x, bar.top + bar.height / 2);
+        if (hit && hit.para === next.para && sameCell(next, hit)) next.paraLen = hit.para_len;
+      }
+      await this.publish(next, bar ?? undefined, stale);
+    });
+  }
+
+  private async commit(batch: Intent[], options?: ApplyBatchOptions): Promise<void> {
+    this.committing = true;
+    try {
+      await this.session.applyBatch(batch, options);
+    } finally {
+      this.committing = false;
+    }
   }
 
   /** Whether this backend can answer cell caret queries at all (018: absent methods = feature off). */
@@ -631,7 +672,7 @@ export class CellCaretController {
       const on = !rangeHasStyle(runs, g0, g1, key);
       const nextRuns = styleRunRange(runs, g0, g1, key, on);
       this.typing.reset();
-      await this.session.applyBatch([this.commitIntent(a, nextRuns)]);
+      await this.commit([this.commitIntent(a, nextRuns)]);
       this.rectMemo.clear(); // 서식은 글자 폭을 바꾼다 — 캐시된 기하는 버린다
       await this.publish({ ...a });
       return true;
@@ -728,15 +769,18 @@ export class CellCaretController {
 
   /** Resolve `anchor` to geometry (caret bar + 범위 하이라이트) and emit. Geometry 가 사라지면 018 대로
    *  캐럿을 지운다. `rect` 를 넘기면 그 값을 쓴다(클릭이 이미 받아온 히트). */
-  private async publish(anchor: CellCaretAnchor, rect?: CellCaretRect): Promise<CellCaretState | null> {
+  private async publish(anchor: CellCaretAnchor, rect?: CellCaretRect, stale?: () => boolean): Promise<CellCaretState | null> {
     const bar = rect ?? (await this.probeRect(anchor, anchor.offset));
+    const rects = bar ? await this.rangeRects(anchor) : [];
+    if (stale?.()) return this.state;
     if (!bar) {
       this.clear();
       return null;
     }
-    const rects = await this.rangeRects(anchor);
     this.state = { anchor, rect: bar, rects };
+    this.following = stale !== undefined;
     this.changed.emit(this.state);
+    this.following = false;
     return this.state;
   }
 
@@ -781,7 +825,7 @@ export class CellCaretController {
     // ends the typing run.
     const target = isNestedPath(a.path) ? `cell:${a.section}/${pathKey(a.path)}` : `cell:${a.section}/${a.block}/${a.row}/${a.col}`;
     const coalesceKey = typing && !ranged && delChars === 0 ? this.typing.keyFor(target, global, insert) : (this.typing.reset(), undefined);
-    await this.session.applyBatch([this.commitIntent(a, nextRuns)], { coalesceKey });
+    await this.commit([this.commitIntent(a, nextRuns)], { coalesceKey });
     // Re-anchor in the NEW text (the splice math is pure, so this needs no second read), then
     // re-resolve the rect against the post-edit geometry (the row may have grown/wrapped).
     const nextJoined = joined.slice(0, Math.max(0, global - delChars)) + insert + joined.slice(global);

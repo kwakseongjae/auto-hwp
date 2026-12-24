@@ -77,6 +77,9 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ### 고침 (Fixed)
 
+- **밖에서 온 편집 뒤에 캐럿과 고른 글의 칠이 글을 따라간다 (#715).** 정렬 · 줄 간격 · 글자 크기를 바꾸거나 실행을 취소하거나 제안을 확정하면 글은 옮겨 가는데 캐럿과 파란 칠은 옛 자리에 남았고, 본문에서는 그 뒤의 화살표도 옛 자리에서 셌다.
+  이제 고른 두 끝을 그대로 두고 새 자리에 다시 세운다. 글이 줄었으면 새 길이에 맞추고, 그 문단이나 셀이 없어졌으면 캐럿도 사라진다. 이때 입력 초점은 옮기지 않는다. `CaretRouter.following` 이 그런 알림인지 말해 준다. / The caret and the selection highlight follow the text after an edit from
+  outside (alignment, font size, undo, an accepted proposal). Focus stays where it was; `CaretRouter.following` tells such an update apart.
 - **HWPX 의 숨은 설명이 본문으로 읽히지 않는다 (#707).** 숨은 설명 안의 문단이 화면에 빈 줄로 나오고, 거기에 쓴 글은 새 본문 문단으로 저장됐다. 이제 화면에 나오지 않고 저장본에 그대로 남는다. 숨은 설명이 든 문서는
   그 뒤 블록 번호가 설명의 문단 수만큼 앞당겨지므로, 블록 주소를 저장해 둔 호스트는 다시 읽는다. *(EN — Paragraphs inside a HWPX hidden comment are no longer read as body text; they stay in the saved
   file. In such a document the block numbers after the comment move down by its paragraph count.)*

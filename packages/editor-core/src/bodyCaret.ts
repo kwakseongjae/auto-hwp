@@ -32,7 +32,7 @@ import { inheritStyleAt, rangeHasStyle, runsText, sliceRuns, spliceRuns, styleRu
 import { Emitter } from "./events";
 import { validFocusAddress, type FocusOffset, type FocusParagraphAddress, type PrepareFocus } from "./focus";
 import type { RunStyle } from "./runs";
-import type { DocSession } from "./session";
+import type { ApplyBatchOptions, DocSession } from "./session";
 import type { BlockHit, CellCaretRect, Intent, RunSpec } from "./types";
 
 /** hwp-typeset `BASELINE_RATIO` — 줄 높이에서 베이스라인이 차지하는 비율(한컴 850/1000 규약). */
@@ -398,6 +398,10 @@ export class BodyCaretController {
   private bandMemo = new Map<number, BlockHit[]>();
   private paraMemo = new Map<string, RangePara | null>();
   private glyphMemo = new Map<number, PageGlyph[]>();
+  /** 제 편집을 보내는 동안 true — 끝나면 제가 다시 세우므로 따라가지 않는다. */
+  private committing = false;
+  /** 밖에서 온 편집을 따라 다시 세운 자리를 알리는 동안 true — 듣는 쪽이 입력 초점을 가져오지 않게(#715). */
+  following = false;
 
   constructor(
     private adapter: EngineAdapter,
@@ -408,7 +412,36 @@ export class BodyCaretController {
       this.bandMemo.clear();
       this.paraMemo.clear();
       this.glyphMemo.clear();
+      if (!this.committing && this.state) this.follow();
     });
+  }
+
+  /** 밖에서 온 편집(제안 확정 · 실행취소 · 정렬 · 글자 크기) 뒤에 캐럿과 고른 범위를 글이 옮겨 간 자리에 다시 세운다(#715).
+   *  글이 줄었으면 두 끝을 새 길이에 맞추고, 그 문단이 없어졌으면 캐럿도 사라진다. */
+  private follow(): void {
+    const version = this.focusVersion;
+    // 기다리는 사이 캐럿이 풀렸거나(문서 교체 · Escape) 더 새 편집이 왔다 — 되살리지도 지우지도 않는다
+    const stale = () => version !== this.focusVersion;
+    void this.enqueue(async () => {
+      const a = this.state?.anchor;
+      if (a && !stale()) await this.resettle(a, stale);
+    });
+  }
+
+  /** 두 끝을 그대로 두고 기하만 다시 잡는다. `stale` 을 주면 밖에서 온 편집을 따라가는 것이다. */
+  private async resettle(a: BodyCaretAnchor, stale?: () => boolean): Promise<void> {
+    if (a.selBlock === undefined) return this.reanchor(a.section, a.block, a.offset, a.selAnchor, stale);
+    const fixed = { block: a.selBlock, offset: a.selAnchor };
+    if (!(await this.stretch(a.section, fixed, a.block, () => a.offset, this.page, true, stale))) this.clear();
+  }
+
+  private async commit(batch: Intent[], options?: ApplyBatchOptions): Promise<void> {
+    this.committing = true;
+    try {
+      await this.session.applyBatch(batch, options);
+    } finally {
+      this.committing = false;
+    }
   }
 
   /** 이 백엔드가 본문 캐럿을 답할 수 있는가(018: 없는 메서드 = 기능 off). */
@@ -778,7 +811,7 @@ export class BodyCaretController {
       }
       batch.push({ intent: "SplitParagraph", section: a.section, block: a.block, at });
       this.typing.reset();
-      await this.session.applyBatch(batch);
+      await this.commit(batch);
       // 새 문단은 block + 1, 캐럿은 그 맨 앞. 밴드를 다시 찾아 기하를 잡는다(실패하면 캐럿만 사라진다).
       await this.reanchor(a.section, a.block + 1, 0);
       return true;
@@ -794,12 +827,11 @@ export class BodyCaretController {
       if (pieces.length === 0) return false;
       const on = !pieces.every((p) => rangeHasStyle(p.runs, p.start, p.end, key));
       this.typing.reset();
-      await this.session.applyBatch(
+      await this.commit(
         pieces.map((p) => ({ intent: "SetParagraphRuns", section: a.section, block: p.block, runs: styleRunRange(p.runs, p.start, p.end, key, on) })),
       );
       // 서식은 글자 폭을 바꾼다 → 기하를 다시 잡되 **선택은 유지**한다(연속 ⌘B/⌘I 가 가능하게).
-      if (a.selBlock === undefined) await this.reanchor(a.section, a.block, a.offset, a.selAnchor);
-      else if (!(await this.stretch(a.section, { block: a.selBlock, offset: a.selAnchor }, a.block, () => a.offset, this.page, true))) this.clear();
+      await this.resettle(a);
       return true;
     });
   }
@@ -812,7 +844,7 @@ export class BodyCaretController {
     return inheritStyleAt(runs, a.offset);
   }
 
-  private emit(anchor: BodyCaretAnchor): void {
+  private emit(anchor: BodyCaretAnchor, following = false): void {
     const rect = this.boxes ? bodyCaretRectAt(this.boxes, anchor.offset, this.page) : null;
     if (!rect) {
       this.clear();
@@ -822,7 +854,9 @@ export class BodyCaretController {
     const { start, end } = selRange(anchor.selAnchor, anchor.offset);
     const rects = anchor.selBlock !== undefined ? this.rectsAcross(anchor) : rectsFromCharBoxes(this.boxes!, start, end, this.page);
     this.state = { anchor, rect, rects };
+    this.following = following;
     this.changed.emit(this.state);
+    this.following = false;
   }
 
   // ── 문단을 건너는 범위(#703) ──────────────────────────────────────────────────────────────────
@@ -859,7 +893,7 @@ export class BodyCaretController {
 
   /** 고정단 `fixed` 에서 `block` 문단의 `at` 자리까지 범위를 잇는다. 사이에 지날 수 없는 블록이 있으면 그 앞에서
    *  멈춘다. `exact` 면 닿지 못할 때 아무것도 바꾸지 않고 `false`. */
-  private async stretch(section: number, fixed: BodyPoint, block: number, at: (p: RangePara) => number, page: number, exact = false): Promise<boolean> {
+  private async stretch(section: number, fixed: BodyPoint, block: number, at: (p: RangePara) => number, page: number, exact = false, stale?: () => boolean): Promise<boolean> {
     if (!this.adapter.blocksInRect) return false;
     const known = [page, this.page, this.paras.get(fixed.block)?.page ?? this.page];
     const [from, to] = [Math.min(...known) - 1, Math.max(...known) + 1];
@@ -871,6 +905,7 @@ export class BodyCaretController {
       paras.push(p);
       if (b === block) break;
     }
+    if (stale?.()) return true;
     // 끝이 설 수 없는 문단(쪽을 걸친 것)이면 그 앞 문단의 끝으로 물러난다.
     while (paras.length > 0 && !paras[paras.length - 1].boxes) paras.pop();
     const last = paras[paras.length - 1];
@@ -886,7 +921,7 @@ export class BodyCaretController {
       selAnchor: clampOffset(fixed.offset, paras[0].len),
       ...(last.block !== fixed.block ? { selBlock: fixed.block } : {}),
       paraLen: last.len,
-    });
+    }, stale !== undefined);
     return true;
   }
 
@@ -944,7 +979,7 @@ export class BodyCaretController {
     for (let block = hi.block - 1; block > lo.block; block--) batch.push({ intent: "DeleteBlock", section, index: block });
     if (insert !== null) batch.push({ intent: "MergeParagraph", section, block: lo.block + 1 });
     this.typing.reset();
-    if (batch.length > 0) await this.session.applyBatch(batch);
+    if (batch.length > 0) await this.commit(batch);
     if (insert === null) await this.reanchor(section, lo.block + 1, 0);
     else await this.reanchor(section, lo.block, lo.offset + insert.length);
     return true;
@@ -952,9 +987,10 @@ export class BodyCaretController {
 
   /** 커밋 뒤 공용 재앵커: 문단 밴드를 다시 찾고(페이지가 바뀌었을 수 있다) 기하를 새로 만든 뒤 캐럿을
    *  `offset`(고정단은 `selAnchor` ?? offset)에 세운다. 못 찾으면 **편집은 서고 캐럿만 사라진다**(018). */
-  private async reanchor(section: number, block: number, offset: number, selAnchor?: number): Promise<void> {
+  private async reanchor(section: number, block: number, offset: number, selAnchor?: number, stale?: () => boolean): Promise<void> {
     const from = this.state?.rect ?? { page: this.page, x: 0, top: 0, height: 1 };
     const geo = await this.resolveAny(await this.reband(section, block, this.page, from));
+    if (stale?.()) return;
     if (!geo) {
       this.clear();
       return;
@@ -962,7 +998,7 @@ export class BodyCaretController {
     this.boxes = geo.boxes;
     this.page = geo.page;
     const at = clampOffset(offset, geo.text.length);
-    this.emit({ section, block, offset: at, selAnchor: clampOffset(selAnchor ?? at, geo.text.length), paraLen: geo.text.length });
+    this.emit({ section, block, offset: at, selAnchor: clampOffset(selAnchor ?? at, geo.text.length), paraLen: geo.text.length }, stale !== undefined);
   }
 
   /** 문단 첫머리 Backspace = 앞 문단과 병합(`MergeParagraph`). 앞 블록이 표/그림/구조 문단이면 엔진이
@@ -980,7 +1016,7 @@ export class BodyCaretController {
     }
     this.typing.reset();
     try {
-      await this.session.applyBatch([{ intent: "MergeParagraph", section: a.section, block: a.block }]);
+      await this.commit([{ intent: "MergeParagraph", section: a.section, block: a.block }]);
     } catch {
       return false; // 엔진의 정직한 거절(표/구조 문단/표 앵커) — 사용자 콘텐츠는 그대로다
     }
@@ -1024,7 +1060,7 @@ export class BodyCaretController {
     const nextRuns = spliceRuns(runs, at, delChars, insert);
     // #369 — plain typing coalesces into word-level undo steps; paste / delete / replace end the run.
     const coalesceKey = typing && !ranged && delChars === 0 ? this.typing.keyFor(`para:${a.section}/${a.block}`, at, insert) : (this.typing.reset(), undefined);
-    await this.session.applyBatch([{ intent: "SetParagraphRuns", section: a.section, block: a.block, runs: nextRuns }], { coalesceKey });
+    await this.commit([{ intent: "SetParagraphRuns", section: a.section, block: a.block, runs: nextRuns }], { coalesceKey });
     // 편집은 이미 섰다. 이제 기하만 다시 잡는다 — 실패하면 캐럿만 사라진다(018).
     await this.reanchor(a.section, a.block, Math.max(0, at - delChars) + insert.length);
     return true;

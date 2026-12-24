@@ -194,7 +194,7 @@ export function ImeCompositionLayer({ core, page, scale, store, commit, focusReq
       }
       if (mine) {
         flushRef.current();
-        ensureFocusRef.current(explicit);
+        if (!core.caret.following) ensureFocusRef.current(explicit);
       }
     };
     onCaret(core.caret.get()); // sync on mount / core|page|scale change

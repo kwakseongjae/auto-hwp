@@ -111,6 +111,12 @@ export class CaretRouter {
     return this.state;
   }
 
+  /** `onChange` 가 밖에서 온 편집을 따라 자리만 옮긴 것을 알리는 중인가(#715). 이때 입력 초점을 가져오면 사용자가 누르고 있던
+   *  단추에서 초점을 뺏는다. */
+  get following(): boolean {
+    return this.cell.following || this.body.following;
+  }
+
   /** 지금 글자 범위의 주소(캐럿만 있으면 두 끝이 같다). 캐럿이 없으면 `null`. */
   selection(): TextSelection | null {
     const cell = this.active === "cell" ? this.cell.get()?.anchor : null;
