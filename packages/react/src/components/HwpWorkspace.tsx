@@ -2508,6 +2508,11 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
           e.preventDefault();
           run(core.caret.deleteBack());
           return;
+        case "Delete":
+          // 고른 글만 지운다. 커서 뒤 한 글자를 지우는 것은 아직 없다.
+          e.preventDefault();
+          run(core.caret.deleteRange());
+          return;
         case "Enter":
           e.preventDefault();
           // 셀은 "\n"이 문단 분리(SetTableCellRuns 가 split — 다문단 셀 처리가 이미 있다). 본문 문단은
