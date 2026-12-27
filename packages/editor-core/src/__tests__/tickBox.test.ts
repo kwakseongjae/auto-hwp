@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createEditorCore } from "../core";
-import type { TickBox } from "../types";
+import { EditVetoedError } from "../editPolicy";
+import type { Intent, TickBox } from "../types";
 import { MockAdapter } from "./mockAdapter";
 
 const inCell: TickBox = {
@@ -72,5 +73,23 @@ describe("toggleTickBoxAt", () => {
     });
     expect(await locked.core.edit.toggleTickBoxAt(0, 105, 205)).toBe(false);
     expect(locked.adapter.applied).toEqual([]);
+  });
+
+  it("a policy that allows ticking alone refuses every other shape of the same paragraph", async () => {
+    for (const box of [inCell, inBody]) {
+      const { adapter, core } = await open(box);
+      core.session.setEditPolicy({ editable: (t) => "tick" in t && t.tick === true });
+      expect(await core.edit.toggleTickBoxAt(0, box.x + 5, box.y + 5)).toBe(true);
+      expect(adapter.applied).toHaveLength(1);
+
+      const [tick] = adapter.applied as Intent[];
+      for (const more of [{ align: "center" }, { line_spacing_pct: 200 }, { align: null }, { something_new: 1 }])
+        await expect(core.session.applyBatch([{ ...tick, ...more }])).rejects.toBeInstanceOf(EditVetoedError);
+      const { checked: _, ...address } = tick;
+      await expect(core.session.applyBatch([{ ...address, align: "center" }])).rejects.toBeInstanceOf(EditVetoedError);
+      // One refused Intent stops the batch it is in.
+      await expect(core.session.applyBatch([tick, { ...address, align: "center" }])).rejects.toBeInstanceOf(EditVetoedError);
+      expect(adapter.applied).toHaveLength(1);
+    }
   });
 });
