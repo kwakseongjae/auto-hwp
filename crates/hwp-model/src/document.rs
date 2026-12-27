@@ -2428,6 +2428,9 @@ mod row_height_tests {
         // One settled row settles the next.
         let chain = [(0, 1, 100), (0, 2, 300), (1, 2, 500)];
         assert_eq!(rows_from_cell_heights(chain, 3), [100, 200, 300]);
+        // … also when the merged cell that waits for it is listed first: 300 is not all of row 1.
+        let waits = [(0, 2, 300), (1, 2, 300), (2, 1, 100)];
+        assert_eq!(rows_from_cell_heights(waits, 3), [100, 200, 100]);
     }
 
     #[test]
