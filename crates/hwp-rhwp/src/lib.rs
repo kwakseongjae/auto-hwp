@@ -25,7 +25,11 @@ mod chart_render;
 #[cfg(feature = "rhwp")]
 mod eq_render;
 #[cfg(feature = "rhwp")]
+mod inventory;
+#[cfg(feature = "rhwp")]
 mod lift;
+#[cfg(feature = "rhwp")]
+pub use inventory::Loss;
 #[cfg(feature = "rhwp")]
 mod shape_markup;
 #[cfg(feature = "rhwp")]
@@ -104,6 +108,15 @@ pub fn page_count(bytes: &[u8]) -> Result<u32> {
         let core =
             rhwp::DocumentCore::from_bytes(bytes).map_err(|e| Error::Parse(e.to_string()))?;
         Ok(core.page_count())
+    })
+}
+
+/// The kinds of object `converted` has fewer of than `original`: what a `.hwp` → HWPX conversion dropped. Both are whole
+/// files. Reads only; nothing here is shown or saved.
+#[cfg(feature = "rhwp")]
+pub fn conversion_losses(original: &[u8], converted: &[u8]) -> Result<Vec<Loss>> {
+    guarded("conversion_losses", || {
+        inventory::conversion_losses(original, converted)
     })
 }
 

@@ -148,6 +148,10 @@ enum Cmd {
         /// Verify Hancom-acceptability by opening the output in the oracle (soffice+H2Orestart).
         #[arg(long)]
         verify: bool,
+        /// Exit with an error when the converted `.hwpx` holds fewer objects of any kind than the `.hwp` (the file
+        /// is still written). The kinds are always printed.
+        #[arg(long)]
+        fail_on_loss: bool,
     },
     /// Visual self-verification: convert <in.hwp> → .hwpx, then render BOTH the original .hwp and
     /// our converted .hwpx via rhwp into a side-by-side HTML — so you can eyeball conversion fidelity
@@ -363,7 +367,12 @@ fn run() -> Result<(), String> {
         Cmd::Render { file, page, out } => render(&file, page, &out)?,
         Cmd::OwnRender { file, page, out } => own_render(&file, page, &out)?,
         Cmd::View { file, out } => view(&file, &out)?,
-        Cmd::Convert { file, out, verify } => convert(&file, out, verify)?,
+        Cmd::Convert {
+            file,
+            out,
+            verify,
+            fail_on_loss,
+        } => convert(&file, out, verify, fail_on_loss)?,
         Cmd::VerifyConvert { file, out } => verify_convert(&file, &out)?,
         Cmd::LayoutCheck {
             files,
@@ -771,7 +780,12 @@ fn ai_edit(
     Ok(())
 }
 
-fn convert(file: &PathBuf, out: Option<PathBuf>, verify: bool) -> Result<(), String> {
+fn convert(
+    file: &PathBuf,
+    out: Option<PathBuf>,
+    verify: bool,
+    fail_on_loss: bool,
+) -> Result<(), String> {
     let bytes = read(file)?;
     // Lifts .hwp (needs --features rhwp) or parses .hwpx; serialize_hwpx then produces the package
     // (from-scratch synthesis for a lifted .hwp, verbatim round-trip for HWPX).
@@ -803,8 +817,24 @@ fn convert(file: &PathBuf, out: Option<PathBuf>, verify: bool) -> Result<(), Str
     for b in &report.blocking {
         println!("  blocking: {b}");
     }
-    if was_converted {
-        println!("\n참고: {}", hwp_core::HWP5_CONVERSION_NOTICE);
+    let lost = if was_converted {
+        match lost_in_conversion(&bytes, &out_bytes) {
+            Ok(lost) => lost,
+            Err(e) if fail_on_loss => return Err(e),
+            // The file is written and valid: a count that fails is no reason to fail the conversion.
+            Err(e) => {
+                eprintln!("잃은 것을 세지 못했다: {e}");
+                Vec::new()
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    for line in &lost {
+        println!("잃은 것: {line}");
+    }
+    if fail_on_loss && !lost.is_empty() {
+        return Err(format!("변환에서 잃은 것: {}", lost.join(", ")));
     }
     if verify {
         if !hwp_oracle::soffice_available() {
@@ -818,6 +848,21 @@ fn convert(file: &PathBuf, out: Option<PathBuf>, verify: bool) -> Result<(), Str
         }
     }
     Ok(())
+}
+
+/// `종류 전 → 후` for each kind of object the converted file has fewer of. A `.hwp` opens only with `--features rhwp`.
+#[cfg(feature = "rhwp")]
+fn lost_in_conversion(original: &[u8], converted: &[u8]) -> Result<Vec<String>, String> {
+    let losses = hwp_core::conversion_losses(original, converted).map_err(|e| e.to_string())?;
+    Ok(losses
+        .iter()
+        .map(|l| format!("{} {} → {}", l.kind, l.before, l.after))
+        .collect())
+}
+
+#[cfg(not(feature = "rhwp"))]
+fn lost_in_conversion(_: &[u8], _: &[u8]) -> Result<Vec<String>, String> {
+    Ok(Vec::new())
 }
 
 fn export_html(file: &PathBuf, out: &Path) -> Result<(), String> {

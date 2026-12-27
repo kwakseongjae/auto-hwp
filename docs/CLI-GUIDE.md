@@ -78,7 +78,7 @@ for f in *.hwp; do auto-hwp export-pdf "$f" -o "${f%.hwp}.pdf"; done
 
 | 명령 | 하는 일 | 주요 인자 |
 |---|---|---|
-| `convert <파일>` | `.hwp` → 편집 가능한 `.hwpx`. HWPX 입력은 정규화(재직렬화) | `--out <경로>`(기본: 입력 경로의 확장자만 교체) · `--verify` |
+| `convert <파일>` | `.hwp` → 편집 가능한 `.hwpx`. HWPX 입력은 정규화(재직렬화) | `--out <경로>`(기본: 입력 경로의 확장자만 교체) · `--verify` · `--fail-on-loss`(바꾼 파일에 표 · 그림 · 도형 · 글자 같은 개체가 한 종류라도 줄면 실패. 줄어든 종류는 늘 출력) |
 | `edit <파일>` | HWPX에 문단을 덧붙여 저장(왕복 안전) | `--append <문장>`(반복 가능) · `--out`(기본 `out.hwpx`) · `--verify` |
 | `inspect <양식>` | 라벨 → 값칸 **fill-map 초안** 유도(`autohwp.fillmap.v1`) | `--out <경로>`(생략 시 표준출력) |
 | `fill <양식>` | 확정 fill-map + 명단 → 인원별 HWPX + `output.zip` + `report.json` | `--map` · `--data` · `--out`(기본 `fill-out`) · `--pattern` · `--strict` |
