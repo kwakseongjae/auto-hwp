@@ -51,8 +51,10 @@ Hangul on screen and in PDF.
 - **0.0.35 까지로 바꿔 둔 HWPX 는 원본 `.hwp` 를 다시 바꾼다.** 그 파일에는 표를 실은 문단의 줄 간격과 글자 크기가 기본값(160% · 10pt)으로 적혀 있다. 0.0.36 은 표 아래 간격을 그 값으로 셈하므로, 표가 쪽을 꽉 채우는 문서는 쪽이 늘 수 있다. / Convert
   the original `.hwp` again if you keep files made by 0.0.35 or older: the paragraph that holds a table carries default line spacing and size (160%, 10pt) in them, and 0.0.36 uses those for the gap below the table, so pages may be added.
 - **Rust 구조체에 필드가 늘었다.** `Table`(`flow_placement` · `host_offset` · `page_break` · `page_foot_height`) · `Cell.attrs` · `Paragraph.line_records` · `ParaShape.bullet` · `ParaShapePatch.checked` · `CellDiagonal.rays` · `BorderFillDef.image` ·
-  `ShapeRef`(`group_box` · `markup`). 구조체 리터럴로 만드는 코드는 기본값을 적는다. 고정 안내문 `HWP5_CONVERSION_NOTICE` 는 없앴다 — 문서마다 센 결과(`conversion_losses`)를 쓴다. / Rust only: new fields on these structs;
+  `ShapeRef`(`group_box` · `markup`). `BreakReason` 에 `KeepWithNext` 가 늘었다. 구조체 리터럴로 만드는 코드는 기본값을 적는다. 고정 안내문 `HWP5_CONVERSION_NOTICE` 는 없앴다 — 문서마다 센 결과(`conversion_losses`)를 쓴다. / Rust only: new fields on these structs;
   `HWP5_CONVERSION_NOTICE` is gone, use `conversion_losses`.
+- **`auto-hwp layout-check --json` 의 `oracle_pages` 가 `rhwp_pages` 가 됐다.** 한글의 쪽 수가 아니라 rhwp 가 다시 센 쪽 수다. 한글이 나눈 자리와 견주려면 `--page-starts` 를 쓴다. / The field was rhwp's own page count, not Hangul's; use `--page-starts` to compare with
+  Hangul.
 
 ### 추가 (Added)
 
@@ -66,10 +68,16 @@ Hangul on screen and in PDF.
 - **도형.** 글상자 · 선 · 타원 · 다각형 · 묶음이 제 크기 · 자리 · 선 · 채움 · 글과 함께 남는다. 전에는 모두 사라졌다. / Text boxes, lines, ellipses, polygons and groups are kept.
 - **표의 성질.** 제목 셀과 「제목 줄 자동 반복」, 쪽 경계에서 나누는 방식, 표의 자리, 셀의 정렬 · 글자 방향 · 필드 이름 · 보호를 옮긴다. 전에는 모든 표의 첫 행이 쪽마다 되풀이되어 쪽이 늘었다. / Title cells, row repeat, page-break mode,
   placement and cell properties. Every table used to repeat its first row on each page.
+- **문단의 쪽 나눔 표시.** 「다음 문단과 함께」 · 「문단 보호」 · 「외톨이줄 보호」 · 「문단 앞에서 항상 쪽 나눔」 을 옮긴다. / Keep with next, keep lines together, widow and orphan control, and page break before.
 - **셀 배경 그림 · 대각선 · 점선과 파선.** 배경 그림은 `.hwpx` 를 열 때도 그린다. / Picture-filled cells (now drawn from `.hwpx` too), cell diagonals, and dotted versus dashed lines.
 
 ### 화면이 달라지는 것 (Rendering)
 
+한글이 저장한 줄로 쪽 수를 정확히 셀 수 있는 문서 335개 가운데 한글과 쪽 수가 같은 것은 0.0.35 의 311개에서 312개가 됐다(차이의 합 55 → 48쪽). 그 가운데 `.hwp` 를 HWPX 로 바꾼 200개는 183개에서 189개가 됐다(50 → 26쪽). / Of 335 documents whose
+stored lines give Hangul's page count exactly, 312 match (311 in 0.0.35); of the 200 converted from `.hwp`, 189 match (183). The differences add up to 48 pages (55) and 26 pages (50).
+
+- **「다음 문단과 함께」 를 따른다.** 다음 문단의 첫 줄이 들어갈 자리가 없으면 제목이나 표 이름이 함께 다음 쪽으로 간다. 다음이 「문단 보호」 문단이면 문단 전체를, 글자처럼 취급한 표면 표 전체를 본다. / "Keep with next" is followed: a heading or caption moves to the next page
+  with the first line of what comes after it, or with the whole table when the table is treated as a character.
 - **표를 실은 줄 아래의 간격을 한글과 같게 둔다.** 저장된 줄 기록이 없는 문서에서는 이 간격이 빠져 있었다. / The gap below the line a table stands in is no longer dropped in files without stored lines.
 - **셀 글의 줄이 한글이 끊은 자리에 더 자주 맞는다.** 고정폭 빈칸이나 줄 나눔이 든 문단도 저장된 줄을 따른다. / Cell text with fixed-width blanks or forced breaks follows Hangul's stored lines.
 - **셀을 촘촘히 합친 표가 저장된 높이보다 커지지 않는다.** / Tables with many merged cells no longer grow past their stored height.
@@ -79,10 +87,13 @@ Hangul on screen and in PDF.
 
 - 셀 하나에 쪽보다 큰 그림이 여러 장 쌓인 문서는 그림을 쪽마다 나눠 그리지 못해, 첫 그림 뒤가 화면과 PDF 에서 잘린다. 저장한 파일에는 모두 남는다. / Several page-high pictures stacked in one cell are cut after the first page on screen
   and in PDF; the saved file has them all.
-- `.hwp` 를 바꾼 시험지 · 보도자료 가운데 몇 건은 0.0.35 보다 한 쪽 늘거나 줄어 한글과 더 멀어진다(한글이 저장한 쪽 수가 있는 345개 가운데 6개. 37개는 가까워진다). / A few converted exam papers and press releases are one page further from
-  Hangul than in 0.0.35 (6 of 345 measured; 37 are closer).
+- `.hwp` 를 바꾼 시험지 · 보도자료 몇 건은 0.0.35 보다 한 쪽 늘거나 준다. / A few converted exam papers and press releases gain or lose a page over 0.0.35.
+- 글자처럼 취급한 표가 쪽 끝에 걸리면 행마다 나눈다. 한글은 통째로 다음 쪽으로 보낸다. 「다음 문단과 함께」 로 묶인 표만 한글과 같다. / A table treated as a character is still cut between rows at the foot of a page, unless a "keep with next" paragraph leads it; Hangul
+  moves it whole.
+- 글자처럼 취급한 좁은 표 오른쪽에 글이 있으면 그 글을 표 아래 한 줄로 놓는다. 「한 줄로 입력」 셀의 글은 줄을 좁히지 않고 나눈다. / Text to the right of a narrow table in the same line is laid out below it, and text of a "fit in one line" cell wraps.
 - 한 표가 수천 행인 문서는 쪽을 나누는 데 몇 분이 걸린다(0.0.35 도 같다). / A table with thousands of rows takes minutes to paginate, as in 0.0.35.
-- 「다음 문단과 함께」 를 아직 따르지 않는다. 제목이나 표 이름이 쪽 끝에 홀로 남고 그 뒤가 다음 쪽에서 시작할 수 있다. / "Keep with next" is not followed yet: a heading or caption can stay alone at the foot of a page.
+- 「다음 문단과 함께」 는 단이 하나인 구역에서만 따른다. 「문단 보호」 는 그 묶음의 다음 문단에서만 보고, 「외톨이줄 보호」 는 아직 따르지 않는다. / "Keep with next" is followed in one-column sections only, "keep lines together" only for the paragraph after such a
+  run, and widow and orphan control not yet.
 - `.hwp` 를 바꿀 때 문단 번호 · 개요 번호 · 누름틀 · 계산식 · 글자 겹침 · 곡선 · 연결선은 아직 남지 않는다. 구역마다 머리말 · 꼬리말은 종류별로 하나만 남는다. `convert` 가 이것을 적는다. / Paragraph and outline numbers, click-here
   fields, formulas, overlapped characters, curves and connectors are not carried yet, nor a second header or footer of the same kind in a section. `convert` reports them.
 
