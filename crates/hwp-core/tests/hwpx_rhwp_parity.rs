@@ -248,7 +248,8 @@ fn strip_form_marks(blocks: &mut [Block]) {
 
 /// 두 파서가 공유하는 본문 줄수 부분집합. 폼 표식·머리말 표·용지 방향은 별도 typed
 /// regression에서 잠그므로 이 비교에서는 정규화한다. 표를 실은 줄의 간격(`Table::in_host_line`)도 우리 파서만 안다 —
-/// 넣으면 우리 쪽이 26쪽이다.
+/// 넣으면 우리 쪽이 26쪽이다. 쪽 끝에서 표를 옮기거나 낮추는 규칙(#659)은 출처가 HWPX 파서인 표에만 걸려, 그 표시도 지운다 —
+/// 두면 마지막 행만 넘어갈 18행 표를 우리 쪽만 통째로 넘겨 25쪽이다.
 fn rhwp_expressible_subset(doc: &SemanticDoc) -> SemanticDoc {
     let mut d = doc.clone();
     for sec in &mut d.sections {
@@ -260,6 +261,7 @@ fn rhwp_expressible_subset(doc: &SemanticDoc) -> SemanticDoc {
         for block in &mut sec.blocks {
             if let Block::Table(t) = block {
                 t.in_host_line = false;
+                t.provenance.source = None;
             }
         }
     }

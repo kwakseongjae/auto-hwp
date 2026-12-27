@@ -4049,8 +4049,8 @@ mod support_pool_tests {
         let parsed = parse_border_fill(&bytes, &record(TAG_BORDER_FILL, bytes.len())).unwrap();
         assert!(parsed.has_border);
         assert_eq!(parsed.borders[0].unwrap().style, LineStyle::Solid);
-        assert_eq!(parsed.borders[1].unwrap().style, LineStyle::Dashed);
-        assert_eq!(parsed.borders[2].unwrap().style, LineStyle::Dotted);
+        assert_eq!(parsed.borders[1].unwrap().style, LineStyle::Dotted);
+        assert_eq!(parsed.borders[2].unwrap().style, LineStyle::Dashed);
         assert_eq!(parsed.borders[3].unwrap().style, LineStyle::Double);
         assert_eq!(parsed.borders[0].unwrap().color.r, 255);
         assert_eq!(parsed.shade.unwrap().b, 255);

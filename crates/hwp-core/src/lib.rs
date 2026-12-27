@@ -2433,12 +2433,20 @@ mod inplace_tests {
         assert!(header.contains(&want), "header must declare {want}");
 
         let reopened = Engine::open(&out).unwrap();
-        let norm = |s: &str| s.split_whitespace().collect::<String>();
-        assert_eq!(
-            norm(&reopened.plain_text()),
-            norm(&original),
-            "all sections round-trip, no duplication"
-        );
+        // Line by line, in any order: a table that shares a paragraph with text is read before that text in HWPX and
+        // after it in the lift.
+        let lines = |s: &str| {
+            let mut lines: Vec<String> = s
+                .lines()
+                .map(|line| line.split_whitespace().collect())
+                .filter(|line: &String| !line.is_empty())
+                .collect();
+            lines.sort();
+            lines
+        };
+        let (before, after) = (lines(&original), lines(&reopened.plain_text()));
+        assert!(before.len() > 100);
+        assert!(before == after, "all sections round-trip, no duplication");
         let _ = std::fs::write(std::env::temp_dir().join("multi-converted.hwpx"), &out);
     }
 
