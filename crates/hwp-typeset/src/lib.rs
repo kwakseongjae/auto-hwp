@@ -370,6 +370,46 @@ fn para_min_line_height(p: &Paragraph, doc: &SemanticDoc) -> i32 {
     }
 }
 
+/// A 글자처럼 취급 table that starts on a line below its host paragraph's text ([`Table::below_host_text`]) —
+/// unless an op has made it an anchored or floating one since.
+fn starts_below_host_text(b: &Block) -> bool {
+    matches!(b, Block::Table(t) if t.below_host_text
+        && t.treat_as_char != Some(false)
+        && t.para_anchor_vert_offset.is_none()
+        && !table_floats_over_text(t))
+}
+
+/// `blocks[h]` is a host paragraph whose text goes on the line(s) ABOVE its tables: the first block of the
+/// `[표…, 호스트]` run, when every table of that paragraph that takes flow starts below the text. Hangul
+/// lays the text line first, then the table on the next line (`vertpos` of the table's line = the text line's
+/// `vertpos + vertsize + spacing`). Shared by the section walks and the cell stack.
+fn tables_below_host_text(blocks: &[Block], h: usize) -> Option<usize> {
+    let Some(Block::Paragraph(host)) = blocks.get(h) else {
+        return None;
+    };
+    if host.is_table_anchor {
+        return None;
+    }
+    let span = host
+        .source
+        .as_ref()
+        .map(|s| s.span)
+        .or(host.cell_source.as_ref().map(|s| s.span))?;
+    let hosted = |b: &Block| {
+        matches!(b, Block::Table(t)
+            if t.src_span.is_some_and(|(start, end)| span.0 <= start && end <= span.1))
+    };
+    let first = blocks[..h]
+        .iter()
+        .rposition(|b| !hosted(b))
+        .map_or(0, |k| k + 1);
+    let run = &blocks[first..h];
+    let floats = |b: &Block| matches!(b, Block::Table(t) if table_floats_over_text(t));
+    (run.iter().any(starts_below_host_text)
+        && run.iter().all(|b| starts_below_host_text(b) || floats(b)))
+    .then_some(first)
+}
+
 /// Visual flow order and host-anchor relationships for a section's blocks.
 ///
 /// HWPX emits `<hp:tbl>` blocks before their enclosing host `<hp:p>`. When a section-level host
@@ -392,6 +432,8 @@ fn para_min_line_height(p: &Paragraph, doc: &SemanticDoc) -> i32 {
 ///   table`) safely without affecting section-level pagination.
 #[derive(Clone, Debug)]
 pub(crate) struct SectionFlowPlan {
+    /// Host paragraphs laid BEFORE their inline tables ([`tables_below_host_text`]).
+    text_first: Vec<bool>,
     order: Vec<usize>,
     deferred: Vec<Option<(usize, i32)>>,
     inline_host: Vec<Option<usize>>,
@@ -408,8 +450,10 @@ impl SectionFlowPlan {
                 Block::Table(t) if t.para_anchor_vert_offset.is_some_and(|v| v > 0)
             )
         });
-        if !any_offset {
+        let mut text_first = vec![false; n];
+        if !any_offset && !sec.blocks.iter().any(starts_below_host_text) {
             return Self {
+                text_first,
                 order: (0..n).collect(),
                 deferred: vec![None; n],
                 inline_host: vec![None; n],
@@ -434,6 +478,16 @@ impl SectionFlowPlan {
                                 Block::Table(t) if t.in_host_line && !table_floats_over_text(t)
                             )
                         });
+                        if tables_below_host_text(&sec.blocks, h) == Some(i) {
+                            let (below, floating): (Vec<usize>, Vec<usize>) =
+                                (i..h).partition(|&k| starts_below_host_text(&sec.blocks[k]));
+                            order.extend(floating);
+                            order.push(h);
+                            order.extend(below);
+                            text_first[h] = true;
+                            i = h + 1;
+                            continue;
+                        }
                         // Defer section-level `TOP_AND_BOTTOM` `vertRelTo="PARA"` (`vertOffset > 0`)
                         // tables only when the same host paragraph also carries an inline table
                         // (`treatAsChar="1"`). Extending this to text-only host paragraphs at
@@ -495,12 +549,22 @@ impl SectionFlowPlan {
             flow_pos[blk] = pos;
         }
         Self {
+            text_first,
             order,
             deferred,
             inline_host,
             has_deferred,
             flow_pos,
         }
+    }
+
+    /// 문단 `blk` 의 줄 다음에 더할 문단 아래 간격. 제 표가 글 아래 줄에 앉는 문단은 그 표 다음에 더한다
+    /// ([`table_after_advance`]).
+    pub(crate) fn space_after(&self, blk: usize, shape: Option<&ParaShape>) -> f64 {
+        if self.text_first.get(blk).copied().unwrap_or(false) {
+            return 0.0;
+        }
+        shape.map_or(0, |s| s.space_after).max(0) as f64
     }
 
     pub(crate) fn order(&self) -> &[usize] {
@@ -1013,7 +1077,7 @@ impl LayoutEngine for NaiveLayout {
                         if hidden {
                             vert = para_top;
                         } else {
-                            vert += ps.map(|s| s.space_after).unwrap_or(0).max(0) as f64;
+                            vert += flow_plan.space_after(blk_idx, ps);
                         }
                     }
                     // Real table layout for pagination: each row is sized to its tallest cell's
@@ -1376,7 +1440,7 @@ fn layout_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> LayoutR
                             inline_bottom,
                         );
                     }
-                    flow.add(shape.map(|value| value.space_after).unwrap_or(0).max(0) as f64);
+                    flow.add(flow_plan.space_after(block_index, shape));
                 }
                 Block::Table(table) => {
                     if breaks[block_index] && flow.y() > 0.0 {
@@ -1821,6 +1885,8 @@ struct CellHostPartition {
     before: Vec<usize>,
     after: Vec<(usize, i32)>,
     has_text: bool,
+    /// The tables start on the line below the host's text ([`tables_below_host_text`]).
+    text_first: bool,
 }
 
 /// Partition a contiguous `[i..h)` HWPX table run before host paragraph `blocks[h]` inside a table
@@ -1851,6 +1917,17 @@ fn partition_cell_host_tables(
         return None;
     };
     let has_text = !host.is_table_anchor;
+    if tables_below_host_text(blocks, h) == Some(i) {
+        let (below, before): (Vec<usize>, Vec<usize>) =
+            (i..h).partition(|&k| starts_below_host_text(&blocks[k]));
+        return Some(CellHostPartition {
+            host: h,
+            before,
+            after: below.into_iter().map(|k| (k, 0)).collect(),
+            has_text,
+            text_first: true,
+        });
+    }
     let has_inline_table = (i..h).any(|k| {
         matches!(
             &blocks[k],
@@ -1892,20 +1969,23 @@ fn partition_cell_host_tables(
         before,
         after,
         has_text,
+        text_first: false,
+    })
+}
+
+/// Whether a cell stack holds a table laid after its host paragraph ([`partition_cell_host_tables`]).
+fn cell_defers_tables(blocks: &[Block]) -> bool {
+    blocks.iter().any(|b| {
+        starts_below_host_text(b)
+            || matches!(b, Block::Table(t) if t.para_anchor_vert_offset.is_some_and(|v| v > 0))
     })
 }
 
 /// Visual block order for a table cell's `blocks`, sharing the exact deferral rule of
 /// [`cell_layout_steps`]. Used by non-paginating consumers such as HTML export.
 pub fn cell_flow_order(blocks: &[Block], doc: &SemanticDoc) -> Vec<usize> {
-    let any_offset = blocks.iter().any(|b| {
-        matches!(
-            b,
-            Block::Table(t) if t.para_anchor_vert_offset.is_some_and(|v| v > 0)
-        )
-    });
     let n = blocks.len();
-    if !any_offset {
+    if !cell_defers_tables(blocks) {
         return (0..n).collect();
     }
     let mut order = Vec::with_capacity(n);
@@ -1931,13 +2011,7 @@ pub(crate) fn cell_layout_steps(
     width: f64,
     fonts: &dyn FontMetricsProvider,
 ) -> (Vec<CellBlockPlacement>, f64) {
-    let any_offset = blocks.iter().any(|b| {
-        matches!(
-            b,
-            Block::Table(t) if t.para_anchor_vert_offset.is_some_and(|v| v > 0)
-        )
-    });
-    if !any_offset {
+    if !cell_defers_tables(blocks) {
         let mut steps = Vec::with_capacity(blocks.len());
         let mut vy = 0.0f64;
         for bi in 0..blocks.len() {
@@ -1966,6 +2040,7 @@ pub(crate) fn cell_layout_steps(
             before,
             after,
             has_text,
+            text_first,
         }) = partition_cell_host_tables(blocks, i, doc)
         {
             let para_top = vy;
@@ -1982,8 +2057,9 @@ pub(crate) fn cell_layout_steps(
                 vy += adv;
             }
             let host_adv = cell_block_advance(blocks, h, doc, width, fonts);
+            let mut line_gap = 0.0;
             let host_box_bottom = if has_text {
-                let (h_part, _) = cell_paragraph_height_parts(
+                let (h_part, leading) = cell_paragraph_height_parts(
                     match &blocks[h] {
                         Block::Paragraph(p) => p,
                         _ => unreachable!("partition_cell_host_tables guarantees Paragraph"),
@@ -1992,7 +2068,9 @@ pub(crate) fn cell_layout_steps(
                     width,
                     fonts,
                 );
-                vy + h_part
+                // A table on the next line of the same paragraph follows the text line's leading.
+                line_gap = if text_first { leading } else { 0.0 };
+                vy + h_part + line_gap
             } else {
                 vy
             };
@@ -2022,6 +2100,9 @@ pub(crate) fn cell_layout_steps(
                 });
                 inline_bottom = outer_top + tbl_adv;
                 vy = vy.max(inline_bottom);
+            }
+            if keeps_trailing_leading(blocks, h) {
+                vy += line_gap; // the table's line carries the same leading before the next paragraph
             }
             i = h + 1;
             continue;
@@ -2425,7 +2506,15 @@ pub(crate) fn table_after_advance(
     doc: &SemanticDoc,
     stores: bool,
 ) -> f64 {
-    t.outer_margin_bottom.max(0) as f64 + host_line_spacing(t, blocks, i, doc, stores)
+    let host_space_after = match blocks.get(i + 1) {
+        Some(Block::Paragraph(host)) if tables_below_host_text(blocks, i + 1).is_some() => {
+            last_paragraph_space_after(host, doc)
+        }
+        _ => 0.0,
+    };
+    t.outer_margin_bottom.max(0) as f64
+        + host_line_spacing(t, blocks, i, doc, stores)
+        + host_space_after
 }
 
 /// 표 아래 끝 `bottom` 에서 흐름이 더 갈 거리 `advance` — 음수 간격이 커서가 쪽 맨 위(0) 이하로 가지 않게 한다. 0 이하가 되면
@@ -2475,7 +2564,7 @@ pub(crate) fn host_line_spacing(
             if outer.in_host_line
                 && !outer.host_line_stored
                 && stores
-                && is_bare_hwpx_host(host) =>
+                && (is_bare_hwpx_host(host) || tables_below_host_text(blocks, i + 1).is_some()) =>
         {
             derived_host_line_spacing(host, doc)
         }
@@ -3548,7 +3637,18 @@ pub fn layout_paragraph(
 ) -> Vec<LineSeg> {
     let slots = ParagraphSlots::collect(p, doc, fonts);
     let live = break_slots(p, doc, &slots, line_width, fonts);
-    stored_cell_lines(p, doc, &slots, &live, line_width, fonts).unwrap_or(live)
+    let mut lines = stored_cell_lines(p, doc, &slots, &live, line_width, fonts).unwrap_or(live);
+    // The blank line a forced break leaves before a table is the table's own line.
+    if p.table_on_last_line && lines.len() > 1 {
+        let start = lines.last().map_or(0, |line| line.text_pos as usize);
+        let blank = |slots: &[(char, i32)]| slots.iter().all(|(ch, _)| ch.is_whitespace());
+        if slots.chars.get(start..).is_some_and(blank)
+            && matches!(slots.chars.get(start.wrapping_sub(1)), Some(('\n', _)))
+        {
+            lines.pop();
+        }
+    }
+    lines
 }
 
 /// [`layout_paragraph`] without #645's stored cell lines — this engine's greedy break only. The

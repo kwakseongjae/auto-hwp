@@ -726,7 +726,7 @@ pub fn place_doc(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDo
                     if placed_para.hidden {
                         vert = para_top;
                     } else {
-                        vert += ps.map(|s| s.space_after).unwrap_or(0).max(0) as f64;
+                        vert += flow_plan.space_after(blk_idx, ps);
                     }
                     started = true;
                 }
@@ -1096,7 +1096,7 @@ fn place_doc_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Plac
                             kind,
                         });
                     }
-                    flow.add(shape.map(|value| value.space_after).unwrap_or(0).max(0) as f64);
+                    flow.add(flow_plan.space_after(block_index, shape));
                     started = true;
                 }
                 Block::Table(table) => {
@@ -1573,7 +1573,7 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
                     if hidden {
                         vert = para_top;
                     } else {
-                        vert += ps.map(|s| s.space_after).unwrap_or(0).max(0) as f64;
+                        vert += flow_plan.space_after(blk_idx, ps);
                     }
                     started = true;
                 }
@@ -2001,7 +2001,7 @@ fn block_pages_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Ve
                             float_page[t_idx] = Some(anchor_page);
                         }
                     }
-                    flow.add(shape.map(|value| value.space_after).unwrap_or(0).max(0) as f64);
+                    flow.add(flow_plan.space_after(block_index, shape));
                     started = true;
                 }
                 Block::Table(table) => {

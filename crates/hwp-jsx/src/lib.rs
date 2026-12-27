@@ -1027,6 +1027,7 @@ fn parse_para(el: &JsxElement) -> Result<Paragraph> {
         column_break_before: false,
         column_layout_before: None,
         is_table_anchor: false,
+        table_on_last_line: false,
         not_a_line: false,
         // Original paraPrIDRef, carried losslessly (mirrors run `data-cref`) so the round-trip is exact.
         para_ref: el.attrs.get("data-pref").cloned(),
@@ -1224,6 +1225,7 @@ fn parse_table(el: &JsxElement) -> Result<Table> {
         lines_reflowed: false,
         shares_host_line: false,
         in_host_line: false,
+        below_host_text: false,
         frame: None,
         para_anchor_vert_offset: None,
         host_line_stored: false,

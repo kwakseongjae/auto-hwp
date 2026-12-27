@@ -2744,7 +2744,7 @@ pub fn block_style_path(doc: &SemanticDoc, section: usize, path: &[CellAddrDto])
 /// without mutating the live `SemanticDoc` (preserving `Section.blocks` / `Cell.blocks` indices
 /// and `hwp-jsx` round-trip invariants).
 pub fn emit_html(doc: &SemanticDoc, title: Option<String>) -> String {
-    let proj = if doc_has_para_anchor_offset(doc) {
+    let proj = if doc_has_deferred_table(doc) {
         let mut ordered = doc.clone();
         for sec in &mut ordered.sections {
             let order = hwp_typeset::section_flow_order(sec);
@@ -2757,22 +2757,23 @@ pub fn emit_html(doc: &SemanticDoc, title: Option<String>) -> String {
     hwp_export::emit_html(&proj, &hwp_export::HtmlOptions { title })
 }
 
-fn blocks_have_para_anchor_offset(blocks: &[hwp_model::document::Block]) -> bool {
+fn blocks_have_deferred_table(blocks: &[hwp_model::document::Block]) -> bool {
     blocks.iter().any(|b| match b {
         hwp_model::document::Block::Table(t) => {
             t.para_anchor_vert_offset.is_some_and(|v| v > 0)
+                || t.below_host_text
                 || t.cells
                     .iter()
-                    .any(|c| blocks_have_para_anchor_offset(&c.blocks))
+                    .any(|c| blocks_have_deferred_table(&c.blocks))
         }
         hwp_model::document::Block::Paragraph(_) => false,
     })
 }
 
-fn doc_has_para_anchor_offset(doc: &SemanticDoc) -> bool {
+fn doc_has_deferred_table(doc: &SemanticDoc) -> bool {
     doc.sections
         .iter()
-        .any(|s| blocks_have_para_anchor_offset(&s.blocks))
+        .any(|s| blocks_have_deferred_table(&s.blocks))
 }
 
 fn reorder_blocks_for_html(

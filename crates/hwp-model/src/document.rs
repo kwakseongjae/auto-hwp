@@ -445,6 +445,10 @@ pub struct Paragraph {
     /// separately store inter-object distance in the anchor line's `line_spacing`; that source-owned
     /// axis is diagnosed by #225 and must not be confused with restoring a phantom text line.
     pub is_table_anchor: bool,
+    /// RENDER-IR ONLY (never serialized): this paragraph's inline tables sit BELOW its visible text
+    /// ([`Table::below_host_text`]). When the text ends in a forced break (`글<hp:lineBreak/>[표]`) the blank
+    /// line after it is the table's own line, so the paragraph lays no line for it.
+    pub table_on_last_line: bool,
     /// A cell paragraph an edit left only for the table or picture it holds: the cell's new text has no line for it,
     /// so it is not one of the cell's lines ([`Cell::lines`], #709). In memory only — read from a file, it is one.
     pub not_a_line: bool,
@@ -1007,6 +1011,12 @@ pub struct Table {
     /// RENDER-IR ONLY (#647, never serialized): this table sits in its TOP-LEVEL host paragraph's line
     /// (`<hp:pos treatAsChar="1"`, not floating). Hangul's line box for it is `표 높이 + 바깥 위 · 아래 여백`.
     pub in_host_line: bool,
+    /// RENDER-IR ONLY (never serialized): this 글자처럼 취급(treat-as-char) table starts on a line BELOW the
+    /// visible text of its host paragraph (`글 … [표]` — the table did not fit beside the text), and no visible
+    /// text follows it. The blocks stay `[표…, 호스트]`; the typesetter lays the host's text first, in the
+    /// section and in a cell. Set by the HWPX parser from Hangul's stored lines, or from the widths when the
+    /// paragraph carries none.
+    pub below_host_text: bool,
     /// RENDER-IR ONLY (never serialized): `<hp:pos vertOffset>` (HWPUNIT) when this table is an
     /// anchored `TOP_AND_BOTTOM` flow object (`treatAsChar="0"`, `textWrap="TOP_AND_BOTTOM"`,
     /// `vertRelTo="PARA"`). `None` for inline (`treatAsChar="1"`), overlay-floating
