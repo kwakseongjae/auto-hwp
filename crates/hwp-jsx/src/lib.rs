@@ -583,6 +583,7 @@ fn decode_cell_diagonal(s: &str) -> Option<CellDiagonal> {
     let width_px = it.next().and_then(|w| w.parse().ok()).unwrap_or(1.0);
     Some(CellDiagonal {
         kind,
+        rays: kind.rays(),
         color,
         width_px,
     })

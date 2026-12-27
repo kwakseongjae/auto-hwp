@@ -320,9 +320,8 @@ fn parse_fill_shade(elem: &str) -> Option<Color> {
 /// style. A diagonal draws only when a direction is set AND the diagonal line type is non-NONE
 /// (mirrors the .hwp lift's `diagonal_kind` two-stage gate). Both directions → the X (`Cross`).
 fn parse_diagonal(elem: &str) -> Option<CellDiagonal> {
-    let slash = tag_type_non_none(elem, "<hh:slash");
-    let backslash = tag_type_non_none(elem, "<hh:backSlash");
-    if !slash && !backslash {
+    let rays = ["<hh:slash", "<hh:backSlash"].map(|open| diagonal_rays(elem, open));
+    if rays == [0, 0] {
         return None;
     }
     let p = elem.find("<hh:diagonal")?;
@@ -336,7 +335,8 @@ fn parse_diagonal(elem: &str) -> Option<CellDiagonal> {
         .and_then(Color::from_hex)
         .unwrap_or_default();
     Some(CellDiagonal {
-        kind: match (slash, backslash) {
+        rays,
+        kind: match (rays[0] != 0, rays[1] != 0) {
             (true, true) => DiagonalKind::Cross,
             (false, true) => DiagonalKind::BackSlash,
             _ => DiagonalKind::Slash,
@@ -346,15 +346,33 @@ fn parse_diagonal(elem: &str) -> Option<CellDiagonal> {
     })
 }
 
-/// True if the `<hh:{child} type=..>` element exists with a non-`NONE` type (a set diagonal direction).
-fn tag_type_non_none(elem: &str, open: &str) -> bool {
+/// [`CellDiagonal::rays`] of one direction, from the `type` of its `<hh:slash>` / `<hh:backSlash>` (0 when the element
+/// is absent or `NONE`).
+fn diagonal_rays(elem: &str, open: &str) -> u8 {
     let Some(p) = elem.find(open) else {
-        return false;
+        return 0;
     };
     let Some(rel) = elem[p..].find('>') else {
-        return false;
+        return 0;
     };
-    first_attr(&elem[p..p + rel], "type").is_some_and(|t| t != "NONE")
+    match first_attr(&elem[p..p + rel], "type") {
+        None | Some("NONE") => 0,
+        Some("CENTER_BELOW") => 3,
+        Some("CENTER_ABOVE") => 6,
+        Some("ALL") => 7,
+        Some(_) => 2,
+    }
+}
+
+/// Inverse of [`diagonal_rays`].
+fn diagonal_rays_token(rays: u8) -> &'static str {
+    match rays {
+        0 => "NONE",
+        3 => "CENTER_BELOW",
+        6 => "CENTER_ABOVE",
+        7 => "ALL",
+        _ => "CENTER",
+    }
 }
 
 /// OWPML border `type` token → renderable [`LineStyle`] (inverse of [`border_type_token`], widened to
@@ -686,7 +704,7 @@ pub fn border_fill_by_id(header: &str, id: &str) -> Option<String> {
 /// Synthesize a shaded `<hh:borderFill>` by cloning `base` (a bordered cell fill) and inserting a
 /// `<hc:fillBrush>` with the requested face color — so a cell can have both borders and a background.
 pub fn synthesize_border_fill(base: &str, new_id: u64, shade: Color) -> String {
-    synthesize_border_fill_full(base, new_id, &[None; 4], Some(shade))
+    synthesize_border_fill_full(base, new_id, &[None; 4], None, Some(shade))
 }
 
 /// OWPML border `type` token for a renderable [`LineStyle`] — the inverse of the .hwp lift's
@@ -748,9 +766,34 @@ pub fn synthesize_border_fill_full(
     base: &str,
     new_id: u64,
     edges: &[Option<CellEdge>; 4],
+    diagonal: Option<&CellDiagonal>,
     shade: Option<Color>,
 ) -> String {
     let mut s = set_attr(base, "id", &new_id.to_string());
+    // The base is some other cell's fill: its own diagonal must not come along.
+    let rays = diagonal.map_or([0, 0], |d| d.rays);
+    for (child, rays) in ["slash", "backSlash"].into_iter().zip(rays) {
+        s = set_diagonal_direction(&s, child, diagonal_rays_token(rays));
+    }
+    if let Some(d) = diagonal {
+        if !s.contains("<hh:diagonal") {
+            let at = s
+                .find("<hc:fillBrush")
+                .or_else(|| s.rfind("</hh:borderFill>"))
+                .unwrap_or(s.len());
+            s.insert_str(
+                at,
+                "<hh:diagonal type=\"SOLID\" width=\"0.1 mm\" color=\"#000000\"/>",
+            );
+        }
+        s = set_border_child(
+            &s,
+            "diagonal",
+            "SOLID",
+            border_width_token(d.width_px),
+            &d.color.to_hex(),
+        );
+    }
     const CHILD: [&str; 4] = ["leftBorder", "rightBorder", "topBorder", "bottomBorder"];
     for (i, edge) in edges.iter().enumerate() {
         let Some(e) = edge else { continue };
@@ -799,6 +842,34 @@ fn set_per_script_child(s: &str, child: &str, vals: &[String; 7]) -> String {
 /// Set `type`/`width`/`color` on the `<hh:{child} …/>` element inside a borderFill clone. No-op if
 /// the child is absent (a malformed base — we then inherit whatever the base carries).
 fn set_border_child(s: &str, child: &str, ty: &str, width: &str, color: &str) -> String {
+    patch_border_child(s, child, |tag| {
+        let tag = set_attr(tag, "type", ty);
+        let tag = set_attr(&tag, "width", width);
+        set_attr(&tag, "color", color)
+    })
+}
+
+/// Set the `type` of `<hh:slash>` / `<hh:backSlash>`, adding the element where a base has none and one is asked for.
+fn set_diagonal_direction(s: &str, child: &str, ty: &str) -> String {
+    if s.contains(&format!("<hh:{child} ")) {
+        return patch_border_child(s, child, |tag| set_attr(tag, "type", ty));
+    }
+    let Some(open_end) = s.find('>').filter(|_| ty != "NONE") else {
+        return s.to_string();
+    };
+    // `slash` comes first in a borderFill, `backSlash` next to it.
+    let at = match (child, s.find("<hh:slash ")) {
+        ("backSlash", Some(p)) => s[p..].find("/>").map_or(open_end + 1, |rel| p + rel + 2),
+        _ => open_end + 1,
+    };
+    format!(
+        "{}<hh:{child} type=\"{ty}\" Crooked=\"0\" isCounter=\"0\"/>{}",
+        &s[..at],
+        &s[at..]
+    )
+}
+
+fn patch_border_child(s: &str, child: &str, patch: impl Fn(&str) -> String) -> String {
     let open = format!("<hh:{child}");
     let Some(p) = s.find(&open) else {
         return s.to_string();
@@ -807,11 +878,7 @@ fn set_border_child(s: &str, child: &str, ty: &str, width: &str, color: &str) ->
         return s.to_string();
     };
     let end = p + rel + 2;
-    let mut tag = s[p..end].to_string();
-    tag = set_attr(&tag, "type", ty);
-    tag = set_attr(&tag, "width", width);
-    tag = set_attr(&tag, "color", color);
-    format!("{}{}{}", &s[..p], tag, &s[end..])
+    format!("{}{}{}", &s[..p], patch(&s[p..end]), &s[end..])
 }
 
 fn element<'a>(s: &'a str, open: &str, close: &str) -> Option<&'a str> {
@@ -2054,6 +2121,49 @@ mod tests {
         let d = parse_border_fill(bf).diagonal.expect("diagonal present");
         assert_eq!(d.kind, DiagonalKind::Slash);
         assert_eq!(d.color, Color::from_hex("#FF0000").unwrap());
+    }
+
+    /// A diagonal written into a borderFill reads back the same, extra rays included — and a fill made from that one
+    /// for a cell without a diagonal does not get it.
+    #[test]
+    fn a_diagonal_is_written_for_its_own_cell_only() {
+        let edges = r##"<hh:leftBorder type="NONE" width="0.1 mm" color="#000000"/><hh:rightBorder type="NONE" width="0.1 mm" color="#000000"/><hh:topBorder type="NONE" width="0.1 mm" color="#000000"/><hh:bottomBorder type="NONE" width="0.1 mm" color="#000000"/>"##;
+        let bare = format!(r##"<hh:borderFill id="1" threeD="0">{edges}</hh:borderFill>"##);
+        let full = format!(
+            r##"<hh:borderFill id="1" threeD="0"><hh:slash type="NONE" Crooked="0" isCounter="0"/><hh:backSlash type="NONE" Crooked="0" isCounter="0"/>{edges}<hh:diagonal type="SOLID" width="0.1 mm" color="#000000"/><hc:fillBrush><hc:winBrush faceColor="#D8D8D8" hatchColor="#999999" alpha="0"/></hc:fillBrush></hh:borderFill>"##
+        );
+        for base in [&bare, &full] {
+            for (kind, rays) in [
+                (DiagonalKind::Slash, [2, 0]),
+                (DiagonalKind::BackSlash, [0, 2]),
+                (DiagonalKind::BackSlash, [0, 3]),
+                (DiagonalKind::Cross, [7, 6]),
+            ] {
+                let want = CellDiagonal {
+                    kind,
+                    rays,
+                    color: Color::from_hex("#41C7F4").unwrap(),
+                    width_px: 2.3,
+                };
+                let made = synthesize_border_fill_full(base, 9, &[None; 4], Some(&want), None);
+                assert_eq!(parse_border_fill(&made).diagonal, Some(want), "{made}");
+                let order: Vec<usize> = [
+                    "<hh:slash",
+                    "<hh:backSlash",
+                    "<hh:leftBorder",
+                    "<hh:diagonal",
+                ]
+                .iter()
+                .filter_map(|t| made.find(t))
+                .collect();
+                assert!(order.is_sorted(), "OWPML child order: {made}");
+
+                let other = synthesize_border_fill_full(&made, 10, &[None; 4], None, None);
+                assert_eq!(parse_border_fill(&other).diagonal, None, "{other}");
+            }
+        }
+        let same = synthesize_border_fill_full(&full, 1, &[None; 4], None, None);
+        assert_eq!(same, full, "a fill without a diagonal is left as it was");
     }
 
     /// Batch D (#196): a charPr's `<hh:fontRef hangul>` resolves to the Hangul fontface's face name,

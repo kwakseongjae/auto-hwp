@@ -555,6 +555,7 @@ fn parse_border_fill(bytes: &[u8], record: &Record) -> Result<BorderFillDef> {
     }
     let diagonal = diagonal_kind(attr, diagonal_style).map(|kind| CellDiagonal {
         kind,
+        rays: [((attr >> 2) & 7) as u8, ((attr >> 5) & 7) as u8],
         color: opaque_bgr(diagonal_color),
         width_px: border_width_px(diagonal_width),
     });
@@ -3740,11 +3741,13 @@ fn nondefault_shade(value: u32) -> Option<Color> {
         .then_some(color)
 }
 
+/// The binary line code of an edge. 2 is the dotted line and 3 the dashed one — the order of the OWPML tokens, and
+/// what Hangul writes for each code when it saves the same document as `.hwpx`.
 fn border_line_style(value: u8) -> Option<LineStyle> {
     Some(match value {
         0 => LineStyle::None,
-        2 | 4 | 5 | 6 => LineStyle::Dashed,
-        3 | 7 => LineStyle::Dotted,
+        3..=6 => LineStyle::Dashed,
+        2 | 7 => LineStyle::Dotted,
         8..=11 => LineStyle::Double,
         1 | 12..=16 => LineStyle::Solid,
         _ => return None,

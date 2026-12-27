@@ -718,7 +718,7 @@ impl<'a> Lifter<'a> {
         for (i, b) in bf.borders.iter().enumerate().take(4) {
             out[i] = Some(CellEdge {
                 color: opaque(lift_text_color(b.color)),
-                style: lift_line_style(b.line_type),
+                style: lift_line_style(b.line_type, self.from_hwpx),
                 width_px: border_width_to_px(b.width),
             });
         }
@@ -744,6 +744,7 @@ impl<'a> Lifter<'a> {
         // hairline so a requested-but-zero-width diagonal still draws.
         Some(CellDiagonal {
             kind,
+            rays: [((bf.attr >> 2) & 7) as u8, ((bf.attr >> 5) & 7) as u8],
             color: opaque(lift_text_color(d.color)),
             width_px: border_width_to_px(d.width),
         })
@@ -1355,10 +1356,16 @@ fn opaque(c: Color) -> Color {
 /// renderer skips that edge); dash/long-dash → Dashed; dot/circle → Dotted; the double/triple family
 /// → Double; everything else (3D, wave, dash-dot variants) collapses to Solid (we don't draw those
 /// special strokes yet — a solid line is a faithful-enough stand-in vs dropping the edge).
-fn lift_line_style(lt: rhwp::model::style::BorderLineType) -> LineStyle {
+///
+/// rhwp names the binary codes 2 and 3 the wrong way round: 2 is the dotted line and 3 the dashed one (Hangul writes
+/// `DOT` and `DASH` for them when it saves the same document as `.hwpx`). Its HWPX reader goes by the token's name, so
+/// only a `.hwp` needs the two swapped back.
+fn lift_line_style(lt: rhwp::model::style::BorderLineType, from_hwpx: bool) -> LineStyle {
     use rhwp::model::style::BorderLineType as B;
     match lt {
         B::None => LineStyle::None,
+        B::Dash if !from_hwpx => LineStyle::Dotted,
+        B::Dot if !from_hwpx => LineStyle::Dashed,
         B::Dash | B::LongDash => LineStyle::Dashed,
         B::Dot | B::Circle => LineStyle::Dotted,
         B::Double | B::ThinThickDouble | B::ThickThinDouble | B::ThinThickThinTriple => {
@@ -1917,6 +1924,16 @@ mod tests {
             Some(DiagonalKind::Cross),
             "both set → Cross (X)"
         );
+    }
+
+    #[test]
+    fn a_hwp_line_code_two_is_dotted_and_three_dashed() {
+        use rhwp::model::style::BorderLineType as B;
+        // rhwp reads the binary codes 2 / 3 as `Dash` / `Dot`, and the HWPX tokens DASH / DOT as named.
+        assert_eq!(lift_line_style(B::Dash, false), LineStyle::Dotted);
+        assert_eq!(lift_line_style(B::Dot, false), LineStyle::Dashed);
+        assert_eq!(lift_line_style(B::Dash, true), LineStyle::Dashed);
+        assert_eq!(lift_line_style(B::Dot, true), LineStyle::Dotted);
     }
 
     #[test]

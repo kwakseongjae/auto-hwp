@@ -1874,6 +1874,10 @@ pub enum LineStyle {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CellDiagonal {
     pub kind: DiagonalKind,
+    /// The rays each direction draws, `[slash, backslash]`, as the file's 3-bit codes: 0 = none, 2 = the one
+    /// corner-to-corner line, 3 / 6 / 7 = that line with more rays. Only `kind` is drawn; the codes are kept so a
+    /// file written from this one says what the original did.
+    pub rays: [u8; 2],
     pub color: crate::types::Color,
     /// Stroke width in device px (f64 — same hairline rationale as [`CellEdge::width_px`]).
     pub width_px: f64,
@@ -1886,6 +1890,17 @@ pub enum DiagonalKind {
     Slash,
     BackSlash,
     Cross,
+}
+
+impl DiagonalKind {
+    /// [`CellDiagonal::rays`] of the plain line(s) of this kind.
+    pub fn rays(self) -> [u8; 2] {
+        match self {
+            DiagonalKind::Slash => [2, 0],
+            DiagonalKind::BackSlash => [0, 2],
+            DiagonalKind::Cross => [2, 2],
+        }
+    }
 }
 
 /// How content is distributed across a column zone.

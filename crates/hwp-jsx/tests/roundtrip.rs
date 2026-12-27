@@ -176,6 +176,7 @@ fn t1c_per_edge_borders_and_diagonal_roundtrip() {
         ],
         diagonal: Some(CellDiagonal {
             kind: DiagonalKind::Slash,
+            rays: DiagonalKind::Slash.rays(),
             color: red,
             width_px: 1.0,
         }),

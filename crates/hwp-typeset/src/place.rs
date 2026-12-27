@@ -11312,6 +11312,7 @@ mod tests {
             [None; 4],
             Some(CellDiagonal {
                 kind: DiagonalKind::BackSlash,
+                rays: DiagonalKind::BackSlash.rays(),
                 color: red,
                 width_px: 1.0,
             }),
@@ -11347,6 +11348,7 @@ mod tests {
                 [None; 4],
                 Some(CellDiagonal {
                     kind,
+                    rays: kind.rays(),
                     color: red,
                     width_px: 1.0,
                 }),
@@ -11385,6 +11387,7 @@ mod tests {
             [None; 4],
             Some(CellDiagonal {
                 kind: DiagonalKind::Cross,
+                rays: DiagonalKind::Cross.rays(),
                 color: red,
                 width_px: 1.0,
             }),

@@ -784,6 +784,7 @@ fn build_synth_plan(
             next_bf_id,
             &[Some(DEFAULT_TABLE_EDGE); 4],
             None,
+            None,
         );
         let id = match synth::existing_equivalent_id(
             header0,
@@ -810,8 +811,13 @@ fn build_synth_plan(
         if let Some(base) = base {
             let mut next_id = next_bf_id;
             for (key, spec) in specs {
-                let frag =
-                    synth::synthesize_border_fill_full(&base, next_id, &spec.borders, spec.shade);
+                let frag = synth::synthesize_border_fill_full(
+                    &base,
+                    next_id,
+                    &spec.borders,
+                    spec.diagonal.as_ref(),
+                    spec.shade,
+                );
                 // Dedup (#003): reuse an existing pool borderFill identical modulo id.
                 if let Some(existing) = synth::existing_equivalent_id(
                     header0,
@@ -837,21 +843,27 @@ fn build_synth_plan(
     plan
 }
 
-/// A distinct borderFill the emitted content needs: real per-edge borders + optional background.
+/// A distinct borderFill the emitted content needs: real per-edge borders + optional diagonal and background.
 #[derive(Clone)]
 struct BfSpec {
     borders: [Option<CellEdge>; 4],
+    diagonal: Option<CellDiagonal>,
     shade: Option<Color>,
 }
 
-/// The spec for a cell/table's border+fill combination, or `None` when it carries neither
+/// The spec for a cell/table's border+diagonal+fill combination, or `None` when it carries none of them
 /// (→ the emitter references the document's default table borderFill, the pre-F2 behavior).
-fn bf_spec(borders: &[Option<CellEdge>; 4], shade: Option<Color>) -> Option<BfSpec> {
-    if borders.iter().all(Option::is_none) && shade.is_none() {
+fn bf_spec(
+    borders: &[Option<CellEdge>; 4],
+    diagonal: Option<CellDiagonal>,
+    shade: Option<Color>,
+) -> Option<BfSpec> {
+    if borders.iter().all(Option::is_none) && diagonal.is_none() && shade.is_none() {
         return None;
     }
     Some(BfSpec {
         borders: *borders,
+        diagonal,
         shade,
     })
 }
@@ -866,7 +878,7 @@ fn cell_bf_spec(cell: &Cell) -> Option<BfSpec> {
             edge.style = LineStyle::None;
         }
     }
-    bf_spec(&borders, cell.shade_color)
+    bf_spec(&borders, cell.diagonal, cell.shade_color)
 }
 
 /// Canonical, deterministic key for a [`BfSpec`] — computed from the SAME OWPML tokens the
@@ -884,11 +896,20 @@ fn bf_key(spec: &BfSpec) -> String {
         }
     };
     format!(
-        "L={}|R={}|T={}|B={}|F={}",
+        "L={}|R={}|T={}|B={}|D={}|F={}",
         edge(&spec.borders[0]),
         edge(&spec.borders[1]),
         edge(&spec.borders[2]),
         edge(&spec.borders[3]),
+        spec.diagonal.map_or_else(
+            || "-".to_string(),
+            |d| format!(
+                "{:?}:{}:{}",
+                d.rays,
+                synth::border_width_token(d.width_px),
+                d.color.to_hex()
+            )
+        ),
         spec.shade
             .map(|c| c.to_hex())
             .unwrap_or_else(|| "-".to_string())
@@ -903,7 +924,7 @@ fn collect_bf_specs(doc: &SemanticDoc) -> BTreeMap<String, BfSpec> {
         for b in blocks {
             match b {
                 Block::Table(t) => {
-                    if let Some(spec) = bf_spec(&t.borders, None) {
+                    if let Some(spec) = bf_spec(&t.borders, None, None) {
                         out.insert(bf_key(&spec), spec);
                     }
                     for c in t.cells.iter().filter(|c| c.active) {
@@ -2351,7 +2372,7 @@ fn build_table_patch(
         row_heights: t.row_heights.clone(),
         padding: t.padding,
         outer_margin: emit_outer_margin(t),
-        bf_key: bf_spec(&t.borders, None).map(|s| bf_key(&s)),
+        bf_key: bf_spec(&t.borders, None, None).map(|s| bf_key(&s)),
         page_break: false, // in-place re-emit stays inside the original wrapper <hp:p>
         fixed_row_heights: t.fixed_row_heights,
         header_off: table_emit_props(t).1,
@@ -3902,7 +3923,7 @@ fn project_block(b: &Block) -> EmitBlock {
             row_heights: t.row_heights.clone(),
             padding: t.padding,
             outer_margin: emit_outer_margin(t),
-            bf_key: bf_spec(&t.borders, None).map(|s| bf_key(&s)),
+            bf_key: bf_spec(&t.borders, None, None).map(|s| bf_key(&s)),
             page_break: false, // set by emit_blocks when an elided anchor carried a break
             fixed_row_heights: t.fixed_row_heights,
             header_off: table_emit_props(t).1,
