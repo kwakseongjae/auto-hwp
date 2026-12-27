@@ -3352,7 +3352,8 @@ mod tests {
         };
         // Line widths in pt: the box 0.04 em, the tick 0.07 em, each stroke of the cross 0.06 em.
         let widths = |pdf: &str| {
-            ["0.4 w", "0.7 w", "0.6 w"].map(|w| pdf.lines().filter(|l| l.trim() == w).count())
+            let words: Vec<&str> = pdf.split_whitespace().collect();
+            ["0.4", "0.7", "0.6"].map(|w| words.windows(2).filter(|p| *p == [w, "w"]).count())
         };
         assert_eq!(widths(&content('☐')), [1, 0, 0]);
         assert_eq!(widths(&content('☑')), [1, 1, 0]);

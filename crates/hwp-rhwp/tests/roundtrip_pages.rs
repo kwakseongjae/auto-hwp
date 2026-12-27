@@ -56,6 +56,18 @@ fn page_counts(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> (usize, us
     (naive, placed)
 }
 
+/// The reopened file laid out without the spacing of its table lines (`Table::in_host_line`): the rhwp lift does not
+/// carry that spacing (the strict HWP5 parser owns it), so only then do its page counts compare with the lift's.
+fn page_counts_as_lifted(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> (usize, usize) {
+    let mut doc = doc.clone();
+    for block in doc.sections.iter_mut().flat_map(|s| &mut s.blocks) {
+        if let Block::Table(t) = block {
+            t.in_host_line = false;
+        }
+    }
+    page_counts(&doc, fonts)
+}
+
 fn roundtrip_preserves_pages(name: &str) {
     let path = format!("{}/../../benchmarks/{name}", env!("CARGO_MANIFEST_DIR"));
     let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("read {path}: {e}"));
@@ -246,7 +258,7 @@ fn converted_hwpx_keeps_table_captions() {
         let reopened = reopen_hwpx(&hwpx);
         assert_eq!(captions(&reopened), before, "{rel}: 다시 연 캡션");
         assert_eq!(
-            page_counts(&reopened, &fonts),
+            page_counts_as_lifted(&reopened, &fonts),
             page_counts(&orig, &fonts),
             "{rel}: 쪽 수"
         );
@@ -463,7 +475,7 @@ fn converted_hwpx_keeps_rows_grown_for_stored_lines() {
         let reopened = reopen_hwpx(&hwpx);
         if pages {
             assert_eq!(
-                page_counts(&reopened, &fonts),
+                page_counts_as_lifted(&reopened, &fonts),
                 page_counts(&orig, &fonts),
                 "{rel}: 쪽 수"
             );

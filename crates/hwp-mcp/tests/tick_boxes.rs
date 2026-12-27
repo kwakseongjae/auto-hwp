@@ -93,12 +93,30 @@ fn form() -> Vec<u8> {
         (HEAD, header.as_str()),
         ("Contents/section0.xml", section.as_str()),
     ] {
-        let stored: zip::write::FileOptions<()> =
-            zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        let stored: zip::write::FileOptions<()> = zip::write::FileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored)
+            .last_modified_time(zip::DateTime::default());
         out.start_file(name, stored).unwrap();
         out.write_all(body.as_bytes()).unwrap();
     }
     out.finish().unwrap().into_inner()
+}
+
+/// `apps/hwp-lab/e2e/tick-box.spec.ts` opens this form in a browser. `UPDATE_FIXTURES=1` writes it again.
+#[test]
+fn the_browser_check_opens_this_form() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/tick-boxes.hwpx"
+    );
+    if std::env::var_os("UPDATE_FIXTURES").is_some() {
+        std::fs::write(path, form()).expect("write the fixture");
+    }
+    let kept = std::fs::read(path).expect("the fixture");
+    assert!(
+        kept == form(),
+        "UPDATE_FIXTURES=1 cargo test -p hwp-mcp --test tick_boxes"
+    );
 }
 
 fn open(bytes: &[u8]) -> Session {
