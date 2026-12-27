@@ -344,8 +344,8 @@ struct ImageItem {
     media_type: String,
 }
 
-/// Collect the distinct embedded images actually referenced by `Inline::Image` across all sections
-/// and table cells, paired with their `SemanticDoc::bin_data` bytes → the BinData parts to emit +
+/// Collect the distinct embedded images actually referenced by `Inline::Image` or a cell's picture fill across all
+/// sections and table cells, paired with their `SemanticDoc::bin_data` bytes → the BinData parts to emit +
 /// manifest items. Empty for HWPX-in (no `bin_data`) and for the v1 text/table lift.
 fn collect_image_items(doc: &SemanticDoc) -> Vec<ImageItem> {
     fn shape_images(s: &ShapeRef, used: &mut std::collections::BTreeSet<String>) {
@@ -377,6 +377,7 @@ fn collect_image_items(doc: &SemanticDoc) -> Vec<ImageItem> {
                 }
                 Block::Table(t) => {
                     for c in &t.cells {
+                        used.extend(c.fill_image.as_ref().map(|im| im.bin_ref.clone()));
                         walk(&c.blocks, used);
                     }
                     // #543 — 표 캡션 문단도 내보낸다.
@@ -805,6 +806,7 @@ fn build_synth_plan(
             &[Some(DEFAULT_TABLE_EDGE); 4],
             None,
             None,
+            None,
         );
         let id = match synth::existing_equivalent_id(
             header0,
@@ -837,6 +839,7 @@ fn build_synth_plan(
                     &spec.borders,
                     spec.diagonal.as_ref(),
                     spec.shade,
+                    spec.image.as_deref(),
                 );
                 // Dedup (#003): reuse an existing pool borderFill identical modulo id.
                 if let Some(existing) = synth::existing_equivalent_id(
@@ -863,12 +866,14 @@ fn build_synth_plan(
     plan
 }
 
-/// A distinct borderFill the emitted content needs: real per-edge borders + optional diagonal and background.
+/// A distinct borderFill the emitted content needs: real per-edge borders + optional diagonal, background and picture.
 #[derive(Clone)]
 struct BfSpec {
     borders: [Option<CellEdge>; 4],
     diagonal: Option<CellDiagonal>,
     shade: Option<Color>,
+    /// The `<hc:imgBrush>` of a cell filled with a picture ([`Cell::fill_image`]).
+    image: Option<String>,
 }
 
 /// The spec for a cell/table's border+diagonal+fill combination, or `None` when it carries none of them
@@ -885,6 +890,7 @@ fn bf_spec(
         borders: *borders,
         diagonal,
         shade,
+        image: None,
     })
 }
 
@@ -897,6 +903,18 @@ fn cell_bf_spec(cell: &Cell) -> Option<BfSpec> {
         for edge in borders.iter_mut().flatten() {
             edge.style = LineStyle::None;
         }
+    }
+    let image = cell
+        .fill_image
+        .as_ref()
+        .and_then(|im| im.source_xml.clone());
+    if image.is_some() {
+        return Some(BfSpec {
+            borders,
+            diagonal: cell.diagonal,
+            shade: cell.shade_color,
+            image,
+        });
     }
     bf_spec(&borders, cell.diagonal, cell.shade_color)
 }
@@ -916,7 +934,7 @@ fn bf_key(spec: &BfSpec) -> String {
         }
     };
     format!(
-        "L={}|R={}|T={}|B={}|D={}|F={}",
+        "L={}|R={}|T={}|B={}|D={}|F={}|I={}",
         edge(&spec.borders[0]),
         edge(&spec.borders[1]),
         edge(&spec.borders[2]),
@@ -932,7 +950,8 @@ fn bf_key(spec: &BfSpec) -> String {
         ),
         spec.shade
             .map(|c| c.to_hex())
-            .unwrap_or_else(|| "-".to_string())
+            .unwrap_or_else(|| "-".to_string()),
+        spec.image.as_deref().unwrap_or("-")
     )
 }
 

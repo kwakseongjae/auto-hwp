@@ -273,6 +273,7 @@ pub fn parse_border_fill(elem: &str) -> BorderFillDef {
     }
     def.shade = parse_fill_shade(elem);
     def.diagonal = parse_diagonal(elem);
+    def.image = parse_fill_image(elem);
     def
 }
 
@@ -314,6 +315,13 @@ fn parse_fill_shade(elem: &str) -> Option<Color> {
         return None;
     }
     Some(Color { a: 255, ..c })
+}
+
+/// The picture fill of a borderFill: its `binaryItemIDRef` and the whole `<hc:imgBrush>` element.
+fn parse_fill_image(elem: &str) -> Option<(String, String)> {
+    let brush = element(elem, "<hc:imgBrush", "</hc:imgBrush>")?;
+    let bin_ref = first_attr(brush, "binaryItemIDRef").filter(|r| !r.is_empty())?;
+    Some((bin_ref.to_string(), brush.to_string()))
 }
 
 /// The cell diagonal from the `<hh:slash>` / `<hh:backSlash>` directions + the `<hh:diagonal>` line
@@ -704,7 +712,7 @@ pub fn border_fill_by_id(header: &str, id: &str) -> Option<String> {
 /// Synthesize a shaded `<hh:borderFill>` by cloning `base` (a bordered cell fill) and inserting a
 /// `<hc:fillBrush>` with the requested face color — so a cell can have both borders and a background.
 pub fn synthesize_border_fill(base: &str, new_id: u64, shade: Color) -> String {
-    synthesize_border_fill_full(base, new_id, &[None; 4], None, Some(shade))
+    synthesize_border_fill_full(base, new_id, &[None; 4], None, Some(shade), None)
 }
 
 /// OWPML border `type` token for a renderable [`LineStyle`] — the inverse of the .hwp lift's
@@ -768,6 +776,7 @@ pub fn synthesize_border_fill_full(
     edges: &[Option<CellEdge>; 4],
     diagonal: Option<&CellDiagonal>,
     shade: Option<Color>,
+    image: Option<&str>,
 ) -> String {
     let mut s = set_attr(base, "id", &new_id.to_string());
     // The base is some other cell's fill: its own diagonal must not come along.
@@ -805,10 +814,16 @@ pub fn synthesize_border_fill_full(
             &e.color.to_hex(),
         );
     }
-    if let Some(shade) = shade {
+    if shade.is_some() || image.is_some() {
+        let color = shade.map_or_else(String::new, |shade| {
+            format!(
+                "<hc:winBrush faceColor=\"{}\" hatchColor=\"#FF000000\" alpha=\"0\"/>",
+                shade.to_hex()
+            )
+        });
         let brush = format!(
-            "<hc:fillBrush><hc:winBrush faceColor=\"{}\" hatchColor=\"#FF000000\" alpha=\"0\"/></hc:fillBrush>",
-            shade.to_hex()
+            "<hc:fillBrush>{color}{}</hc:fillBrush>",
+            image.unwrap_or_default()
         );
         // Replace an existing fillBrush (never emit two), else insert before the close tag.
         if let (Some(a), Some(b)) = (s.find("<hc:fillBrush"), s.find("</hc:fillBrush>")) {
@@ -2145,7 +2160,8 @@ mod tests {
                     color: Color::from_hex("#41C7F4").unwrap(),
                     width_px: 2.3,
                 };
-                let made = synthesize_border_fill_full(base, 9, &[None; 4], Some(&want), None);
+                let made =
+                    synthesize_border_fill_full(base, 9, &[None; 4], Some(&want), None, None);
                 assert_eq!(parse_border_fill(&made).diagonal, Some(want), "{made}");
                 let order: Vec<usize> = [
                     "<hh:slash",
@@ -2158,11 +2174,11 @@ mod tests {
                 .collect();
                 assert!(order.is_sorted(), "OWPML child order: {made}");
 
-                let other = synthesize_border_fill_full(&made, 10, &[None; 4], None, None);
+                let other = synthesize_border_fill_full(&made, 10, &[None; 4], None, None, None);
                 assert_eq!(parse_border_fill(&other).diagonal, None, "{other}");
             }
         }
-        let same = synthesize_border_fill_full(&full, 1, &[None; 4], None, None);
+        let same = synthesize_border_fill_full(&full, 1, &[None; 4], None, None, None);
         assert_eq!(same, full, "a fill without a diagonal is left as it was");
     }
 

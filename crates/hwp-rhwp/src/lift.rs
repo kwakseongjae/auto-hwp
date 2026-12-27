@@ -878,11 +878,9 @@ impl<'a> Lifter<'a> {
             .as_ref()?;
         let bin_ref = self.register_bin(image.bin_data_id)?;
         Some(ImageRef {
+            source_xml: Some(shape_markup::image_brush(image, &bin_ref)),
             bin_ref,
-            width: 0,
-            height: 0,
-            treat_as_char: true,
-            source_xml: None,
+            ..Default::default()
         })
     }
 }

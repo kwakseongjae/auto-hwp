@@ -639,6 +639,7 @@ fn parse_border_fill(bytes: &[u8], record: &Record) -> Result<BorderFillDef> {
         shade,
         diagonal,
         has_border,
+        image: None,
     })
 }
 

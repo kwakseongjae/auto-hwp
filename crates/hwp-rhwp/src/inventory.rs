@@ -79,6 +79,12 @@ fn paragraphs(paras: &[Paragraph], doc: &Document, counts: &mut Counts) {
             Control::Table(t) => {
                 one(counts, "표");
                 for cell in &t.cells {
+                    let fill = usize::from(cell.border_fill_id)
+                        .checked_sub(1)
+                        .and_then(|i| doc.doc_info.border_fills.get(i));
+                    if fill.is_some_and(|f| f.fill.image.is_some()) {
+                        one(counts, "셀 배경 그림");
+                    }
                     paragraphs(&cell.paragraphs, doc, counts);
                 }
                 if let Some(caption) = &t.caption {

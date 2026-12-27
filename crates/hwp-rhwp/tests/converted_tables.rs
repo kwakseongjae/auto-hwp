@@ -94,6 +94,44 @@ fn a_converted_table_says_what_the_original_did() {
     assert!(titles > 0 && squares > 0 && flows > 0 && whole > 0);
 }
 
+/// A cell filled with a picture keeps it, with how it is laid out in the cell, and its bytes.
+#[test]
+fn a_converted_cell_keeps_the_picture_it_is_filled_with() {
+    let brush = r#"<hc:imgBrush mode="ZOOM"><hc:img binaryItemIDRef="fill7" bright="0" contrast="0" effect="REAL_PIC" alpha="0"/></hc:imgBrush>"#;
+    let mut doc = lift("benchmarks/benchmark1.hwp");
+    let table = doc.sections[0]
+        .blocks
+        .iter_mut()
+        .find_map(|b| match b {
+            Block::Table(t) if t.cells.len() > 1 => Some(t),
+            _ => None,
+        })
+        .expect("a table");
+    table.cells[0].fill_image = Some(ImageRef {
+        bin_ref: "fill7".into(),
+        source_xml: Some(brush.into()),
+        ..Default::default()
+    });
+    doc.bin_data.push(BinData {
+        bin_ref: "fill7".into(),
+        bytes: b"\x89PNG".to_vec(),
+        kind: "png".into(),
+    });
+    let reopened = reopen(&doc);
+    let filled: Vec<&ImageRef> = tables(&reopened)
+        .into_iter()
+        .flat_map(|t| &t.cells)
+        .filter_map(|c| c.fill_image.as_ref())
+        .collect();
+    assert_eq!(filled.len(), 1, "that cell only");
+    assert_eq!(filled[0].bin_ref, "fill7");
+    assert_eq!(filled[0].source_xml.as_deref(), Some(brush));
+    assert!(reopened
+        .bin_data
+        .iter()
+        .any(|b| b.bin_ref == "fill7" && b.bytes == b"\x89PNG"));
+}
+
 /// A table beside text, or two tables of one paragraph, share one `<hp:p>` after conversion too.
 #[test]
 fn a_table_stays_in_the_paragraph_it_shares() {

@@ -11,7 +11,7 @@ use rhwp::model::shape::{
     CommonObjAttr, DrawingObjAttr, HorzAlign, HorzRelTo, ShapeComponentAttr, ShapeObject,
     TextBox as RTextBox, TextFlow, TextWrap, VertAlign, VertRelTo,
 };
-use rhwp::model::style::{Fill, FillType};
+use rhwp::model::style::{Fill, FillType, ImageFill};
 use rhwp::model::table::VerticalAlign;
 
 /// Lift `shape` with its text box and members. `body` lifts the paragraphs of a text box and `picture` registers a
@@ -504,6 +504,38 @@ fn fill_brush(out: &mut String, fill: &Fill) {
     }
 }
 
+/// The `<hc:imgBrush>` of a cell filled with a picture.
+pub(crate) fn image_brush(fill: &ImageFill, bin_ref: &str) -> String {
+    use rhwp::model::style::ImageFillMode as M;
+    let mode = match fill.fill_mode {
+        M::TileAll => "TILE",
+        M::TileHorzTop => "TILE_HORZ_TOP",
+        M::TileHorzBottom => "TILE_HORZ_BOTTOM",
+        M::TileVertLeft => "TILE_VERT_LEFT",
+        M::TileVertRight => "TILE_VERT_RIGHT",
+        M::FitToSize | M::Total => "TOTAL",
+        M::Center => "CENTER",
+        M::CenterTop => "CENTER_TOP",
+        M::CenterBottom => "CENTER_BOTTOM",
+        M::LeftCenter => "LEFT_CENTER",
+        M::LeftTop => "LEFT_TOP",
+        M::LeftBottom => "LEFT_BOTTOM",
+        M::RightCenter => "RIGHT_CENTER",
+        M::RightTop => "RIGHT_TOP",
+        M::RightBottom => "RIGHT_BOTTOM",
+        M::None => "ZOOM",
+    };
+    let effect = match fill.effect {
+        1 => "GRAY_SCALE",
+        2 => "BLACK_WHITE",
+        _ => "REAL_PIC",
+    };
+    format!(
+        "<hc:imgBrush mode=\"{mode}\"><hc:img binaryItemIDRef=\"{bin_ref}\" bright=\"{}\" contrast=\"{}\" effect=\"{effect}\" alpha=\"0\"/></hc:imgBrush>",
+        fill.brightness, fill.contrast
+    )
+}
+
 fn shadow(out: &mut String, d: &DrawingObjAttr) {
     let kind = match d.shadow_type {
         1 => "LEFT_TOP",
@@ -648,5 +680,32 @@ pub(crate) fn horz_align(h: HorzAlign) -> &'static str {
         HorzAlign::Right => "RIGHT",
         HorzAlign::Inside => "INSIDE",
         HorzAlign::Outside => "OUTSIDE",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The codes and the tokens Hangul writes for them, from files saved in both formats.
+    #[test]
+    fn a_picture_fill_keeps_how_it_is_laid_out() {
+        let brush = |fill_mode| {
+            let fill = ImageFill {
+                fill_mode,
+                bin_data_id: 1,
+                ..Default::default()
+            };
+            image_brush(&fill, "image1")
+        };
+        use rhwp::model::style::ImageFillMode as M;
+        for (mode, token) in [(M::FitToSize, "TOTAL"), (M::None, "ZOOM")] {
+            assert_eq!(
+                brush(mode),
+                format!(
+                    r#"<hc:imgBrush mode="{token}"><hc:img binaryItemIDRef="image1" bright="0" contrast="0" effect="REAL_PIC" alpha="0"/></hc:imgBrush>"#
+                )
+            );
+        }
     }
 }

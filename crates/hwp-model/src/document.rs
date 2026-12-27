@@ -93,6 +93,8 @@ pub struct BorderFillDef {
     pub diagonal: Option<CellDiagonal>,
     /// True if ANY edge draws a visible line (a `line_type` other than 선없음).
     pub has_border: bool,
+    /// The picture the cell is filled with: its `binaryItemIDRef` and the whole `<hc:imgBrush>`.
+    pub image: Option<(String, String)>,
 }
 
 impl SemanticDoc {

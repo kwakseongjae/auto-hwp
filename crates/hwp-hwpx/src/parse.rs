@@ -139,6 +139,9 @@ fn resolve_bin_data(pkg: &Package, doc: &mut SemanticDoc) {
     let mut refs: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for sec in &doc.sections {
         collect_image_refs(&sec.blocks, &mut refs);
+        for deco in &sec.decorations {
+            collect_image_refs(&deco.blocks, &mut refs);
+        }
     }
     if refs.is_empty() {
         return;
@@ -173,7 +176,7 @@ fn resolve_bin_data(pkg: &Package, doc: &mut SemanticDoc) {
     }
 }
 
-/// Collect the `bin_ref` of every `Inline::Image` (recursing into tables + note bodies).
+/// Collect the `bin_ref` of every `Inline::Image` and cell picture fill (recursing into tables + note bodies).
 fn collect_image_refs(blocks: &[Block], out: &mut std::collections::BTreeSet<String>) {
     for b in blocks {
         match b {
@@ -192,7 +195,11 @@ fn collect_image_refs(blocks: &[Block], out: &mut std::collections::BTreeSet<Str
             }
             Block::Table(t) => {
                 for c in &t.cells {
+                    out.extend(c.fill_image.as_ref().map(|im| im.bin_ref.clone()));
                     collect_image_refs(&c.blocks, out);
+                }
+                if let Some(caption) = &t.caption {
+                    collect_image_refs(&caption.blocks, out);
                 }
             }
         }
@@ -2154,6 +2161,11 @@ pub(crate) fn parse_section(
                                 c.shade_color = bf.shade;
                                 c.has_border = bf.has_border;
                                 c.diagonal = bf.diagonal;
+                                c.fill_image = bf.image.as_ref().map(|(bin_ref, brush)| ImageRef {
+                                    bin_ref: bin_ref.clone(),
+                                    source_xml: Some(brush.clone()),
+                                    ..Default::default()
+                                });
                             }
                             if f.cur_cell_has_margin {
                                 c.padding = f.cur_cell_margin;
@@ -3946,8 +3958,8 @@ pub(crate) mod tests {
             BorderFillDef {
                 borders: [Some(edge); 4],
                 shade: Some(Color::from_hex("#D8D8D8").unwrap()),
-                diagonal: None,
                 has_border: true,
+                ..Default::default()
             },
         );
         let xml = r#"<hs:sec xmlns:hs="s" xmlns:hp="p"><hp:p><hp:run><hp:tbl rowCnt="1" colCnt="1" borderFillIDRef="2"><hp:tr><hp:tc borderFillIDRef="5"><hp:subList><hp:p><hp:run><hp:t>A</hp:t></hp:run></hp:p></hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="1000" height="500"/></hp:tc></hp:tr></hp:tbl></hp:run></hp:p></hs:sec>"#;
@@ -3980,9 +3992,7 @@ pub(crate) mod tests {
         };
         BorderFillDef {
             borders: [Some(none_edge); 4],
-            shade: None,
-            diagonal: None,
-            has_border: false,
+            ..Default::default()
         }
     }
 
@@ -4036,9 +4046,8 @@ pub(crate) mod tests {
             2u64,
             BorderFillDef {
                 borders: [Some(real_edge); 4],
-                shade: None,
-                diagonal: None,
                 has_border: true,
+                ..Default::default()
             },
         ); // genuine border
            // Cell A = borderless (bf 1), cell B = real border (bf 2) → the table is a genuine design.
