@@ -1009,6 +1009,7 @@ fn parse_para(el: &JsxElement) -> Result<Paragraph> {
         runs,
         source_line_metrics: Vec::new(),
         source_line_geometry: Vec::new(),
+        line_records: Vec::new(),
         stored_lines: Vec::new(),
         // #690 — byte ranges into the original section XML; like `Table::src_span` the project does not carry them.
         cell_source: None,
@@ -1202,6 +1203,9 @@ fn parse_table(el: &JsxElement) -> Result<Table> {
         split_over_tall_cells: false,
         repeat_first_row: false,
         title_cells_known: false,
+        flow_placement: None,
+        host_offset: None,
+        page_break: None,
         repeat_header_off: false,
         structure_edited: false,
         height_delta: 0,
@@ -1346,6 +1350,7 @@ fn parse_cell(el: &JsxElement) -> Result<Cell> {
         height_delta: 0,
         content_edited: false,
         header: false,
+        attrs: None,
         dirty: Dirty(el.attrs.contains_key("data-dirty")),
     })
 }

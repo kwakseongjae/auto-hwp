@@ -314,6 +314,7 @@ fn serialize_from_scratch(doc: &SemanticDoc) -> Result<Vec<u8>> {
         sec.provenance.raw = Some(base_section0.clone());
         sec.dirty.mark();
         bake_stored_line_rows(&mut sec.blocks);
+        drop_stale_line_records(&mut sec.blocks);
         for block in &mut sec.blocks {
             mark_block_dirty(block);
         }
@@ -1372,11 +1373,21 @@ fn patch_section_blocks(
     let mut dirty: Vec<(usize, EmitBlock)> = Vec::new();
     let mut pending_pb = false;
     let mut pending_marks = String::new(); // page-number controls of a dropped anchor paragraph (#360)
+    let mut hosted = 0; // tables already written in their paragraph
     for (bi, b) in sec.blocks.iter().enumerate() {
+        if hosted > 0 {
+            hosted -= 1;
+            continue;
+        }
         if tables_in_place.contains(&bi) {
             continue;
         }
         if !dirty_appended(b) {
+            continue;
+        }
+        if let Some((para, tables)) = host_paragraph(&sec.blocks, bi) {
+            dirty.push((bi, para));
+            hosted = tables;
             continue;
         }
         if let Block::Paragraph(p) = b {
@@ -1493,6 +1504,7 @@ fn patch_section_blocks(
                 style,
                 runs,
                 page_break,
+                ..
             } => {
                 // Resolve a named style (if any): styleIDRef + the style's default para/char refs.
                 let style_ref = style.as_deref().and_then(|n| plan.style_map.get(n));
@@ -3676,6 +3688,8 @@ struct PlacedCell {
     /// OWPML 제목 셀 as parsed ([`Cell::header`]) — written back as is for a source table
     /// ([`EmitTable::title_cells_known`]).
     header: bool,
+    /// [`Cell::attrs`].
+    attrs: Option<Box<CellAttrs>>,
 }
 
 /// One piece of a paragraph's run sequence, in document order. `Text` is a formatted text run;
@@ -3693,6 +3707,8 @@ enum RunPiece {
     /// An INLINE 그림 (a run-level `<hp:pic>` beside text). Image-ONLY paragraphs still use
     /// [`EmitBlock::Image`]; mixed hosts (issue 82) must not drop their text.
     Image(ImageRef),
+    /// A table that stands in this paragraph beside its text or another table ([`Table::host_offset`]).
+    Table(Box<EmitTable>),
     /// A foot/endnote whose body is emitted (via `emit_cell_content`) into a `<hp:subList>` inside
     /// the note ctrl — needs the emit context, so it's rendered at emit time, not pre-rendered.
     Note {
@@ -3794,13 +3810,25 @@ impl EmitCaption {
 fn table_emit_props(t: &Table) -> (bool, bool, &'static str) {
     let o = &t.props_override;
     (
-        o.treat_as_char.or(t.treat_as_char).unwrap_or(true),
+        o.treat_as_char
+            .or(t.treat_as_char)
+            .unwrap_or(t.flow_placement.is_none()),
         // A source table writes its own `repeatHeader` back (`0` stays `0`).
         o.repeat_header
             .map(|on| !on)
             .unwrap_or(t.repeat_header_off || (t.title_cells_known && !t.repeat_first_row)),
-        o.page_break.map(TablePageBreak::token).unwrap_or("CELL"),
+        o.page_break
+            .or(t.page_break)
+            .map_or("CELL", TablePageBreak::token),
     )
+}
+
+/// The `<hp:pos>` an emitted table writes: its place over the text, or — unless it goes out 글자처럼 취급 — the one a
+/// binary table has in the text flow.
+fn emit_placement(t: &Table) -> Option<TableFloat> {
+    t.float_placement
+        .clone()
+        .or_else(|| t.flow_placement.clone().filter(|_| !table_emit_props(t).0))
 }
 
 /// A dirty block ready to serialize: a paragraph, a table, or an embedded image.
@@ -3815,6 +3843,8 @@ enum EmitBlock {
         style: Option<String>,
         runs: Vec<RunPiece>,
         page_break: bool,
+        /// [`Paragraph::line_records`] — a cell paragraph's only.
+        lines: Vec<LineRecord>,
     },
     Table(Box<EmitTable>),
     /// An image, emitted as a `<hp:pic>` wrapped in its own paragraph ([`pic_xml`]). The paragraph and its
@@ -3914,6 +3944,7 @@ fn project_block(b: &Block) -> EmitBlock {
             style: p.style_name.clone(),
             runs: para_runs(p),
             page_break: p.page_break_before,
+            lines: p.line_records.clone(),
         },
         Block::Table(t) => EmitBlock::Table(Box::new(EmitTable {
             rows: t.rows.max(1),
@@ -3932,7 +3963,7 @@ fn project_block(b: &Block) -> EmitBlock {
             holder_char: t.holder_char_shape,
             holder_marks: String::new(),
             treat_as_char: table_emit_props(t).0,
-            float: t.float_placement.clone(),
+            float: emit_placement(t),
             tbl_page_break: table_emit_props(t).2,
             caption: t.caption.as_ref().map(EmitCaption::of),
         })),
@@ -3954,7 +3985,17 @@ fn emit_blocks(blocks: &[Block]) -> Vec<EmitBlock> {
     let mut out = Vec::new();
     let mut pending_pb = false;
     let mut pending_marks = String::new(); // page-number controls of a dropped anchor paragraph (#360)
+    let mut hosted = 0; // tables already written in their paragraph
     for (i, b) in blocks.iter().enumerate() {
+        if hosted > 0 {
+            hosted -= 1;
+            continue;
+        }
+        if let Some((para, tables)) = host_paragraph(blocks, i) {
+            out.push(para);
+            hosted = tables;
+            continue;
+        }
         if let Block::Paragraph(p) = b {
             if is_pure_table_anchor(p) {
                 pending_pb |= p.page_break_before;
@@ -3971,6 +4012,82 @@ fn emit_blocks(blocks: &[Block]) -> Vec<EmitBlock> {
         out.push(eb);
     }
     out
+}
+
+/// Characters of a run's text as [`Table::host_offset`] counts them: U+FFFC marks an object, not text.
+fn text_len(text: &str) -> usize {
+    text.chars().filter(|c| *c != '\u{FFFC}').count()
+}
+
+/// `text` split after its first `at` characters ([`text_len`]).
+fn split_text(text: &str, at: usize) -> (&str, &str) {
+    let mut passed = 0;
+    for (i, c) in text.char_indices() {
+        if passed == at {
+            return text.split_at(i);
+        }
+        passed += usize::from(c != '\u{FFFC}');
+    }
+    (text, "")
+}
+
+/// Paragraph `blocks[i]` with the tables that stand in it beside its text or each other ([`Table::host_offset`]), and how
+/// many blocks after it those are. `None` when it hosts no such table.
+fn host_paragraph(blocks: &[Block], i: usize) -> Option<(EmitBlock, usize)> {
+    let Block::Paragraph(p) = &blocks[i] else {
+        return None;
+    };
+    let tables: Vec<(usize, &Block)> = blocks[i + 1..]
+        .iter()
+        .map_while(|b| match b {
+            Block::Table(t) => t.host_offset.map(|at| (at, b)),
+            Block::Paragraph(_) => None,
+        })
+        .collect();
+    if tables.is_empty() {
+        return None;
+    }
+    let count = tables.len();
+    let mut tables = tables.into_iter().peekable();
+    let mut runs = Vec::new();
+    let mut passed = 0; // text characters written so far
+    let place = |b: &Block| match project_block(b) {
+        EmitBlock::Table(t) => RunPiece::Table(t),
+        _ => unreachable!("a table block projects to a table"),
+    };
+    for piece in para_runs(p) {
+        let RunPiece::Text(text, shape) = piece else {
+            runs.push(piece);
+            continue;
+        };
+        let mut rest = text.as_str();
+        while let Some((at, table)) =
+            tables.next_if(|(at, _)| *at <= passed || *at < passed + text_len(rest))
+        {
+            let (head, tail) = split_text(rest, at.saturating_sub(passed));
+            if !head.is_empty() {
+                passed += text_len(head);
+                runs.push(RunPiece::Text(head.to_string(), shape));
+            }
+            rest = tail;
+            runs.push(place(table));
+        }
+        passed += text_len(rest);
+        if !rest.is_empty() || text.is_empty() {
+            runs.push(RunPiece::Text(rest.to_string(), shape));
+        }
+    }
+    runs.extend(tables.map(|(_, table)| place(table)));
+    Some((
+        EmitBlock::Para {
+            para_shape: p.para_shape,
+            style: p.style_name.clone(),
+            runs,
+            page_break: p.page_break_before,
+            lines: Vec::new(),
+        },
+        count,
+    ))
 }
 
 impl EmitTable {
@@ -4073,6 +4190,48 @@ fn bake_stored_line_rows(blocks: &mut [Block]) {
     }
 }
 
+/// Forget the line records ([`Paragraph::line_records`]) of cells an op changed before the conversion — the text, or the
+/// width it wraps at. Runs before every block is marked dirty, like [`bake_stored_line_rows`].
+fn drop_stale_line_records(blocks: &mut [Block]) {
+    fn walk(blocks: &mut [Block], stale: bool) {
+        for b in blocks {
+            match b {
+                Block::Paragraph(p) if stale => p.line_records.clear(),
+                Block::Paragraph(_) => {}
+                Block::Table(t) => {
+                    let reflowed = stale || t.widths_reflowed() || t.geometry_edited;
+                    for c in &mut t.cells {
+                        let stale = reflowed || c.any_dirty();
+                        walk(&mut c.blocks, stale);
+                    }
+                }
+            }
+        }
+    }
+    walk(blocks, false);
+}
+
+/// The `<hp:linesegarray>` of a paragraph's line records.
+fn line_records_xml(records: &[LineRecord]) -> String {
+    let mut xml = String::from("<hp:linesegarray>");
+    for l in records {
+        xml.push_str(&format!(
+            "<hp:lineseg textpos=\"{}\" vertpos=\"{}\" vertsize=\"{}\" textheight=\"{}\" baseline=\"{}\" spacing=\"{}\" horzpos=\"{}\" horzsize=\"{}\" flags=\"{}\"/>",
+            l.text_pos,
+            l.vert_pos,
+            l.vert_size,
+            l.text_height,
+            l.baseline,
+            l.spacing,
+            l.horz_pos,
+            l.horz_size,
+            l.flags
+        ));
+    }
+    xml.push_str("</hp:linesegarray>");
+    xml
+}
+
 /// Project a table's ACTIVE cells to [`PlacedCell`]s, recursively projecting each cell's content.
 fn placed_cells(t: &Table) -> Vec<PlacedCell> {
     t.cells
@@ -4095,6 +4254,7 @@ fn placed_cells(t: &Table) -> Vec<PlacedCell> {
             // 쓰므로(`place::cell_boxes`) 화면·저장 바이트가 어긋나지 않는다.
             width: (!t.geometry_edited).then_some(cell.width).flatten(),
             header: cell.header,
+            attrs: cell.attrs.clone(),
         })
         .collect()
 }
@@ -4232,6 +4392,7 @@ fn emit_cell_content(out: &mut String, blocks: &[EmitBlock], ctx: &BodyCtx, next
                 para_shape,
                 runs,
                 page_break,
+                lines,
                 ..
             } => {
                 let pid = *next_id;
@@ -4240,6 +4401,10 @@ fn emit_cell_content(out: &mut String, blocks: &[EmitBlock], ctx: &BodyCtx, next
                 // 문단간격 drive the cell's measured height (054 round-trip stability).
                 let para_ref = (ctx.pref)(*para_shape);
                 emit_paragraph(out, pid, &para_ref, "0", runs, *page_break, ctx, next_id);
+                if !lines.is_empty() {
+                    // After the runs, before the paragraph closes.
+                    out.insert_str(out.len() - "</hp:p>".len(), &line_records_xml(lines));
+                }
             }
             EmitBlock::Table(tbl) => {
                 // A nested table lives inside a wrapping <hp:p><hp:run>…</hp:run></hp:p>.
@@ -4450,6 +4615,18 @@ fn emit_paragraph(
                     pic_xml(picid, im)
                 ));
             }
+            RunPiece::Table(table) => {
+                let tid = *next_id;
+                *next_id += 1;
+                out.push_str(&format!(
+                    "<hp:run charPrIDRef=\"{}\">",
+                    table
+                        .holder_char
+                        .map_or_else(|| ctx.plain_ref.to_string(), ctx.cref)
+                ));
+                emit_table(out, tid, table, ctx, next_id);
+                out.push_str("<hp:t></hp:t></hp:run>");
+            }
             RunPiece::Note {
                 kind,
                 number,
@@ -4614,9 +4791,17 @@ fn emit_table(out: &mut String, tid: u64, t: &EmitTable, ctx: &BodyCtx, next_id:
             // Cell padding: its OWN margins when declared (hasMargin="1"), else the table default.
             let has_margin = if cell.padding.is_some() { "1" } else { "0" };
             let [cml, cmr, cmt, cmb] = cell.padding.unwrap_or([iml, imr, imt, imb]);
+            let attrs = cell.attrs.as_deref().cloned().unwrap_or_default();
+            let (name, protect, editable) = (
+                xml_escape(&attrs.name).replace('"', "&quot;"),
+                u8::from(attrs.protect),
+                u8::from(attrs.editable),
+            );
+            let (direction, wrap, align) =
+                (attrs.text_direction, attrs.line_wrap, attrs.vert_align);
             out.push_str(&format!(
-                "<hp:tc name=\"\" header=\"{header}\" hasMargin=\"{has_margin}\" protect=\"0\" editable=\"0\" dirty=\"0\" borderFillIDRef=\"{cellbf}\">\
-<hp:subList id=\"\" textDirection=\"HORIZONTAL\" lineWrap=\"BREAK\" vertAlign=\"CENTER\" linkListIDRef=\"0\" linkListNextIDRef=\"0\" textWidth=\"0\" textHeight=\"0\" hasTextRef=\"0\" hasNumRef=\"0\">"
+                "<hp:tc name=\"{name}\" header=\"{header}\" hasMargin=\"{has_margin}\" protect=\"{protect}\" editable=\"{editable}\" dirty=\"0\" borderFillIDRef=\"{cellbf}\">\
+<hp:subList id=\"\" textDirection=\"{direction}\" lineWrap=\"{wrap}\" vertAlign=\"{align}\" linkListIDRef=\"0\" linkListNextIDRef=\"0\" textWidth=\"0\" textHeight=\"0\" hasTextRef=\"0\" hasNumRef=\"0\">"
             ));
             // The cell's full content — paragraphs AND nested tables, recursively.
             emit_cell_content(out, &cell.content, ctx, next_id);

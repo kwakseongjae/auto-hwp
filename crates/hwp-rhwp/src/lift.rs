@@ -22,7 +22,10 @@ use rhwp::model::style::{
     Alignment, Bullet as RBullet, CharShape as RCharShape, HeadType, ParaShape as RParaShape,
     UnderlineType,
 };
-use rhwp::model::table::Table as RTable;
+use rhwp::model::table::{
+    Cell as RCell, Table as RTable, TablePageBreak as RTablePageBreak, VerticalAlign,
+    CELL_FLAG_EDITABLE_IN_FORM, CELL_FLAG_PROTECT,
+};
 
 /// Parse HWP/HWPX bytes via rhwp and lift into our format-neutral `SemanticDoc`.
 pub fn parse_to_semantic(bytes: &[u8]) -> Result<SemanticDoc> {
@@ -282,9 +285,23 @@ impl<'a> Lifter<'a> {
 
         // Tables remain block-level. Renderable picture/equation/chart controls were already woven
         // into the host run above, in stable source order.
-        for ctrl in &p.controls {
+        let tables = p
+            .controls
+            .iter()
+            .filter(|c| matches!(c, Control::Table(_)))
+            .count();
+        for (index, ctrl) in p.controls.iter().enumerate() {
             match ctrl {
-                Control::Table(t) => blocks.push(Block::Table(self.lift_table(t))),
+                Control::Table(t) => {
+                    let mut table = self.lift_table(t);
+                    if tables > 1 || !text_empty {
+                        let at = positions.get(index).copied().unwrap_or(usize::MAX);
+                        let before = p.text.chars().take(at).filter(|c| *c != '\u{FFFC}');
+                        table.host_offset = Some(before.count());
+                        table.holder_char_shape = self.control_char_shape(p, &positions, index);
+                    }
+                    blocks.push(Block::Table(table));
+                }
                 Control::Form(form) => {
                     if let Some(text) = form_visible_text(form) {
                         append_form_text(blocks, text);
@@ -293,6 +310,33 @@ impl<'a> Lifter<'a> {
                 _ => {}
             }
         }
+    }
+
+    /// The char shape of control `index` of `p`: a control takes 8 UTF-16 units of the paragraph, in the gap before the
+    /// character it stands ahead of.
+    fn control_char_shape(
+        &self,
+        p: &RParagraph,
+        positions: &[usize],
+        index: usize,
+    ) -> Option<usize> {
+        let at = *positions.get(index)?;
+        let ahead = positions[..index]
+            .iter()
+            .rev()
+            .take_while(|p| **p == at)
+            .count();
+        let gap = match at.checked_sub(1) {
+            Some(prev) => p.char_offsets.get(prev)? + p.text.chars().nth(prev)?.len_utf16() as u32,
+            None => 0,
+        };
+        let unit = gap + 8 * ahead as u32;
+        let shape = p
+            .char_shapes
+            .iter()
+            .rfind(|r| r.start_pos <= unit)?
+            .char_shape_id;
+        self.char_id_to_idx.get(&shape).copied()
     }
 
     /// Lift a foot/endnote: recurse its body paragraphs (which may themselves carry tables/images/
@@ -588,7 +632,11 @@ impl<'a> Lifter<'a> {
             .map(|c| {
                 let mut blocks = Vec::new();
                 for p in &c.paragraphs {
+                    let at = blocks.len();
                     self.push_paragraph(p, &mut blocks);
+                    if let Some(Block::Paragraph(cell_para)) = blocks.get_mut(at) {
+                        cell_para.line_records = lift_line_records(p);
+                    }
                 }
                 Cell {
                     row: c.row as usize,
@@ -611,6 +659,8 @@ impl<'a> Lifter<'a> {
                         .ok()
                         .filter(|width| *width > 0),
                     stored_line_extent: stored_line_extent(c),
+                    header: c.is_header,
+                    attrs: lift_cell_attrs(c),
                     ..Default::default()
                 }
             })
@@ -676,6 +726,17 @@ impl<'a> Lifter<'a> {
             // #537 — the object height Hangul drew a 글자처럼 취급 table at.
             stored_object_height: lift_object_height(&t.common),
             float_placement: lift_table_float(&t.common),
+            flow_placement: lift_table_flow(&t.common),
+            page_break: Some(match t.page_break {
+                RTablePageBreak::None => TablePageBreak::None,
+                // Code 1 is the token `TABLE` and 2 `CELL` — what Hangul writes for them as `.hwpx`; rhwp's names
+                // say the opposite (its HWPX reader maps the tokens to the same codes).
+                RTablePageBreak::CellBreak => TablePageBreak::Table,
+                RTablePageBreak::RowBreak => TablePageBreak::Cell,
+            }),
+            // Without the 제목 셀 flags every converted table repeated its first row on each page it runs over.
+            title_cells_known: true,
+            repeat_first_row: t.repeat_header,
             provenance: Provenance {
                 source: Some(SourceFormat::Hwp5),
                 raw: None,
@@ -1434,6 +1495,17 @@ fn lift_object_height(c: &rhwp::model::shape::CommonObjAttr) -> Option<HwpUnit> 
 /// (`IN_FRONT_OF_TEXT`/`BEHIND_TEXT`) — see [`Table::float_placement`]. Other tables → `None`.
 /// Offsets are stored HWPUNIT as-is (unlike paragraph margins they are not doubled in HWP5).
 fn lift_table_float(c: &rhwp::model::shape::CommonObjAttr) -> Option<TableFloat> {
+    lift_placement(c).filter(|p| matches!(p.text_wrap.as_str(), "IN_FRONT_OF_TEXT" | "BEHIND_TEXT"))
+}
+
+/// Placement of the other non-inline tables — see [`Table::flow_placement`].
+fn lift_table_flow(c: &rhwp::model::shape::CommonObjAttr) -> Option<TableFloat> {
+    lift_placement(c)
+        .filter(|p| !matches!(p.text_wrap.as_str(), "IN_FRONT_OF_TEXT" | "BEHIND_TEXT"))
+}
+
+/// `textWrap` and `<hp:pos>` of an object that is not 글자처럼 취급.
+fn lift_placement(c: &rhwp::model::shape::CommonObjAttr) -> Option<TableFloat> {
     use rhwp::model::shape::{HorzAlign, HorzRelTo, TextWrap, VertAlign, VertRelTo};
     if c.treat_as_char {
         return None;
@@ -1441,7 +1513,10 @@ fn lift_table_float(c: &rhwp::model::shape::CommonObjAttr) -> Option<TableFloat>
     let text_wrap = match c.text_wrap {
         TextWrap::InFrontOfText => "IN_FRONT_OF_TEXT",
         TextWrap::BehindText => "BEHIND_TEXT",
-        _ => return None,
+        TextWrap::Square => "SQUARE",
+        TextWrap::Tight => "TIGHT",
+        TextWrap::Through => "THROUGH",
+        TextWrap::TopAndBottom => "TOP_AND_BOTTOM",
     };
     Some(TableFloat {
         text_wrap: text_wrap.to_string(),
@@ -1478,6 +1553,59 @@ fn lift_table_float(c: &rhwp::model::shape::CommonObjAttr) -> Option<TableFloat>
         horz_offset: c.horizontal_offset as HwpUnit,
         z_order: c.z_order,
     })
+}
+
+/// [`Paragraph::line_records`] of a paragraph whose text is all it holds: a control would take units of the paragraph
+/// that the converted one may not have.
+fn lift_line_records(p: &RParagraph) -> Vec<LineRecord> {
+    let units: usize = p.text.chars().map(char::len_utf16).sum();
+    let plain = p.controls.is_empty()
+        && p.char_count as usize == units + 1
+        && !p
+            .text
+            .chars()
+            .any(|c| (c < ' ' && c != '\n') || c == '\u{FFFC}');
+    if !plain {
+        return Vec::new();
+    }
+    p.line_segs
+        .iter()
+        .map(|l| LineRecord {
+            text_pos: l.text_start,
+            vert_pos: l.vertical_pos,
+            vert_size: l.line_height,
+            text_height: l.text_height,
+            baseline: l.baseline_distance,
+            spacing: l.line_spacing,
+            horz_pos: l.column_start,
+            horz_size: l.segment_width,
+            flags: l.tag,
+        })
+        .collect()
+}
+
+/// [`Cell::attrs`] of a decoded cell.
+fn lift_cell_attrs(c: &RCell) -> Option<Box<CellAttrs>> {
+    let flag = |bit: u16| c.list_header_width_ref & bit != 0;
+    CellAttrs {
+        name: c.field_name.clone().unwrap_or_default(),
+        protect: flag(CELL_FLAG_PROTECT),
+        editable: flag(CELL_FLAG_EDITABLE_IN_FORM),
+        text_direction: match c.text_direction {
+            0 => "HORIZONTAL",
+            1 => "VERTICAL",
+            _ => "VERTICALALL",
+        }
+        .to_string(),
+        vert_align: match c.vertical_align {
+            VerticalAlign::Top => "TOP",
+            VerticalAlign::Center => "CENTER",
+            VerticalAlign::Bottom => "BOTTOM",
+        }
+        .to_string(),
+        ..Default::default()
+    }
+    .boxed()
 }
 
 /// The 글머리표 of a paragraph shape. HWP5 keeps `확인란` in bit 5 of the head attributes and the checked mark

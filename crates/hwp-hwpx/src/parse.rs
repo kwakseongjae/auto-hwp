@@ -484,6 +484,8 @@ struct TblFrame {
     cur_cell_sz: Option<(i32, i32)>,
     /// The in-progress cell's `hasMargin="1"` flag (its `<hp:cellMargin>` is its OWN padding).
     cur_cell_has_margin: bool,
+    /// The open cell's own `<hp:subList>` was read (a later one belongs to a caption or a note in it).
+    cur_cell_text_seen: bool,
     /// The in-progress cell's `<hp:cellMargin left right top bottom>` (HWPUNIT).
     cur_cell_margin: Option<[i32; 4]>,
     /// Stored cell lineseg `vertpos` continuity. A decrease means Hancom continued this cell on a
@@ -520,6 +522,7 @@ impl TblFrame {
             cur_cell_border: None,
             cur_cell_sz: None,
             cur_cell_has_margin: false,
+            cur_cell_text_seen: false,
             cur_cell_margin: None,
             cur_cell_last_vert: None,
             cur_cell_page_segments: 0,
@@ -1410,6 +1413,30 @@ pub(crate) fn parse_section(
                         }
                     }
                     b"t" => in_t = true,
+                    b"subList"
+                        if tbls
+                            .last()
+                            .is_some_and(|f| f.cell.is_some() && !f.cur_cell_text_seen) =>
+                    {
+                        if let Some(f) = tbls.last_mut() {
+                            f.cur_cell_text_seen = true;
+                            if let Some(c) = f.cell.as_mut() {
+                                let mut attrs =
+                                    c.attrs.take().map_or_else(Default::default, |a| *a);
+                                for (value, name) in [
+                                    (&mut attrs.text_direction, &b"textDirection"[..]),
+                                    (&mut attrs.line_wrap, b"lineWrap"),
+                                    (&mut attrs.vert_align, b"vertAlign"),
+                                ] {
+                                    if let Some(v) = attr_str(&e, name) {
+                                        *value = v;
+                                    }
+                                }
+                                c.attrs = attrs.boxed();
+                            }
+                        }
+                        mark_not_simple(&mut paras);
+                    }
                     b"tbl" => {
                         // Depth counter (#014): `tbls.len()` IS the current table-nesting depth.
                         // Reject before pushing the level that would exceed the cap.
@@ -1461,7 +1488,15 @@ pub(crate) fn parse_section(
                             // OWPML 제목 셀 — the rows `repeatHeader` repeats (`Table::repeats_first_row`).
                             if let Some(c) = f.cell.as_mut() {
                                 c.header = attr_flag(&e, b"header").unwrap_or(false);
+                                c.attrs = CellAttrs {
+                                    name: attr_str(&e, b"name").unwrap_or_default(),
+                                    protect: attr_flag(&e, b"protect").unwrap_or(false),
+                                    editable: attr_flag(&e, b"editable").unwrap_or(false),
+                                    ..Default::default()
+                                }
+                                .boxed();
                             }
+                            f.cur_cell_text_seen = false;
                             f.cur_cell_sz = None;
                             f.cur_cell_margin = None;
                             f.cur_cell_last_vert = None;

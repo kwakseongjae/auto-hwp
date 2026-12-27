@@ -475,6 +475,10 @@ pub struct Paragraph {
     /// [`source_line_metrics`], this is never consulted by layout, line breaking, pagination, paint,
     /// or editing. It contains no text offset, flag bits, glyph, font, or binary provenance.
     pub source_line_geometry: Vec<SourceLineGeometry>,
+    /// EXPORT ONLY: the line records of a binary `.hwp` table-cell paragraph of plain text, written back as its
+    /// `<hp:linesegarray>` — the reopened file then breaks the cell where Hangul did ([`Paragraph::stored_lines`]).
+    /// Empty for every other paragraph.
+    pub line_records: Vec<LineRecord>,
     /// RENDER-IR ONLY (#645, never serialized): the lines Hangul stored for an HWPX **table-cell**
     /// paragraph (`<hp:lineseg>` text and box geometry), kept only when the paragraph is
     /// plain text (no control, object, tab or other inline control — so `textpos` is a character index).
@@ -519,6 +523,20 @@ pub struct StoredLine {
     pub vertical_size: HwpUnit,
     /// The stored advance after the line (`spacing`, HWPUNIT).
     pub spacing: HwpUnit,
+}
+
+/// One line of [`Paragraph::line_records`] — the fields of `<hp:lineseg>`, `text_pos` in UTF-16 units, sizes in HWPUNIT.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LineRecord {
+    pub text_pos: u32,
+    pub vert_pos: HwpUnit,
+    pub vert_size: HwpUnit,
+    pub text_height: HwpUnit,
+    pub baseline: HwpUnit,
+    pub spacing: HwpUnit,
+    pub horz_pos: HwpUnit,
+    pub horz_size: HwpUnit,
+    pub flags: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -928,6 +946,17 @@ pub struct Table {
     /// LAYOUT READS THIS (#544, `hwp_typeset::table_floats_over_text`): such a table takes no flow height
     /// and is drawn at its `<hp:pos>` against its host paragraph, whose line it leaves in place.
     pub float_placement: Option<TableFloat>,
+    /// EXPORT ONLY: `textWrap` and `<hp:pos>` of a binary `.hwp` table that stands in the text flow without being
+    /// 글자처럼 취급 (`TOP_AND_BOTTOM`, `SQUARE`, …), so the converted file anchors it to its paragraph the same way.
+    /// Layout does not read it: the reopened file's own `<hp:pos>` decides.
+    pub flow_placement: Option<TableFloat>,
+    /// EXPORT ONLY: where a binary `.hwp` table stands in its host paragraph — the block before it, or before the
+    /// other tables of that paragraph — as the count of text characters (U+FFFC excepted) ahead of it. Set when that
+    /// paragraph also has text or a second table, so the converted file keeps them in one `<hp:p>`, in order. `None` =
+    /// the table is alone in its paragraph, or the paragraph is not known.
+    pub host_offset: Option<usize>,
+    /// EXPORT ONLY: `<hp:tbl pageBreak>` of a binary `.hwp` table. `None` = `CELL`.
+    pub page_break: Option<TablePageBreak>,
     /// EXPORT (#483 `SetTableProps`): placement attributes an op set explicitly. The HWPX writer applies
     /// them to the emitted `<hp:tbl pageBreak repeatHeader>` / the table's own `<hp:pos treatAsChar>` —
     /// patched onto the original bytes for a parsed table, at emission for a synthesized or re-emitted
@@ -1844,7 +1873,44 @@ pub struct Cell {
     /// OWPML 제목 셀 (`<hp:tc header="1">`, 셀 속성 「제목 셀」) as parsed — the rows a table's
     /// `repeatHeader` repeats ([`Table::repeats_first_row`]). Re-emitted as written.
     pub header: bool,
+    /// EXPORT ONLY: what the cell says about itself beyond the fields above. `None` = the values of a new cell.
+    pub attrs: Option<Box<CellAttrs>>,
     pub dirty: Dirty,
+}
+
+/// `<hp:tc name protect editable>` and `<hp:subList textDirection lineWrap vertAlign>` (OWPML tokens) — see
+/// [`Cell::attrs`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CellAttrs {
+    /// 셀 필드 이름.
+    pub name: String,
+    pub protect: bool,
+    /// 양식 모드에서 편집 가능.
+    pub editable: bool,
+    pub text_direction: String,
+    /// `BREAK`, or `SQUEEZE` for a cell set to 「한 줄로 입력」.
+    pub line_wrap: String,
+    pub vert_align: String,
+}
+
+impl Default for CellAttrs {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            protect: false,
+            editable: false,
+            text_direction: "HORIZONTAL".to_string(),
+            line_wrap: "BREAK".to_string(),
+            vert_align: "CENTER".to_string(),
+        }
+    }
+}
+
+impl CellAttrs {
+    /// [`Cell::attrs`] of a cell with these values: `None` when they are the ones of a new cell.
+    pub fn boxed(self) -> Option<Box<Self>> {
+        (self != Self::default()).then(|| Box::new(self))
+    }
 }
 
 /// One cell edge's rendered border (a side of the box). Lifted from a borderFill `BorderLine`.
@@ -2015,6 +2081,7 @@ impl Default for Cell {
             height_delta: 0,
             content_edited: false,
             header: false,
+            attrs: None,
             dirty: Dirty::default(),
         }
     }
