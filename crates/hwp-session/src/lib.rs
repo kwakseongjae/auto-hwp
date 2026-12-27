@@ -1717,7 +1717,7 @@ pub fn tick_box_at_placed(
     let bullet = bullet(p)?;
     let caret = body_caret_rect_placed(doc, placed, fonts, page, hit.section, hit.block, 0)?;
     let mark = mark_box(p, caret.x, caret.y, caret.h);
-    inside(mark).then(|| TickBoxDto {
+    inside(mark).then_some(TickBoxDto {
         section: hit.section,
         block: hit.block,
         path: None,

@@ -138,6 +138,7 @@ fn what_is_set_in_a_cell_is_read_back_and_after_reopening() {
                 shape: 0,
                 align: word,
                 line_spacing_pct: Some(pct),
+                checked: want[line].shape.checked,
             };
             apply_intent_json(
                 &mut s,
