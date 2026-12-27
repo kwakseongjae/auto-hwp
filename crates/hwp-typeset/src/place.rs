@@ -7967,6 +7967,35 @@ mod tests {
         );
     }
 
+    /// 표와 글이 한 문단에 있으면(표 옆 · 아래에 글) 쪽은 그 문단 **앞**에서 넘어간다 — 표와 글 사이가 아니다.
+    #[test]
+    fn a_break_before_a_paragraph_with_a_table_and_text_moves_both() {
+        let mut t = n_row_table(2);
+        t.src_span = Some((200, 800));
+        let mut host = para("표 옆의 글");
+        host.page_break_before = true;
+        host.source = Some(ParaSource {
+            span: (100, 900),
+            ..Default::default()
+        });
+        let doc = doc_with_page(
+            vec![
+                Block::Paragraph(para("앞 문단")),
+                Block::Table(t),
+                Block::Paragraph(host),
+            ],
+            800_000,
+        );
+        assert_eq!(
+            crate::section_page_breaks(&doc.sections[0], &doc),
+            vec![false, true, false]
+        );
+        assert_eq!(block_pages(&doc, &ApproxFontMetrics)[0], vec![0, 1, 1]);
+        let placed = place_doc(&doc, &ApproxFontMetrics);
+        assert_eq!(placed.pages.len(), 2);
+        assert!(placed.pages[0].tables.is_empty());
+    }
+
     /// 같은 플래그라도 **.hwp lift 순서**(`[앵커, Table]`)에서는 끌어올릴 것이 없다 — 앵커가
     /// 이미 표 앞이라 제자리에서 실행해야 한다. 소스 스팬이 없으면(lift/합성) 판정은 그대로 false.
     #[test]

@@ -882,10 +882,10 @@ struct ParaAccum {
     empty_run: Option<Option<String>>,
     /// #645 — the paragraph's stored `<hp:lineseg>` (`textpos` · `horzpos` · `horzsize`), in order.
     stored_lines: Vec<StoredLine>,
-    /// #645 — an inline control character (`<hp:tab/>` · `<hp:fwSpace/>` · `<hp:nbSpace/>` ·
-    /// `<hp:lineBreak/>`) was read: Hangul's `textpos` counts some of these in more than one unit, so the
-    /// stored line starts are not character indices and are not kept.
-    inline_ctrl: bool,
+    /// #645 — a `<hp:tab/>` was read: Hangul's `textpos` counts a tab in more than one unit, so the stored line starts
+    /// are not character indices and are not kept. `<hp:fwSpace/>`, `<hp:nbSpace/>` and `<hp:lineBreak/>` are one
+    /// unit, like any character.
+    has_tab: bool,
     /// #690 — `Some` for a table-cell paragraph and a top-level one: its non-text elements so far.
     cell: Option<CellParaAccum>,
     /// #643 — whether the LAST table this paragraph hosts (outside any table) sits in its line
@@ -1931,15 +1931,13 @@ pub(crate) fn parse_section(
                                 .any(|i| matches!(i, Inline::Text(s) if !s.trim().is_empty()))
                         });
                         // #645 — keep Hangul's stored lines only for a plain-text table-cell paragraph:
-                        // no control · object (`simple`) and no inline control character, so `textpos`
-                        // counts characters. Every other paragraph lays out live.
+                        // no control · object (`simple`) and no tab, so `textpos` counts characters. Every other paragraph lays out live.
                         let in_cell = tbls.last().is_some_and(|f| f.cell.is_some());
-                        let stored_lines =
-                            if in_cell && p.simple && !p.inline_ctrl && !p.hosts_table {
-                                std::mem::take(&mut p.stored_lines)
-                            } else {
-                                Vec::new()
-                            };
+                        let stored_lines = if in_cell && p.simple && !p.has_tab && !p.hosts_table {
+                            std::mem::take(&mut p.stored_lines)
+                        } else {
+                            Vec::new()
+                        };
                         // #643 — 본문의 빈 표 호스트 문단이 표를 제 줄에 싣고(글자처럼 취급) 한컴이 그 줄의 간격을 저장했으면,
                         // 그 간격을 표 뒤 간격으로 싣는다(`Table::source_anchor_spacing_after` — .hwp 가 저장 줄 증거로 싣는
                         // 같은 칸이라 조판 세 걸음이 이미 표 뒤에 더한다). 한컴은 본문 표 호스트 줄 다음 블록을
@@ -2290,7 +2288,7 @@ fn read_page_number_control(
 /// A no-op when no run is open (a stray control char outside `<hp:run>`), which OWPML does not produce.
 fn push_inline_char(paras: &mut [ParaAccum], ch: char) {
     if let Some(p) = paras.last_mut() {
-        p.inline_ctrl = true;
+        p.has_tab |= ch == '\t';
         if let Some((_, t)) = p.cur_run.as_mut() {
             t.push(ch);
         }
@@ -3687,8 +3685,8 @@ pub(crate) mod tests {
         assert_eq!(flags, vec![false, true, false]);
     }
 
-    /// #645 · #659 — 칸 안 문단은 한컴 저장 줄(글 시작 · 가로/세로 상자 · 줄 간격)을 싣는다. 글만 든 문단만 — 탭 같은 인라인
-    /// 제어 글자 · 개체가 든 문단과 본문 문단은 싣지 않는다(`textpos` 가 글자 번호가 아니거나 · 본문은 이 규칙 밖).
+    /// #645 · #659 — 칸 안 문단은 한컴 저장 줄(글 시작 · 가로/세로 상자 · 줄 간격)을 싣는다. 글만 든 문단만 — 탭 ·
+    /// 개체가 든 문단과 본문 문단은 싣지 않는다(`textpos` 가 글자 번호가 아니거나 · 본문은 이 규칙 밖).
     #[test]
     fn cell_paragraphs_carry_hangul_stored_lines_only_when_plain_text() {
         let seg = |pos: u32, size: i32| {
@@ -3747,7 +3745,7 @@ pub(crate) mod tests {
             ]
         );
         assert!(lines[1].is_empty(), "탭이 든 문단");
-        assert!(lines[2].is_empty(), "전각 공백 제어가 든 문단");
+        assert_eq!(lines[2].len(), 1, "전각 공백은 한 글자로 센다");
         let body: Vec<&Paragraph> = blocks
             .iter()
             .filter_map(|b| match b {

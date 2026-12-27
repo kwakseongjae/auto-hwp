@@ -314,8 +314,9 @@ pub fn section_page_breaks(sec: &Section, doc: &SemanticDoc) -> Vec<bool> {
     out
 }
 
-/// [`section_page_breaks`] 의 보정 한 줄: 표만 품은 앵커 문단이면 **자기 표들의 흐름상 첫 블록**
-/// 인덱스를, 아니면 자기 인덱스를 돌려준다. 앵커 자체에서는 같은 break 를 다시 실행하지 않는다
+/// [`section_page_breaks`] 의 보정 한 줄: 표를 품은 문단이면 **자기 표들(과 글)의 흐름상 첫 블록**
+/// 인덱스를, 아니면 자기 인덱스를 돌려준다. 글이 함께 있어도 같다 — 쪽은 그 문단 앞에서 넘어가지, 표와 글 사이에서
+/// 넘어가지 않는다. 앵커 자체에서는 같은 break 를 다시 실행하지 않는다
 /// (끌어올린 자리에만 표시된다).
 pub(crate) fn hoist_to_owned_table(sec: &Section, i: usize, p: &Paragraph) -> usize {
     let flow = SectionFlowPlan::of(sec);
@@ -328,9 +329,6 @@ fn hoist_to_owned_table_in_flow(
     p: &Paragraph,
     flow: &SectionFlowPlan,
 ) -> usize {
-    if !p.is_table_anchor {
-        return i;
-    }
     let Some(span) = p.source.as_ref().map(|s| s.span) else {
         return i;
     };
@@ -349,7 +347,9 @@ fn hoist_to_owned_table_in_flow(
     if first == i {
         return i;
     }
-    (first..i)
+    // 글도 든 호스트 문단은 자기 글이 표보다 먼저 흐를 수 있다 — 그 문단까지 넣어 고른다.
+    let end = if p.is_table_anchor { i } else { i + 1 };
+    (first..end)
         .min_by_key(|&k| flow.flow_pos(k))
         .unwrap_or(first)
 }
@@ -3922,7 +3922,7 @@ const STORED_LINE_WIDTH_SLACK: f64 = 0.20;
 /// break where Hangul broke them. `None` (lay out live) unless every check holds:
 ///
 /// - the paragraph is clean and carries stored lines ([`Paragraph::stored_lines`] — plain text only,
-///   so a stored `textpos` is a slot index); no object, tab or forced break slot;
+///   so a stored `textpos` is a slot index); no object or tab slot, and a line starts after every forced break;
 /// - the starts begin at 0, rise strictly and stay inside the text;
 /// - every stored line was laid out at this wrap width (within [`STORED_LINE_WIDTH_SLACK`]) — a column
 ///   width edit or a file whose cache was written for another width falls back to live layout;
@@ -3946,12 +3946,14 @@ fn stored_cell_lines(
     let n = chars.len();
     if stored.len() >= live.len()
         || n == 0
-        || chars
-            .iter()
-            .any(|&(c, _)| matches!(c, '\u{FFFC}' | '\n' | '\t'))
+        || chars.iter().any(|&(c, _)| matches!(c, '\u{FFFC}' | '\t'))
         || stored[0].text_pos != 0
         || !stored.windows(2).all(|w| w[0].text_pos < w[1].text_pos)
         || stored.last().is_some_and(|s| s.text_pos as usize >= n)
+        || chars
+            .iter()
+            .enumerate()
+            .any(|(i, &(c, _))| c == '\n' && !stored.iter().any(|s| s.text_pos as usize == i + 1))
     {
         return None;
     }
@@ -3983,7 +3985,7 @@ fn stored_cell_lines(
             full
         } else {
             let mut trim = end;
-            while trim > start && is_break_space(chars[trim - 1].0) {
+            while trim > start && (is_break_space(chars[trim - 1].0) || chars[trim - 1].0 == '\n') {
                 trim -= 1;
             }
             slots.measure(start, trim).0
@@ -5693,7 +5695,19 @@ mod tests {
             layout_paragraph(&flush, &indented_doc, w, &fonts)[0].from_stored,
             "전제: 들여쓰기가 없으면 믿는다"
         );
-        // 강제 줄바꿈 · 탭이 든 문단은 믿지 않는다.
+        // 강제 줄바꿈은 그 뒤에서 저장 줄이 시작해야 믿는다 — 전각 빈칸은 여느 글자와 같다.
+        let mut broken = para("가가가가　가가가가\n가가");
+        assert_eq!(layout_paragraph(&broken, &doc, w, &fonts).len(), 3);
+        broken.stored_lines = stored_at(&[0, 10], 7_300);
+        let lines = layout_paragraph(&broken, &doc, w, &fonts);
+        assert_eq!(
+            lines.iter().map(|l| l.text_pos).collect::<Vec<_>>(),
+            [0, 10]
+        );
+        assert!(lines.iter().all(|l| l.from_stored));
+        broken.stored_lines = stored_at(&[0, 9], 7_300);
+        assert_eq!(live(&broken, w), 3, "줄바꿈 글자에서 끊은 줄이 아니다");
+        // 강제 줄바꿈 뒤에 저장 줄이 없거나 탭이 든 문단은 믿지 않는다.
         for text in ["가가가가\n가가가가", "가가가가\t가가가"] {
             let mut ctl = para(text);
             ctl.stored_lines = stored_at(&[0], 7_300);
