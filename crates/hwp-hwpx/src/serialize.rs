@@ -3192,13 +3192,46 @@ fn merge_first_block_into_stub(s: &mut String, piece: &str) -> bool {
 
     // Insert the body before the STUB's own close tag — found by DEPTH scan, because the stub can
     // contain nested <hp:p> by then (a spliced header/footer ctrl carries a subList of paragraphs;
-    // naively taking the first </hp:p> would inject the body into that subList). The stub's own
-    // empty run stays (zero-width; contributes no text).
+    // naively taking the first </hp:p> would inject the body into that subList).
     let Some(close) = paragraph_close_at(s, new_open_end) else {
         return false;
     };
-    s.insert_str(close, body);
+    let own = stub_runs_beside(&s[new_open_end..close], first_attr(body, "charPrIDRef"));
+    s.replace_range(new_open_end..close, &(own + body));
     true
+}
+
+/// The stub's runs once real content (whose first character is `char_ref`) joins its paragraph. A line is as tall as its
+/// largest character and a run without text counts, so the section setup and the page number take that
+/// character. The stub's line record is the blank page's: one record in a document without any reads as "Hangul
+/// laid this out".
+fn stub_runs_beside(stub: &str, char_ref: Option<&str>) -> String {
+    let stub = strip_linesegarray(stub);
+    let Some(char_ref) = char_ref else {
+        return stub;
+    };
+    let mut out = String::with_capacity(stub.len());
+    let (mut rest, mut nested) = (stub.as_str(), 0usize);
+    while let Some(start) = rest.find('<') {
+        let Some(end) = rest[start..].find('>').map(|i| start + i + 1) else {
+            break;
+        };
+        let tag = &rest[start..end];
+        out.push_str(&rest[..start]);
+        // The paragraphs of a header or footer keep their own.
+        if tag.starts_with("<hp:subList") && !tag.ends_with("/>") {
+            nested += 1;
+        } else if tag == "</hp:subList>" {
+            nested = nested.saturating_sub(1);
+        }
+        if nested == 0 && tag.starts_with("<hp:run ") {
+            out.push_str(&synth::set_attr(tag, "charPrIDRef", char_ref));
+        } else {
+            out.push_str(tag);
+        }
+        rest = &rest[end..];
+    }
+    out + rest
 }
 
 /// Byte offset of the `</hp:p>` closing the paragraph whose open tag ends at `from` — depth-scans
@@ -6463,6 +6496,20 @@ mod tests {
         assert!(
             sec0.contains(r#"applyPageType="BOTH""#) && sec0.contains("머리말텍스트"),
             "header body text emitted"
+        );
+    }
+
+    /// The first paragraph is as tall as its own character: the blank page's line record goes, and the runs of the
+    /// section setup and the page number take that character. The header's paragraphs keep theirs.
+    #[test]
+    fn the_stub_takes_the_character_of_the_first_content() {
+        let stub = r#"<hs:sec><hp:p id="0" paraPrIDRef="0" styleIDRef="0" pageBreak="0"><hp:run charPrIDRef="0"><hp:secPr id=""/><hp:ctrl><hp:header id="1"><hp:subList id=""><hp:p id="2"><hp:run charPrIDRef="0"><hp:t>머리</hp:t></hp:run></hp:p></hp:subList></hp:header></hp:ctrl></hp:run><hp:run charPrIDRef="0"><hp:t/></hp:run><hp:linesegarray><hp:lineseg textpos="0" vertsize="1000"/></hp:linesegarray><hp:run charPrIDRef="0"><hp:ctrl><hp:pageNum pos="BOTTOM_CENTER"/></hp:ctrl></hp:run></hp:p></hs:sec>"#;
+        let mut s = stub.to_string();
+        let piece = r#"<hp:p id="9" paraPrIDRef="3" styleIDRef="0" pageBreak="0"><hp:run charPrIDRef="7"><hp:t></hp:t></hp:run></hp:p>"#;
+        assert!(merge_first_block_into_stub(&mut s, piece));
+        assert_eq!(
+            s,
+            r#"<hs:sec><hp:p id="0" paraPrIDRef="3" styleIDRef="0" pageBreak="0"><hp:run charPrIDRef="7"><hp:secPr id=""/><hp:ctrl><hp:header id="1"><hp:subList id=""><hp:p id="2"><hp:run charPrIDRef="0"><hp:t>머리</hp:t></hp:run></hp:p></hp:subList></hp:header></hp:ctrl></hp:run><hp:run charPrIDRef="7"><hp:t/></hp:run><hp:run charPrIDRef="7"><hp:ctrl><hp:pageNum pos="BOTTOM_CENTER"/></hp:ctrl></hp:run><hp:run charPrIDRef="7"><hp:t></hp:t></hp:run></hp:p></hs:sec>"#
         );
     }
 
