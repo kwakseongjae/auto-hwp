@@ -726,7 +726,7 @@ pub fn place_doc(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDo
                     if placed_para.hidden {
                         vert = para_top;
                     } else {
-                        vert += ps.map(|s| s.space_after).unwrap_or(0).max(0) as f64;
+                        vert += flow_plan.space_after(blk_idx, ps);
                     }
                     started = true;
                 }
@@ -1096,7 +1096,7 @@ fn place_doc_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Plac
                             kind,
                         });
                     }
-                    flow.add(shape.map(|value| value.space_after).unwrap_or(0).max(0) as f64);
+                    flow.add(flow_plan.space_after(block_index, shape));
                     started = true;
                 }
                 Block::Table(table) => {
@@ -1573,7 +1573,7 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
                     if hidden {
                         vert = para_top;
                     } else {
-                        vert += ps.map(|s| s.space_after).unwrap_or(0).max(0) as f64;
+                        vert += flow_plan.space_after(blk_idx, ps);
                     }
                     started = true;
                 }
@@ -2001,7 +2001,7 @@ fn block_pages_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Ve
                             float_page[t_idx] = Some(anchor_page);
                         }
                     }
-                    flow.add(shape.map(|value| value.space_after).unwrap_or(0).max(0) as f64);
+                    flow.add(flow_plan.space_after(block_index, shape));
                     started = true;
                 }
                 Block::Table(table) => {
@@ -3110,9 +3110,10 @@ fn flush_fragment(
                 fill: None,
             });
         }
-        // Cell diagonal (HWP borderFill `diagonal`) — only on an EMPTY cell (forms a shape; a text cell's
-        // diagonal is a shared-borderFill artifact Hancom doesn't draw through the words).
-        if let Some(d) = c.diagonal.filter(|_| !cell_has_text(&c.blocks)) {
+        // Cell diagonal (HWP borderFill `diagonal`), with or without text in the cell — the corner header
+        // cell of a table ("row label \\ column label") carries both, and Hancom draws both. A fill whose
+        // diagonal has a direction but no line type draws none; the readers leave `diagonal` empty for it.
+        if let Some(d) = c.diagonal {
             for (y1, y2) in diagonal_segments(d.kind, cy, ch) {
                 pg.lines.push(PlacedLine {
                     x1: cx,
@@ -3200,19 +3201,6 @@ fn diagonal_segments(kind: DiagonalKind, cy: f64, ch: f64) -> Vec<(f64, f64)> {
         DiagonalKind::BackSlash => vec![backslash],
         DiagonalKind::Cross => vec![slash, backslash],
     }
-}
-
-/// True if a cell's blocks contain any non-empty text run — used to decide whether a cell's diagonal
-/// is decorative shape (empty cell → draw) or a shared-borderFill artifact over words (text → skip).
-fn cell_has_text(blocks: &[Block]) -> bool {
-    blocks.iter().any(|b| match b {
-        Block::Paragraph(p) => p.runs.iter().any(|r| {
-            r.content
-                .iter()
-                .any(|i| matches!(i, Inline::Text(s) if !s.trim().is_empty()))
-        }),
-        Block::Table(t) => t.cells.iter().any(|c| cell_has_text(&c.blocks)),
-    })
 }
 
 /// Emit up to four styled edge lines for a cell box `(cx,cy,cw,ch)` from its per-edge `borders`
@@ -3394,7 +3382,7 @@ fn place_nested_table(
                 fill: None,
             });
         }
-        if let Some(d) = c.diagonal.filter(|_| !cell_has_text(&c.blocks)) {
+        if let Some(d) = c.diagonal {
             for (y1, y2) in diagonal_segments(d.kind, cy, ch) {
                 pg.lines.push(PlacedLine {
                     x1: cx,
@@ -11312,29 +11300,45 @@ mod tests {
     }
 
     #[test]
-    fn cell_diagonal_suppressed_when_cell_has_text() {
-        // A diagonal on a TEXT cell (e.g. the wide banner cell sharing the band's borderFill) is NOT
-        // drawn — Hancom doesn't slash through the words; only the empty point cell shows the line.
+    fn cell_diagonal_is_drawn_under_the_text_of_its_cell() {
+        // The corner header cell of a table ("구분 \\ 연도"): Hancom draws the line and the words.
         let red = Color {
             r: 255,
             g: 0,
             b: 0,
             a: 255,
         };
-        let doc = edge_table_text(
-            [None; 4],
-            Some(CellDiagonal {
-                kind: DiagonalKind::BackSlash,
-                color: red,
-                width_px: 1.0,
-            }),
-            "제목",
-        );
-        let placed = place_doc(&doc, &ApproxFontMetrics);
-        assert!(
-            !placed.pages[0].lines.iter().any(|l| l.color == red),
-            "a diagonal over text is suppressed"
-        );
+        for (kind, count) in [
+            (DiagonalKind::Slash, 1),
+            (DiagonalKind::BackSlash, 1),
+            (DiagonalKind::Cross, 2),
+        ] {
+            let doc = edge_table_text(
+                [None; 4],
+                Some(CellDiagonal {
+                    kind,
+                    color: red,
+                    width_px: 1.0,
+                }),
+                "제목",
+            );
+            let page = &place_doc(&doc, &ApproxFontMetrics).pages[0];
+            let drawn = page.lines.iter().filter(|l| l.color == red).count();
+            assert_eq!(drawn, count, "{kind:?} over text");
+            assert!(page.glyphs.iter().any(|g| g.ch == '제'), "the text stays");
+
+            // The same cell in a table inside a cell.
+            let Block::Table(inner) = doc.sections[0].blocks[0].clone() else {
+                panic!("table");
+            };
+            let mut outer = edge_table_text([None; 4], None, "겉");
+            if let Block::Table(t) = &mut outer.sections[0].blocks[0] {
+                t.cells[0].blocks.push(Block::Table(inner));
+            }
+            let page = &place_doc(&outer, &ApproxFontMetrics).pages[0];
+            let drawn = page.lines.iter().filter(|l| l.color == red).count();
+            assert_eq!(drawn, count, "{kind:?} over text, nested");
+        }
     }
 
     #[test]
@@ -11377,32 +11381,6 @@ mod tests {
         assert!(
             diag.iter().any(|l| l.y2 > l.y1),
             "a backslash line (top-left → bottom-right)"
-        );
-    }
-
-    #[test]
-    fn cell_diagonal_cross_suppressed_when_cell_has_text() {
-        // The empty-cell-only rule (cell_has_text) is kind-agnostic: an X-cross over a TEXT cell is
-        // suppressed exactly like the single-line kinds — Hancom doesn't slash through the words.
-        let red = Color {
-            r: 255,
-            g: 0,
-            b: 0,
-            a: 255,
-        };
-        let doc = edge_table_text(
-            [None; 4],
-            Some(CellDiagonal {
-                kind: DiagonalKind::Cross,
-                color: red,
-                width_px: 1.0,
-            }),
-            "제목",
-        );
-        let placed = place_doc(&doc, &ApproxFontMetrics);
-        assert!(
-            !placed.pages[0].lines.iter().any(|l| l.color == red),
-            "an X-cross over text is suppressed"
         );
     }
 

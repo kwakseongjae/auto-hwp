@@ -2557,18 +2557,20 @@ fn picture_size_is_saved(sec: &Section, index: usize) -> bool {
 /// the paragraph — so does the document in memory (#705). With text in it the paragraph is no bare holder.
 fn host_line_edited(blocks: &mut [Block], at: usize) {
     let (before, rest) = blocks.split_at_mut(at.min(blocks.len()));
-    let Some(Block::Paragraph(p)) = rest
-        .first_mut()
-        .filter(|b| matches!(b, Block::Paragraph(p) if p.is_table_anchor))
-    else {
+    let Some(Block::Paragraph(p)) = rest.first_mut() else {
         return;
     };
-    p.is_table_anchor = p.runs.iter().all(|r| run_text(r).trim().is_empty());
+    // A holder that also has text keeps a stored line only when its table stands on a line of its own.
+    let holds_text =
+        !p.is_table_anchor && matches!(before.last(), Some(Block::Table(t)) if t.host_line_stored);
+    if !p.is_table_anchor && !holds_text {
+        return;
+    }
+    p.is_table_anchor = !holds_text && p.runs.iter().all(|r| run_text(r).trim().is_empty());
     for block in before.iter_mut().rev() {
         let Block::Table(t) = block else { break };
         if t.src_span.is_some() && t.in_host_line {
-            t.host_line_stored = false;
-            t.source_anchor_spacing_after = 0;
+            t.forget_host_line();
         }
     }
 }
@@ -2587,6 +2589,7 @@ pub fn apply(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
         for section in &mut doc.sections {
             hwp_model::document::drop_stale_stored_lines(&mut section.blocks);
         }
+        hwp_model::document::settle_unstored_host_text(doc);
     }
     applied
 }

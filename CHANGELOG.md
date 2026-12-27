@@ -38,6 +38,24 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ## [Unreleased]
 
+## [0.0.35] — 2026-12-28
+
+4패키지(`@auto-hwp/engine` · `editor-core` · `ai-protocol` · `react`) lockstep. 표가 든 HWPX 양식이 한글이 그리는 모양에 더 가깝다: 크기를 고정한 표의 행 높이, 표와 한 문단인 글의 자리, 글이 있는 셀의 대각선. 화면과
+PDF 가 함께 바뀐다. HWPX 로 저장하는 방식은 그대로다. / HWPX forms with tables are laid out closer to Hangul: rows of size-locked tables, text that shares a paragraph with a table, and diagonals in cells with text. Screen and PDF
+change together; how HWPX is saved does not.
+
+### 파괴 변경 (Breaking)
+
+- **`Table.size_locked` · `Table.below_host_text` · `Paragraph.table_on_last_line` 필드가 늘었다 (#717).** 구조체 리터럴로 만드는 Rust 코드는 `false` 를 적는다. *(EN — Breaking, Rust only: new boolean fields on `Table` and `Paragraph`.)*
+
+### 화면이 달라지는 것 (Rendering)
+
+- **「크기 고정」 표의 행이 빈 문단 때문에 커지지 않는다 (#717).** 한글은 크기를 고정한 표의 행을 적힌 높이대로 두는데, 셀에 남은 빈 문단까지 세어 행을 키우고 있었다. 글이 가려질 때는 전처럼 행이 커진다. 고정하지 않은 표는
+  그대로다. / Rows of a size-locked table keep their declared height past blank paragraphs; they still grow when text would be hidden.
+- **표와 같은 문단에 있는 글이 표 위 줄에 놓인다 (#717).** 「(단위: …)」처럼 글 다음 줄에 표가 서는 문단을 표부터 그리고 있었다. 본문과 셀 안이 같다. 쪽 수가 줄어드는 문서가 있다. 블록의 차례와 주소는 바뀌지 않는다. / Text that
+  shares a paragraph with a table on its next line is laid above that table, in the body and in cells. Block order and addresses stay as they were.
+- **글이 있는 셀에도 대각선을 그린다 (#717).** 표 모서리의 「행 이름 \\ 열 이름」 셀이 그렇다. 전에는 빈 셀에만 그렸다. / A cell's diagonal is drawn under its text too, not only in empty cells.
+
 ## [0.0.34] — 2026-12-24
 
 4패키지(`@auto-hwp/engine` · `editor-core` · `ai-protocol` · `react`) lockstep. 글자 고르기가 문단을 건너고, 표시 · 개체와 한데 묶인 문단도 고칠 수 있고, 문단의 정렬 · 줄 간격을 읽을 수 있다. **올리기 전에 파괴 변경을 먼저 읽는다**:

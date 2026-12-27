@@ -75,6 +75,7 @@ pub fn parse_semantic(bytes: &[u8]) -> Result<SemanticDoc> {
     // Batch A (#196): resolve each run's charPrIDRef / paragraph's paraPrIDRef against the parsed
     // header pools so layout/render read the real formatting (was: all default index 0).
     resolve_shape_pools(&mut doc);
+    hwp_model::document::settle_unstored_host_text(&mut doc);
     // Batch D (#196): resolve `<hp:pic>` binary refs → doc.bin_data so the shared renderer embeds the
     // real photos (before: HWPX images never rendered — only .hwp lift populated bin_data).
     resolve_bin_data(&pkg, &mut doc);
@@ -123,6 +124,7 @@ pub fn parse_semantic_guarded(bytes: &[u8]) -> std::result::Result<SemanticDoc, 
         doc.sections.push(section);
     }
     resolve_shape_pools(&mut doc);
+    hwp_model::document::settle_unstored_host_text(&mut doc);
     resolve_bin_data(&pkg, &mut doc);
     assign_node_ids(&mut doc);
     Ok(doc)
@@ -1044,6 +1046,84 @@ fn para_text_so_far(p: &ParaAccum) -> String {
     text
 }
 
+/// 글도 품은 표 호스트 문단이 닫힐 때: 한컴이 저장한 줄로 표가 글과 다른 줄에 앉는지 보고 그 문단의 표들
+/// (`blocks` 끝에 이어진 표)에 적는다. 표가 제 줄을 따로 쓰면 그 줄도 다른 줄처럼 줄 간격을 갖는다 — 다음 줄 · 다음
+/// 문단은 `vertpos + vertsize + spacing` 에서 시작한다(#643 은 글 없는 호스트만 실었다).
+///
+/// - 글이 모두 표 앞에 있고 표가 다음 줄에서 시작 → [`Table::below_host_text`](조판이 글을 먼저 놓는다).
+/// - 글이 모두 표 뒤에 있고 다음 줄에서 시작 → 차례는 그대로(표 → 글), 간격만 싣는다.
+/// - 표와 글이 한 줄에 섞였거나 표 앞뒤에 다 글이 있으면 그대로 둔다.
+///
+/// 저장된 줄이 없으면 표시만 남기고 폭으로 다시 본다([`hwp_model::document::settle_unstored_host_text`]). 답: 표가 글 아래 줄인가.
+fn settle_text_host_tables(p: &ParaAccum, blocks: &mut [Block]) -> bool {
+    let first = blocks
+        .iter()
+        .rposition(|b| !matches!(b, Block::Table(t) if t.src_span.is_some_and(|s| s.0 >= p.start)))
+        .map_or(0, |i| i + 1);
+    let hosted = &mut blocks[first..];
+    let line = text_host_line(p);
+    let mut below = false;
+    for b in hosted.iter_mut() {
+        if let Block::Table(t) = b {
+            t.below_host_text &= matches!(line, Some((true, _)));
+            below |= t.below_host_text;
+        }
+    }
+    if let (Some((_, Some(spacing))), Some(Block::Table(t))) = (line, hosted.last_mut()) {
+        if p.host_inline == Some(true) || t.below_host_text {
+            t.host_line_stored = true;
+            if t.source_anchor_spacing_after == 0 {
+                t.source_anchor_spacing_after = spacing;
+            }
+        }
+    }
+    below
+}
+
+/// 글도 품은 호스트 문단에서 표가 제 줄을 따로 쓰는가: `(글이 표 위인가, 그 표 줄의 저장 간격)`. 간격 `None` = 저장된
+/// 줄이 없다(표 앞의 글일 때만 답한다). 표가 글과 한 줄을 쓰거나 가를 수 없으면 `None`.
+fn text_host_line(p: &ParaAccum) -> Option<(bool, Option<i32>)> {
+    let elements = &p.cell.as_ref()?.elements;
+    let table_at = |e: &&CellElement| e.role == CellElementRole::Table;
+    let (first, last) = (
+        elements.iter().find(table_at)?.at,
+        elements.iter().rfind(table_at)?.at,
+    );
+    let text: Vec<char> = para_text_so_far(p).chars().collect();
+    let visible = |c: &char| !c.is_whitespace();
+    // 한글의 `textpos`: 글자는 UTF-16 길이, 탭과 개체 · 제어는 여덟 자리.
+    let units = |at: usize, with_elements_at: bool| -> u32 {
+        let chars: usize = text[..at.min(text.len())]
+            .iter()
+            .map(|&c| if c == '\t' { 8 } else { c.len_utf16() })
+            .sum();
+        let before = elements
+            .iter()
+            .filter(|e| e.at < at || (with_elements_at && e.at == at))
+            .count();
+        (chars + 8 * before) as u32
+    };
+    let above = text[..first.min(text.len())].iter().rposition(visible);
+    let below = text[first.min(text.len())..]
+        .iter()
+        .position(visible)
+        .map(|i| first + i);
+    let lines = &p.stored_lines;
+    // `from` 다음, `to` 까지에서 시작하는 줄이 있는가.
+    let breaks = |from: u32, to: u32| lines.iter().any(|l| l.text_pos > from && l.text_pos <= to);
+    match (above, below) {
+        (Some(_), None) if lines.is_empty() => Some((true, None)),
+        (Some(text_end), None) => {
+            breaks(units(text_end, true), units(first, true)).then(|| (true, lines.last()))
+        }
+        (None, Some(text_start)) if text_start >= last => {
+            breaks(units(last, false), units(text_start, true)).then(|| (false, lines.first()))
+        }
+        _ => None,
+    }
+    .map(|(above, line)| (above, line.map(|l| l.spacing)))
+}
+
 /// `<hp:pageNum>` → 쪽 번호 위치. 원문자 등은 표기 문자열을 코퍼스로 확인하지 못해 끈다.
 fn read_page_num(facts: &mut PageNumberFacts, e: &BytesStart) -> Option<PageNumberMark> {
     let unread = |facts: &mut PageNumberFacts| {
@@ -1629,6 +1709,13 @@ pub(crate) fn parse_section(
                         }
                     }
                 }
+                // 표 자신의 `<hp:sz>`(첫 행 앞 · `<hp:pos>` 앞) — 「크기 고정」이면 행이 내용만큼 자라지 않는다.
+                b"sz" => {
+                    if let Some(f) = tbls.last_mut().filter(|f| f.cell.is_none() && !f.pos_seen) {
+                        f.table.size_locked = attr_flag(&e, b"protect").unwrap_or(false);
+                    }
+                    mark_not_simple(&mut paras);
+                }
                 // #544 — 표 자신의 `<hp:pos>`(첫 행 앞의 첫 것). 글 앞 · 글 뒤로 띄운 표면 그 배치를
                 // `float_placement` 로 읽는다 — .hwp 리프트(`lift_table_float`)와 같은 조건 · 같은 필드라
                 // 조판(흐름을 쓰지 않음)과 내보내기(떠 있는 `<hp:pos>` 를 그대로 다시 씀)가 함께 읽는다.
@@ -1874,10 +1961,17 @@ pub(crate) fn parse_section(
                                 }
                             }
                         }
+                        // 글도 품은 표 호스트 문단 — 표가 글과 다른 줄이면 그 차례와 표 줄의 간격을 표에 적는다.
+                        let table_on_last_line = p.hosts_table
+                            && !text_empty
+                            && blocks
+                                .last_mut()
+                                .is_some_and(|target| settle_text_host_tables(&p, target));
                         if let Some(target) = blocks.last_mut() {
                             target.push(Block::Paragraph(Paragraph {
                                 stored_lines,
                                 is_table_anchor: p.hosts_table && text_empty,
+                                table_on_last_line,
                                 // `<hp:p pageBreak="1">` = 쪽 나누기 앞에서(이슈 080). 표 호스트
                                 // 앵커에도 그대로 싣는다 — 우리 블록 순서는 `[Table, 앵커]` 라
                                 // 앵커에서 그대로 실행하면 break 가 표 **뒤**에 걸린다. 그 보정은
@@ -2120,6 +2214,12 @@ pub(crate) fn parse_section(
                                 p.host_text_mark = text.chars().count();
                             }
                         }
+                        // 표 앞에 보이는 글이 있는 글자처럼 취급 표 — 글 아래 줄인지는 문단이 닫힐 때 정한다.
+                        f.table.below_host_text = f.inline
+                            && f.table.float_placement.is_none()
+                            && paras
+                                .last()
+                                .is_some_and(|p| !para_text_so_far(p).trim().is_empty());
                         if let Some(top) = blocks.last_mut() {
                             top.push(Block::Table(f.table));
                         }

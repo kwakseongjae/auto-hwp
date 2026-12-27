@@ -445,6 +445,10 @@ pub struct Paragraph {
     /// separately store inter-object distance in the anchor line's `line_spacing`; that source-owned
     /// axis is diagnosed by #225 and must not be confused with restoring a phantom text line.
     pub is_table_anchor: bool,
+    /// RENDER-IR ONLY (never serialized): this paragraph's inline tables sit BELOW its visible text
+    /// ([`Table::below_host_text`]). When the text ends in a forced break (`글<hp:lineBreak/>[표]`) the blank
+    /// line after it is the table's own line, so the paragraph lays no line for it.
+    pub table_on_last_line: bool,
     /// A cell paragraph an edit left only for the table or picture it holds: the cell's new text has no line for it,
     /// so it is not one of the cell's lines ([`Cell::lines`], #709). In memory only — read from a file, it is one.
     pub not_a_line: bool,
@@ -971,6 +975,14 @@ pub struct Table {
     /// the stored row heights (rows grown to their lines). See [`Table::grow_fixed_rows`] for when it
     /// caps the growth. `None` for HWPX and floating tables.
     pub stored_object_height: Option<HwpUnit>,
+    /// 「크기 고정」 — `<hp:sz protect="1">`. Hangul keeps a locked table at its saved size: a row stays at its
+    /// declared height even where a cell holds more lines than fit, while the same cell in an unlocked
+    /// table grows its row. The saved table heights of the public corpus say so (343 HWPX files: every
+    /// locked table whose cells need more than their rows is saved at the sum of its declared rows — 11 of
+    /// 11 — and no unlocked table in its host line is — 0 of 507), and so do two Hancom PDFs of such
+    /// tables. The typesetter reads the declared heights as floors (`declared_floor_rows`): it still grows
+    /// a row where this engine would otherwise drop ink.
+    pub size_locked: bool,
     /// True once an OP changed `col_widths`/`row_heights` (표 열너비/행높이 편집) — distinct from the
     /// geometry the HWPX parser now fills from the original `<hp:cellSz>` (issue #196 Batch C). The
     /// HWPX serializer gates its per-cell in-place surgery on `!geometry_edited`: a table whose geometry
@@ -999,6 +1011,12 @@ pub struct Table {
     /// RENDER-IR ONLY (#647, never serialized): this table sits in its TOP-LEVEL host paragraph's line
     /// (`<hp:pos treatAsChar="1"`, not floating). Hangul's line box for it is `표 높이 + 바깥 위 · 아래 여백`.
     pub in_host_line: bool,
+    /// RENDER-IR ONLY (never serialized): this 글자처럼 취급(treat-as-char) table starts on a line BELOW the
+    /// visible text of its host paragraph (`글 … [표]` — the table did not fit beside the text), and no visible
+    /// text follows it. The blocks stay `[표…, 호스트]`; the typesetter lays the host's text first, in the
+    /// section and in a cell. Set by the HWPX parser from Hangul's stored lines, or from the widths when the
+    /// paragraph carries none.
+    pub below_host_text: bool,
     /// RENDER-IR ONLY (never serialized): `<hp:pos vertOffset>` (HWPUNIT) when this table is an
     /// anchored `TOP_AND_BOTTOM` flow object (`treatAsChar="0"`, `textWrap="TOP_AND_BOTTOM"`,
     /// `vertRelTo="PARA"`). `None` for inline (`treatAsChar="1"`), overlay-floating
@@ -1257,6 +1275,7 @@ fn drop_in_target(t: &mut Table) {
                 match b {
                     Block::Paragraph(p) => p.stored_lines.clear(),
                     Block::Table(nt) => {
+                        nt.forget_host_line();
                         if table_any_dirty(nt) {
                             clear_table_stored_lines(nt);
                         }
@@ -1285,6 +1304,7 @@ fn drop_in_target(t: &mut Table) {
                     match b {
                         Block::Paragraph(p) => p.stored_lines.clear(),
                         Block::Table(nt) => {
+                            nt.forget_host_line();
                             if table_any_dirty(nt) {
                                 clear_table_stored_lines(nt);
                             }
@@ -1297,6 +1317,135 @@ fn drop_in_target(t: &mut Table) {
     }
 }
 
+/// [`Table::below_host_text`] of a paragraph without stored lines (edited since, or written by another tool): the mark
+/// is cleared when the table may share the last line of the text before it. A text ending in a forced break always puts
+/// the table on the next line. Otherwise the widths decide, without fonts: every character is taken at its narrowest
+/// ([`least_advance`]), so the mark stays only where the table surely goes to the next line. Of a text longer than a
+/// line only the table's own width is known to matter.
+///
+/// Shared by the HWPX reader and the op bus (`hwp_ops::apply`): what an edit leaves on screen is what the saved file
+/// opens as.
+pub fn settle_unstored_host_text(doc: &mut SemanticDoc) {
+    let (sections, chars) = (&mut doc.sections, &doc.char_shapes);
+    for sec in sections {
+        let page = &sec.page;
+        let width = page.width - page.margin_left - page.margin_gutter.max(0) - page.margin_right;
+        settle_unstored_in(&mut sec.blocks, width, chars);
+    }
+}
+
+fn settle_unstored_in(blocks: &mut [Block], line_width: i32, chars: &[CharShape]) {
+    for i in 0..blocks.len() {
+        let (before, rest) = blocks.split_at_mut(i);
+        match &mut rest[0] {
+            Block::Paragraph(host) => {
+                let first = before
+                    .iter()
+                    .rposition(|b| !stands_below(b, host))
+                    .map_or(0, |k| k + 1);
+                let tables = &mut before[first..];
+                let stored = |b: &Block| matches!(b, Block::Table(t) if t.host_line_stored);
+                host.table_on_last_line = !tables.is_empty()
+                    && (tables.iter().any(stored)
+                        || leaves_no_room(host, tables, line_width, chars));
+                if !host.table_on_last_line {
+                    for b in tables {
+                        if let Block::Table(t) = b {
+                            t.below_host_text = false;
+                        }
+                    }
+                }
+            }
+            Block::Table(t) => {
+                let table_padding = t.padding.unwrap_or(NEW_TABLE_PADDING);
+                for c in &mut t.cells {
+                    let [left, right, ..] = c.padding.unwrap_or(table_padding);
+                    if let Some(width) = c.width {
+                        settle_unstored_in(&mut c.blocks, width - left - right, chars);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `b` is a table of `host` marked to start below its text ([`Table::below_host_text`]).
+fn stands_below(b: &Block, host: &Paragraph) -> bool {
+    let span = (host.source.as_ref().map(|s| s.span)).or(host.cell_source.as_ref().map(|s| s.span));
+    matches!((b, span), (Block::Table(t), Some((from, to)))
+        if t.below_host_text
+            && t.treat_as_char != Some(false)
+            && t.para_anchor_vert_offset.is_none()
+            && t.float_placement.is_none()
+            && t.src_span.is_some_and(|(a, z)| from <= a && z <= to))
+}
+
+/// Whether the first of `tables` has no room beside the text of `host`.
+fn leaves_no_room(
+    host: &Paragraph,
+    tables: &[Block],
+    line_width: i32,
+    chars: &[CharShape],
+) -> bool {
+    let mut last_line: Vec<(char, i32)> = Vec::new(); // what follows the last forced break, with its least advance
+    let mut breaks = false;
+    for run in &host.runs {
+        let shape = chars.get(run.char_shape);
+        for inline in &run.content {
+            let Inline::Text(text) = inline else { continue };
+            for ch in text.chars() {
+                if ch == '\n' {
+                    last_line.clear();
+                    breaks = true;
+                } else {
+                    last_line.push((ch, least_advance(ch, shape)));
+                }
+            }
+        }
+    }
+    let table = tables.iter().find_map(|b| match b {
+        Block::Table(t) => Some(
+            t.col_widths.iter().sum::<i32>()
+                + t.outer_margin_left.max(0)
+                + t.outer_margin_right.max(0),
+        ),
+        Block::Paragraph(_) => None,
+    });
+    let Some(table) = table else {
+        return false; // the table is gone, or no longer in the line
+    };
+    let Some(end) = last_line.iter().rposition(|(ch, _)| !ch.is_whitespace()) else {
+        return breaks;
+    };
+    let start = last_line
+        .iter()
+        .position(|(ch, _)| !ch.is_whitespace())
+        .unwrap_or(0);
+    let text: i32 = last_line[start..=end].iter().map(|(_, w)| w).sum();
+    let needs = if text > line_width {
+        last_line[end].1
+    } else {
+        text
+    };
+    table + needs > line_width
+}
+
+/// The least a character takes on its line (HWPUNIT): Hangul · Hanja · full-width forms 85 % of the letter size (the
+/// narrowest Hangul faces), the rest half of it, with the shape's 장평 and 자간. An unset size is 10pt, as in the
+/// typesetter.
+fn least_advance(ch: char, shape: Option<&CharShape>) -> i32 {
+    let size = shape.map(|s| s.height).filter(|h| *h > 0).unwrap_or(1000);
+    let wide = matches!(ch, '\u{1100}'..='\u{11ff}' | '\u{3130}'..='\u{318f}' | '\u{ac00}'..='\u{d7a3}'
+        | '\u{3400}'..='\u{9fff}' | '\u{ff01}'..='\u{ff60}');
+    let ratio = shape.map_or(100, |s| match s.ratio.0[0] {
+        0 => 100,
+        r => i32::from(r),
+    });
+    let spacing = shape.map_or(0, |s| i32::from(s.spacing.0[0]));
+    let face = if wide { 85 } else { 50 };
+    (size * face / 100 * ratio / 100 + size * spacing / 100).max(0)
+}
+
 /// Clear every [`Paragraph::stored_lines`] in a table (nested tables included), and the page count
 /// ([`Cell::source_page_segments`]) that was read off them.
 pub fn clear_table_stored_lines(t: &mut Table) {
@@ -1305,13 +1454,25 @@ pub fn clear_table_stored_lines(t: &mut Table) {
         for b in &mut cell.blocks {
             match b {
                 Block::Paragraph(p) => p.stored_lines.clear(),
-                Block::Table(nt) => clear_table_stored_lines(nt),
+                Block::Table(nt) => {
+                    nt.forget_host_line();
+                    clear_table_stored_lines(nt);
+                }
             }
         }
     }
 }
 
 impl Table {
+    /// The line 한/글 stored for this table's host paragraph goes from the file with an edit of that paragraph (or of
+    /// the cell it stands in).
+    pub fn forget_host_line(&mut self) {
+        if self.src_span.is_some() {
+            self.host_line_stored = false;
+            self.source_anchor_spacing_after = 0;
+        }
+    }
+
     /// Whether the first row repeats at the top of every continuation page. OWPML's `repeatHeader`
     /// repeats the 제목 행 — rows of 제목 셀 (`<hp:tc header="1">`): a source table whose first row holds
     /// no title cell repeats nothing in Hangul (rhwp: `repeat_header && has_header_cells`). Read live,
