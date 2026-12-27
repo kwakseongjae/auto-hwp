@@ -224,6 +224,23 @@ export interface ParagraphShapeWords {
   align: "left" | "center" | "right" | "justify" | "distribute" | "distribute_space";
   /** Percent; `null` for the other kinds (fixed, between lines, at least). */
   line_spacing_pct: number | null;
+  /** Whether the paragraph's tick box is on; `null` when it has none. */
+  checked: boolean | null;
+}
+
+/** The tick box (확인란 글머리표, ☐ → ☑) under a click: the address `SetParagraphShape` takes to turn it on or off
+ *  and the mark's own-render px box. `path` + `para` name a paragraph of a table cell; both are `null` in the body. */
+export interface TickBox {
+  section: number;
+  /** The paragraph, or the top-level table that holds it. */
+  block: number;
+  path: CellAddr[] | null;
+  para: number | null;
+  checked: boolean;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
 }
 
 /** One paragraph's shape, as `paragraphShapes` reads it (#715). */

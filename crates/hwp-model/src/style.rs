@@ -214,6 +214,77 @@ pub struct ParaShape {
     /// 0 = none. Index into a numbering pool (filled by the parser).
     pub numbering_id: u16,
     pub border_fill_id: u16,
+
+    /// 글머리표 — the mark drawn before the first line (`<hh:heading type="BULLET">`).
+    pub bullet: Option<Box<ParaBullet>>,
+}
+
+/// A paragraph's 글머리표: the shared definition, and what belongs to this paragraph shape.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ParaBullet {
+    pub def: Bullet,
+    pub level: u8,
+    /// `<hh:paraPr checked="1">` — a 확인란 글머리표 shows [`Bullet::checked_mark`].
+    pub checked: bool,
+}
+
+impl ParaBullet {
+    /// The text Hangul draws, or `None` when there is nothing to draw as text (a picture bullet).
+    pub fn mark(&self) -> Option<&str> {
+        let checked = self.checked && !self.def.checked_mark.is_empty();
+        let mark = if checked {
+            &self.def.checked_mark
+        } else {
+            &self.def.mark
+        };
+        (!self.def.picture && !mark.is_empty()).then_some(mark.as_str())
+    }
+
+    /// A tick box the reader can turn on and off.
+    pub fn is_tick_box(&self) -> bool {
+        self.def.checkable && !self.def.picture && !self.def.checked_mark.is_empty()
+    }
+}
+
+/// 글머리표 정의 (`<hh:bullet>` · HWP5 `HWPTAG_BULLET`). The mark is not text of the document: the
+/// paragraph behind a tick box in a form cell is empty.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bullet {
+    pub mark: String,
+    /// The mark of a checked paragraph; empty when the bullet has none.
+    pub checked_mark: String,
+    /// 확인란 글머리표.
+    pub checkable: bool,
+    /// A picture bullet (`useImage`). Its picture is not carried.
+    pub picture: bool,
+    pub align: HorizontalAlign,
+    pub use_inst_width: bool,
+    /// Lines after the first start where the first line's text does.
+    pub auto_indent: bool,
+    pub width_adjust: i32,
+    /// Gap between the mark and the text: percent of the font size, or HWPUNIT.
+    pub text_offset: i32,
+    pub text_offset_percent: bool,
+    /// Char shape id of the mark; `None` = the paragraph's own.
+    pub char_pr: Option<u32>,
+}
+
+impl Default for Bullet {
+    fn default() -> Self {
+        Bullet {
+            mark: String::new(),
+            checked_mark: String::new(),
+            checkable: false,
+            picture: false,
+            align: HorizontalAlign::Left,
+            use_inst_width: false,
+            auto_indent: true,
+            width_adjust: 0,
+            text_offset: 50,
+            text_offset_percent: true,
+            char_pr: None,
+        }
+    }
 }
 
 impl ParaShape {
@@ -239,6 +310,8 @@ pub struct ParaShapePatch {
     pub align: Option<HorizontalAlign>,
     /// Line spacing in percent (sets `LineSpacingType::Percent`).
     pub line_spacing_pct: Option<u32>,
+    /// 확인란 글머리표를 켜고 끔 (`hh:paraPr checked`). Only for a [`ParaBullet::is_tick_box`] paragraph.
+    pub checked: Option<bool>,
 }
 
 impl ParaShapePatch {
@@ -256,6 +329,7 @@ impl ParaShapePatch {
             page_break_before: later.page_break_before.or(self.page_break_before),
             align: later.align.or(self.align),
             line_spacing_pct: later.line_spacing_pct.or(self.line_spacing_pct),
+            checked: later.checked.or(self.checked),
         }
     }
 
@@ -277,6 +351,9 @@ impl ParaShapePatch {
         if let Some(pct) = self.line_spacing_pct {
             p.line_spacing_type = LineSpacingType::Percent;
             p.line_spacing_value = pct as i32;
+        }
+        if let (Some(v), Some(bullet)) = (self.checked, p.bullet.as_mut()) {
+            bullet.checked = v;
         }
         p
     }

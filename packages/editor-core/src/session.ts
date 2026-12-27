@@ -1,7 +1,7 @@
 import type { EngineAdapter } from "./adapter";
 import { type EditPolicy, type EditTarget, EditVetoedError, intentTargets } from "./editPolicy";
 import { Emitter } from "./events";
-import type { Anchor, CellAddr, CellFit, DocContext, ImageBox, Intent, NormalizeReport, OpenResult, OutlineItem, PageGeom, PageUsage, ProposalV1, RunSpec } from "./types";
+import type { Anchor, CellAddr, CellFit, DocContext, ImageBox, Intent, NormalizeReport, OpenResult, OutlineItem, PageGeom, PageUsage, ProposalV1, RunSpec, TickBox } from "./types";
 
 /** Options for `DocSession.applyBatch`. */
 export interface ApplyBatchOptions {
@@ -421,6 +421,11 @@ export class DocSession {
    *  PRESERVE run styling (issue 027 §함정). `[]` when the backend can't answer / the target is empty. */
   async runsAt(section: number, block: number, row?: number, col?: number): Promise<RunSpec[]> {
     return (await this.adapter.blockRuns?.(section, block, row, col)) ?? [];
+  }
+
+  /** The tick box (확인란 글머리표) under a PAGE-LOCAL px click, or `null` (also when the backend can't answer). */
+  async tickBoxAt(page: number, x: number, y: number): Promise<TickBox | null> {
+    return (await this.adapter.tickBoxAt?.(page, x, y)) ?? null;
   }
 
   /** The CURRENT styled runs of a (possibly NESTED) cell addressed by its descending CellPath (issue 064

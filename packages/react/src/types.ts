@@ -16,6 +16,7 @@ export type {
   TableGrid,
   GridCell,
   CellHit,
+  TickBox,
   CellBoxItem,
   CellAddr,
   ImageBox,

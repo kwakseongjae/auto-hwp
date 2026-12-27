@@ -672,6 +672,31 @@ fn build_synth_plan(
     }
     header = synth::patch_pool(&header, "charProperties", &char_fragments, char_count);
 
+    // 글머리표 — a paragraph shape that is not from this header (a converted .hwp) brings its own definition.
+    let mut bullet_ids: Vec<(Bullet, String)> = synth::parse_bullets(header0)
+        .into_iter()
+        .map(|(id, bullet)| (bullet, id.to_string()))
+        .collect();
+    let mut bullet_fragments = String::new();
+    let mut bullet_count = 0;
+    let mut next_bullet_id = synth::max_pool_id(header0, "bullets") + 1;
+    let mut synthesize_para = |base: &str, id: u64, shape: &ParaShape| {
+        let frag = synth::synthesize_para_pr(base, id, shape);
+        let Some(bullet) = shape.bullet.as_deref().filter(|b| b.mark().is_some()) else {
+            return frag;
+        };
+        let known = bullet_ids.iter().find(|(def, _)| *def == bullet.def);
+        let bullet_id = known.map(|(_, id)| id.clone()).unwrap_or_else(|| {
+            let id = next_bullet_id.to_string();
+            bullet_fragments.push_str(&synth::synthesize_bullet(next_bullet_id, &bullet.def));
+            bullet_ids.push((bullet.def.clone(), id.clone()));
+            bullet_count += 1;
+            next_bullet_id += 1;
+            id
+        });
+        synth::set_para_bullet(&frag, &bullet_id, bullet)
+    };
+
     let mut para_fragments = String::new();
     let mut para_count = 0;
     if let Some(base) = &base_para {
@@ -696,7 +721,7 @@ fn build_synth_plan(
                     .as_deref()
                     .and_then(|id| synth::para_pr_by_id(header0, id))
                     .or_else(|| match doc.para_shapes.get(d.base) {
-                        Some(s) if !s.is_default() => Some(synth::synthesize_para_pr(base, 0, s)),
+                        Some(s) if !s.is_default() => Some(synthesize_para(base, 0, s)),
                         _ => Some(base.clone()),
                     });
                 let Some(base_xml) = base_xml else { continue };
@@ -723,7 +748,7 @@ fn build_synth_plan(
             match doc.para_shapes.get(idx) {
                 Some(s) if s.is_default() => {}
                 Some(shape) => {
-                    let frag = synth::synthesize_para_pr(base, next_id, shape);
+                    let frag = synthesize_para(base, next_id, shape);
                     // Dedup (#003): reuse an existing pool paraPr identical modulo id.
                     if let Some(existing) =
                         synth::existing_equivalent_id(header0, "<hh:paraPr ", "</hh:paraPr>", &frag)
@@ -740,6 +765,7 @@ fn build_synth_plan(
             }
         }
     }
+    header = synth::add_bullets(&header, &bullet_fragments, bullet_count);
     header = synth::patch_pool(&header, "paraProperties", &para_fragments, para_count);
 
     // Cell/table borderFills (F2): clone the table's bordered fill, patch the four real edges
@@ -6277,6 +6303,77 @@ mod tests {
             !doc.sections[0].dirty.is_dirty(),
             "input doc must not be dirtied"
         );
+    }
+
+    /// A converted document brings its 글머리표: one definition for the paragraphs that share it, and each
+    /// paragraph's own level and tick. The template header has no bullet pool.
+    #[test]
+    fn from_scratch_keeps_the_bullets_of_its_paragraphs() {
+        let tick = Bullet {
+            mark: "☐".into(),
+            checked_mark: "☑".into(),
+            checkable: true,
+            ..Default::default()
+        };
+        let dot = Bullet {
+            mark: "<●>".into(),
+            text_offset: 300,
+            text_offset_percent: false,
+            auto_indent: false,
+            ..Default::default()
+        };
+        let bullets =
+            [(&tick, 0, false), (&tick, 0, true), (&dot, 2, false)].map(|(def, level, checked)| {
+                ParaBullet {
+                    def: def.clone(),
+                    level,
+                    checked,
+                }
+            });
+        let mut doc = SemanticDoc::default();
+        doc.para_shapes.push(ParaShape::default());
+        doc.para_shapes.extend(bullets.iter().map(|b| ParaShape {
+            bullet: Some(Box::new(b.clone())),
+            ..Default::default()
+        }));
+        doc.sections.push(Section {
+            blocks: (0..4)
+                .map(|para_shape| {
+                    Block::Paragraph(Paragraph {
+                        para_shape,
+                        runs: vec![Run {
+                            content: vec![Inline::Text(format!("문단 {para_shape}"))],
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    })
+                })
+                .collect(),
+            ..Default::default()
+        });
+        let out = serialize(&doc).unwrap();
+        assert!(crate::export::validate_open_safety(&out).ok);
+        let header = Package::open(&out)
+            .and_then(|p| p.read_part("Contents/header.xml"))
+            .unwrap();
+        let header = String::from_utf8(header).unwrap();
+        assert!(header.contains("<hh:bullets itemCnt=\"2\">"));
+        assert!(header.find("</hh:bullets>") < header.find("<hh:paraProperties"));
+
+        let again = parse_semantic(&out).unwrap();
+        let read: Vec<_> = again.sections[0]
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Paragraph(p) => {
+                    Some(again.para_shapes[p.para_shape].bullet.as_deref().cloned())
+                }
+                Block::Table(_) => None,
+            })
+            .collect();
+        let [a, b, c] = bullets;
+        // The template's own first paragraph comes before the document's.
+        assert_eq!(read, [None, None, Some(a), Some(b), Some(c)]);
     }
 
     #[test]

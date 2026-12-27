@@ -2,7 +2,7 @@ import { HwpDoc, initEngine, resetEngine } from "@auto-hwp/engine";
 import type { EngineLoadProgress } from "@auto-hwp/engine";
 import { EngineWorkerClient } from "@auto-hwp/engine/worker-client";
 import type { EngineAdapter } from "./EngineAdapter";
-import type { BatchApplyOptions, BatchApplyResult, BlockHit, CaretRect, CellAddr, CellBoxItem, CellFit, HwpxExportOptions, PageUsage, UndoStats, CellCaretRect, CellHit, CellTextHit, DocProfile, FindMatch, FindOptions, FindReplaceOptions, HitResult, ImageBox, Intent, NormalizeReport, OpenResult, Outcome, OutlineItem, PageGeom, ParagraphShape, ProposalV1, ReplaceResult, RunSpec, TableBox, TableGrid } from "./types";
+import type { BatchApplyOptions, BatchApplyResult, BlockHit, CaretRect, CellAddr, CellBoxItem, CellFit, HwpxExportOptions, PageUsage, UndoStats, CellCaretRect, CellHit, CellTextHit, DocProfile, FindMatch, FindOptions, FindReplaceOptions, HitResult, ImageBox, Intent, NormalizeReport, OpenResult, Outcome, OutlineItem, PageGeom, ParagraphShape, ProposalV1, ReplaceResult, RunSpec, TableBox, TableGrid, TickBox } from "./types";
 
 type WasmInput = string | URL | Request | BufferSource | WebAssembly.Module;
 
@@ -78,6 +78,7 @@ interface EngineDoc {
   tableCellAt(page: number, x: number, y: number): MaybePromise<unknown>;
   cellBoxes?(page: number): MaybePromise<unknown>;
   cellTextHit(page: number, x: number, y: number): MaybePromise<unknown>;
+  tickBoxAt?(page: number, x: number, y: number): MaybePromise<unknown>;
   cellCaretRect(section: number, block: number, row: number, col: number, para: number, offset: number): MaybePromise<unknown>;
   cellCaretRectPath?(section: number, path: CellAddr[], para: number, offset: number): MaybePromise<unknown>;
   imageAt(page: number, x: number, y: number): MaybePromise<unknown>;
@@ -225,6 +226,7 @@ export class WasmAdapter implements EngineAdapter {
       tableCellAt: call("tableCellAt"),
       cellBoxes: call("cellBoxes"),
       cellTextHit: call("cellTextHit"),
+      tickBoxAt: call("tickBoxAt"),
       cellCaretRect: call("cellCaretRect"),
       cellCaretRectPath: call("cellCaretRectPath"),
       imageAt: call("imageAt"),
@@ -444,6 +446,11 @@ export class WasmAdapter implements EngineAdapter {
    *  (018 null policy — never a throw). */
   hitTestCellText(page: number, x: number, y: number): Promise<CellTextHit | null> {
     return this.guard(async (d) => (await d.cellTextHit(page, x, y)) as CellTextHit | null);
+  }
+
+  /** The tick box under a click — the engine `tickBoxAt` binding (an older engine answers `null`). */
+  tickBoxAt(page: number, x: number, y: number): Promise<TickBox | null> {
+    return this.guard(async (d) => (typeof d.tickBoxAt === "function" ? ((await d.tickBoxAt(page, x, y)) as TickBox | null) : null));
   }
 
   /** Cell-addressed caret, geometry half (issue 053) — the engine `cellCaretRect` binding (same

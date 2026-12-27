@@ -19,7 +19,8 @@ use rhwp::model::page::PageDef;
 use rhwp::model::paragraph::Paragraph as RParagraph;
 use rhwp::model::shape::CaptionDirection as RCaptionDirection;
 use rhwp::model::style::{
-    Alignment, CharShape as RCharShape, ParaShape as RParaShape, UnderlineType,
+    Alignment, Bullet as RBullet, CharShape as RCharShape, HeadType, ParaShape as RParaShape,
+    UnderlineType,
 };
 use rhwp::model::table::Table as RTable;
 
@@ -89,7 +90,8 @@ impl<'a> Lifter<'a> {
             out.char_shapes.push(cs);
         }
         for (i, rps) in self.doc.doc_info.para_shapes.iter().enumerate() {
-            let ps = lift_para_shape(rps);
+            let mut ps = lift_para_shape(rps);
+            ps.bullet = lift_bullet(rps, &self.doc.doc_info.bullets).map(Box::new);
             let idx = out.para_shapes.len();
             self.para_id_to_idx.insert(i as u16, idx);
             out.header_pools.para.insert(i as u64, ps.clone());
@@ -1464,6 +1466,44 @@ fn lift_table_float(c: &rhwp::model::shape::CommonObjAttr) -> Option<TableFloat>
     })
 }
 
+/// The 글머리표 of a paragraph shape. HWP5 keeps `확인란` in bit 5 of the head attributes and the checked mark
+/// at bytes 23–24 of the record (after the 5-byte picture info); the decoder's field starts one byte early.
+fn lift_bullet(p: &RParaShape, bullets: &[RBullet]) -> Option<ParaBullet> {
+    if p.head_type != HeadType::Bullet {
+        return None;
+    }
+    let b = bullets.get(usize::from(p.numbering_id).checked_sub(1)?)?;
+    let checked_mark = b
+        .raw_data
+        .as_deref()
+        .and_then(|raw| raw.get(23..25))
+        .and_then(|at| char::from_u32(u32::from(u16::from_le_bytes([at[0], at[1]]))));
+    Some(ParaBullet {
+        def: Bullet {
+            mark: b.bullet_char.to_string(),
+            checked_mark: checked_mark
+                .filter(|c| *c > ' ')
+                .map(String::from)
+                .unwrap_or_default(),
+            checkable: (b.attr >> 5) & 1 == 1,
+            picture: b.image_bullet > 0 || b.bullet_char == '\u{FFFF}',
+            align: match b.attr & 0x03 {
+                1 => HorizontalAlign::Center,
+                2 => HorizontalAlign::Right,
+                _ => HorizontalAlign::Left,
+            },
+            use_inst_width: (b.attr >> 2) & 1 == 1,
+            auto_indent: (b.attr >> 3) & 1 == 1,
+            width_adjust: i32::from(b.width_adjust),
+            text_offset: i32::from(b.text_distance),
+            text_offset_percent: (b.attr >> 4) & 1 == 0,
+            char_pr: (b.char_shape_id != u32::MAX).then_some(b.char_shape_id),
+        },
+        level: p.para_level,
+        checked: false,
+    })
+}
+
 /// Translate an rhwp `ParaShape` into ours — the fields `synthesize_para_pr` emits: alignment and
 /// the margin block (indent, left/right margin, space before/after). Line spacing is intentionally
 /// left to inherit the base paraPr (a fixed-unit value emitted as PERCENT would distort layout);
@@ -1541,6 +1581,50 @@ fn lift_para_shape(p: &RParaShape) -> ParaShape {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A `HWPTAG_BULLET` record as Hangul writes it: a tick box keeps its checked mark in the last two bytes,
+    /// and only a paragraph whose head is a 글머리표 names the pool (from 1).
+    #[test]
+    fn a_tick_box_is_lifted_from_the_bullet_record() {
+        let record = |attr: u8, mark: char, checked: u16| {
+            let mut raw = vec![attr, 0, 0, 0, 0, 0, 50, 0, 0xFF, 0xFF, 0xFF, 0xFF];
+            raw.extend((mark as u32 as u16).to_le_bytes());
+            raw.extend([0; 9]);
+            raw.extend(checked.to_le_bytes());
+            RBullet {
+                attr: u32::from(attr),
+                text_distance: 50,
+                char_shape_id: u32::MAX,
+                bullet_char: mark,
+                raw_data: Some(raw),
+                ..Default::default()
+            }
+        };
+        let pool = [record(0x08, '●', 0), record(0x28, '☐', 0x2611)];
+        let shape = |head_type, numbering_id| RParaShape {
+            head_type,
+            numbering_id,
+            para_level: 1,
+            ..Default::default()
+        };
+        let tick = lift_bullet(&shape(HeadType::Bullet, 2), &pool).expect("bullet");
+        assert!(tick.is_tick_box() && !tick.checked);
+        assert_eq!((tick.mark(), tick.level), (Some("☐"), 1));
+        assert_eq!(tick.def.checked_mark, "☑");
+        assert!(tick.def.auto_indent && tick.def.text_offset_percent);
+        assert_eq!((tick.def.text_offset, tick.def.char_pr), (50, None));
+
+        let plain = lift_bullet(&shape(HeadType::Bullet, 1), &pool).expect("bullet");
+        assert!(!plain.is_tick_box());
+        assert_eq!(
+            (plain.mark(), plain.def.checked_mark.as_str()),
+            (Some("●"), "")
+        );
+
+        assert_eq!(lift_bullet(&shape(HeadType::Number, 1), &pool), None);
+        assert_eq!(lift_bullet(&shape(HeadType::Bullet, 0), &pool), None);
+        assert_eq!(lift_bullet(&shape(HeadType::Bullet, 3), &pool), None);
+    }
 
     /// #466: rhwp holds paragraph margins/spacing (and non-PERCENT line spacing) at 2× HWPUNIT for
     /// BOTH sources — the HWP5 record as stored, HWPX after rhwp doubles `hp:case`. The IR is

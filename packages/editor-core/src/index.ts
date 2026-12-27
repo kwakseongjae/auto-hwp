@@ -155,6 +155,7 @@ export type {
   CellCaretRect,
   CellHit,
   CellTextHit,
+  TickBox,
   DocContext,
   FindMatch,
   FindOptions,

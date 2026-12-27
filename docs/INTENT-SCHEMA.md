@@ -1100,10 +1100,11 @@ visual affinity**를 쓴다. 반면 아래 `CaretRectBody`는 주소의 canonica
 | `page_break_before` | boolean | 문단 앞에서 항상 쪽 나눔(문단 모양 `pageBreakBefore`). 문단 하나에만 붙는 강제 쪽 나누기(`<hp:p pageBreak>`)와는 다르다 | ○ |
 | `align` | string | `left`\|`center`\|`right`\|`justify`\|`distribute`\|`distribute_space` | ○ |
 | `line_spacing_pct` | integer | 줄 간격 %(≥ 1, PERCENT) | ○ |
+| `checked` | boolean | 확인란 글머리표(☐ ↔ ☑)를 켜고 끈다(`hh:paraPr checked`). 확인란이 없는 문단이면 `invalid target`. 누른 자리의 확인란은 `tickBoxAt` 이 `section` · `block` · `path` · `para` 로 답한다 | ○ |
 | `path` | CellStep[]/null | **#490 추가.** 표 셀 안 문단 — 셀까지의 경로. `para` 와 함께만 쓴다(하나만 주면 `invalid intent`) | ○ |
 | `para` | integer/null | **#490 추가.** 그 셀 안의 블록 순번. 표거나 글상자 · 캡션의 글이면 `invalid target` | ○ |
 
-바꿀 속성(`keep_with_next` ~ `line_spacing_pct`)은 모두 선택이고 **하나 이상** 있어야 한다(없으면 `invalid intent`).
+바꿀 속성(`keep_with_next` ~ `checked`)은 모두 선택이고 **하나 이상** 있어야 한다(없으면 `invalid intent`).
 
 - **그 문단만** 바뀐다. 내보내기는 그 문단이 쓰던 원래 `hh:paraPr` 를 **통째로 복제**하고 요청한 속성만 바꾼다 —
   번호 · 글머리표(`hh:heading`) · 탭 · 테두리 · 여백 · 다른 나눔 설정은 그대로다. 같은 모양을 쓰던 다른 문단의

@@ -618,6 +618,19 @@ impl HwpDoc {
             .transpose()
     }
 
+    /// The tick box (확인란 글머리표) under own-render px `(x, y)` on `page` — a JSON **string**
+    /// `{section, block, path, para, checked, x, y, w, h}` whose address `SetParagraphShape` takes, or
+    /// JS `null` off any tick box (018).
+    #[wasm_bindgen(js_name = tickBoxAt)]
+    pub fn tick_box_at(&self, page: u32, x: f64, y: f64) -> Result<Option<String>, JsValue> {
+        let fonts = hwp_session::own_render_fonts_with(&self.fonts);
+        let b = self.with_placed(|doc, placed| {
+            hwp_session::tick_box_at_placed(doc, placed, fonts.as_ref(), page, x, y)
+        })?;
+        b.map(|b| serde_json::to_string(&b).map_err(|e| js_err("serialize", &e.to_string())))
+            .transpose()
+    }
+
     /// Cell-addressed caret, geometry half (issue 053): the caret rect at char `offset` of the
     /// `para`-th paragraph of cell `(row, col)` of the table block at `(section, block)` — a JSON
     /// **string** `{page, x, top, height}` (own-render px + the owning fragment's 0-based page), or

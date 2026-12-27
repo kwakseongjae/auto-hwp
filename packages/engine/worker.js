@@ -43,6 +43,7 @@ const METHODS = new Set([
   'tableCellAt',
   'cellBoxes',
   'cellTextHit',
+  'tickBoxAt',
   'cellCaretRect',
   'cellCaretRectPath',
   'bodyTextHit',

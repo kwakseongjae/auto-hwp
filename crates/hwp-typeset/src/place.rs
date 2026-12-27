@@ -1468,7 +1468,7 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
                         vert += ps.map(|s| s.space_before).unwrap_or(0).max(0) as f64;
                     }
                     let ratio = line_spacing_ratio(p, doc);
-                    let ind = indent_of(p, doc, body_w);
+                    let ind = indent_of(p, doc, body_w, fonts);
                     let lines = layout_paragraph(p, doc, ind.wrap_w, fonts);
                     let mut line_pages = Vec::with_capacity(lines.len().max(1));
                     // #542 — 떠 있는 「자리 차지」 도형의 띠. NaiveLayout · place_doc 과 같은 계획.
@@ -1905,7 +1905,7 @@ fn block_pages_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Ve
                         flow.add(shape.map(|value| value.space_before).unwrap_or(0).max(0) as f64);
                     }
                     let ratio = line_spacing_ratio(paragraph, doc);
-                    let indent = indent_of(paragraph, doc, flow.min_width());
+                    let indent = indent_of(paragraph, doc, flow.min_width(), fonts);
                     let lines = layout_paragraph(paragraph, doc, indent.wrap_w, fonts);
                     let mut recorded = false;
                     // #542 — 떠 있는 「자리 차지」 도형의 띠(layout_columns 와 같은 계획).
@@ -2161,10 +2161,17 @@ struct Indent {
     left: f64,
     first_extra: f64,
     wrap_w: f64,
+    /// 글머리표 — how far before the first line's text its mark starts (0 = none).
+    mark: f64,
 }
 
 /// Resolve indent geometry for a paragraph against an available width (body width or cell text width).
-fn indent_of(p: &Paragraph, doc: &SemanticDoc, avail_w: f64) -> Indent {
+fn indent_of(
+    p: &Paragraph,
+    doc: &SemanticDoc,
+    avail_w: f64,
+    fonts: &dyn FontMetricsProvider,
+) -> Indent {
     let ps = doc.para_shapes.get(p.para_shape);
     let left = ps.map(|s| s.left_margin).unwrap_or(0).max(0) as f64;
     let indent = ps.map(|s| s.indent).unwrap_or(0) as f64;
@@ -2175,11 +2182,49 @@ fn indent_of(p: &Paragraph, doc: &SemanticDoc, avail_w: f64) -> Indent {
     // not going past the page/body left). Hanging text simply starts back at the block left edge.
     let first_extra = indent.max(-left);
     // Wrap width shrinks by left+right block margins so line breaking respects the inset. Keep ≥1.
-    let wrap_w = crate::paragraph_wrap_width(p, doc, avail_w);
+    let wrap_w = crate::paragraph_wrap_width(p, doc, avail_w, fonts);
+    // A 글머리표 moves the first line's text past the mark, and the lines after it too when it hangs.
+    let head = crate::paragraph_head(p, doc, fonts);
     Indent {
-        left,
-        first_extra,
+        left: left + head.hang,
+        first_extra: first_extra + head.width - head.hang,
         wrap_w,
+        mark: head.width,
+    }
+}
+
+/// Draw the 글머리표 of `p` before its first line's text, which starts at `x`.
+fn place_mark(
+    page: &mut PlacedPage,
+    p: &Paragraph,
+    x: f64,
+    baseline: f64,
+    doc: &SemanticDoc,
+    fonts: &dyn FontMetricsProvider,
+) {
+    let Some((bullet, cs, size)) = crate::paragraph_mark(p, doc) else {
+        return;
+    };
+    let mut x = x;
+    for ch in bullet.mark().unwrap_or_default().chars() {
+        let ch = crate::mark_glyph(ch);
+        let slot = crate::script_slot(ch);
+        page.glyphs.push(PlacedGlyph {
+            x,
+            baseline,
+            ch,
+            size: f64::from(size),
+            color: cs.map(|c| c.text_color).unwrap_or_default(),
+            underline: false,
+            bold: cs.is_some_and(|c| c.bold),
+            italic: cs.is_some_and(|c| c.italic),
+            font: display_font(cs, slot, fonts),
+            cluster: None,
+            origin: PlacedGlyphOrigin::GeneratedMarker,
+            scale_x: 1.0,
+            ink_dx: 0.0,
+        });
+        x += crate::mark_advance(ch, cs, size, fonts);
     }
 }
 
@@ -2219,7 +2264,7 @@ fn place_paragraph(
         .unwrap_or_default();
     let ratio = line_spacing_ratio(p, doc);
     // Paragraph indent: block left/right margins shrink the wrap width; first-line indent shifts line 0.
-    let ind = indent_of(p, doc, body_w);
+    let ind = indent_of(p, doc, body_w, fonts);
     let lines = layout_paragraph(p, doc, ind.wrap_w, fonts);
     // 첫 줄이 놓인 쪽 — 쪽 번호 표지가 효력을 내는 쪽이다(줄이 없으면 지금 쪽).
     let mut first_line_page = None;
@@ -2287,6 +2332,9 @@ fn place_paragraph(
                 _ => 0.0,
             };
         let baseline = line_top + ls.baseline;
+        if li == 0 && ind.mark > 0.0 && !hide {
+            place_mark(pg, p, x0 - ind.mark, baseline, doc, fonts);
+        }
 
         // Walk this line's glyphs, accumulating x by real advances.
         let start = ls.text_pos as usize;
@@ -2402,7 +2450,7 @@ fn place_paragraph_columns(
         .map(|cap| flow.min_width().min(cap))
         .unwrap_or_else(|| flow.min_width())
         .max(1.0);
-    let ind = indent_of(p, doc, layout_width);
+    let ind = indent_of(p, doc, layout_width, fonts);
     let lines = layout_paragraph(p, doc, ind.wrap_w, fonts);
     let mut first_line_page = None;
     // #542 — 떠 있는 「자리 차지」 도형의 띠(layout_columns · block_pages_columns 와 같은 계획).
@@ -2490,6 +2538,9 @@ fn place_paragraph_columns(
             .unwrap_or(atoms.len());
         let mut x = x0;
         let page_out = pages.last_mut().expect("placed document always has a page");
+        if line_index == 0 && ind.mark > 0.0 {
+            place_mark(page_out, p, x0 - ind.mark, baseline, doc, fonts);
+        }
         for atom in atoms.get(start..end.min(atoms.len())).unwrap_or(&[]) {
             x += place_atom(
                 page_out, atom, x, line_top, baseline, doc, fonts, section, block, 1.0,
@@ -3505,7 +3556,7 @@ fn cell_hides_ink_measured_with_policy(
         }
         let atoms = paragraph_atoms(p, doc, fonts);
         let ratio = line_spacing_ratio(p, doc);
-        let ind = indent_of(p, doc, textw);
+        let ind = indent_of(p, doc, textw, fonts);
         let lines = layout_paragraph(p, doc, ind.wrap_w, fonts);
         for (li, ls) in lines.iter().enumerate() {
             let start = ls.text_pos as usize;
@@ -3514,9 +3565,10 @@ fn cell_hides_ink_measured_with_policy(
                 .map(|n| n.text_pos as usize)
                 .unwrap_or(atoms.len());
             let line_atoms = atoms.get(start..end.min(atoms.len())).unwrap_or(&[]);
-            let text_ink = line_atoms
-                .iter()
-                .any(|atom| matches!(atom, ParagraphAtom::Glyph(_)) && atom.paints());
+            let text_ink = (li == 0 && ind.mark > 0.0)
+                || line_atoms
+                    .iter()
+                    .any(|atom| matches!(atom, ParagraphAtom::Glyph(_)) && atom.paints());
             let box_ink = line_atoms
                 .iter()
                 .any(|atom| !matches!(atom, ParagraphAtom::Glyph(_)) && atom.paints());
@@ -3636,7 +3688,7 @@ fn place_cell_content(
             .unwrap_or_default();
         let ratio = line_spacing_ratio(p, doc);
         // Same paragraph indent as the body: block left/right margins shrink wrap; first line shifts.
-        let ind = indent_of(p, doc, textw);
+        let ind = indent_of(p, doc, textw, fonts);
         let lines = layout_paragraph(p, doc, ind.wrap_w, fonts);
         for (li, ls) in lines.iter().enumerate() {
             let line_indent = ind.left + if li == 0 { ind.first_extra } else { 0.0 };
@@ -3663,13 +3715,17 @@ fn place_cell_content(
                 .map(|n| n.text_pos as usize)
                 .unwrap_or(atoms.len());
             let line_atoms = atoms.get(start..end.min(atoms.len())).unwrap_or(&[]);
+            let marked = li == 0 && ind.mark > 0.0;
             if baseline > clip_y {
                 // A blank line below the box loses nothing; only a line that would have put ink counts.
-                if line_atoms.iter().any(ParagraphAtom::paints) {
+                if marked || line_atoms.iter().any(ParagraphAtom::paints) {
                     hidden_lines += 1;
                 }
                 vy += crate::line_advance(ls, ratio);
                 continue;
+            }
+            if marked {
+                place_mark(pg, p, x0 - ind.mark, baseline, doc, fonts);
             }
             let mut x = x0;
             for atom in line_atoms {
@@ -3877,7 +3933,7 @@ fn walk_cell_lines(
             .map(|s| s.align)
             .unwrap_or_default();
         let ratio = line_spacing_ratio(p, doc);
-        let ind = indent_of(p, doc, textw);
+        let ind = indent_of(p, doc, textw, fonts);
         let lines = layout_paragraph(p, doc, ind.wrap_w, fonts);
         for (li, ls) in lines.iter().enumerate() {
             let line_indent = ind.left + if li == 0 { ind.first_extra } else { 0.0 };

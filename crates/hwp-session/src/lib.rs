@@ -1609,6 +1609,127 @@ pub fn cell_text_hit_placed(
     })
 }
 
+// ---- Tick boxes (확인란 글머리표) ---------------------------------------------------------------
+
+/// The tick box under a click: the address `SetParagraphShape` takes to turn it on or off, whether it is on,
+/// and the mark's box in own-render px.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct TickBoxDto {
+    pub section: usize,
+    /// The paragraph, or the top-level table that holds it.
+    pub block: usize,
+    /// The cell, outer to inner. `None` in the body.
+    pub path: Option<Vec<CellAddrDto>>,
+    /// The paragraph's block number in that cell. `None` in the body.
+    pub para: Option<usize>,
+    pub checked: bool,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+/// How far outside its mark a click still means the box, px.
+const TICK_BOX_REACH: f64 = 2.0;
+
+/// The tick box at PAGE-LOCAL px `(x, y)`, or `None` (018). A mark is no text, so the text hits
+/// ([`cell_text_hit_placed`], [`body_text_hit_placed`]) answer the caret after it.
+pub fn tick_box_at_placed(
+    doc: &SemanticDoc,
+    placed: &PlacedDoc,
+    fonts: &dyn hwp_model::prelude::FontMetricsProvider,
+    page: u32,
+    x: f64,
+    y: f64,
+) -> Option<TickBoxDto> {
+    use hwp_model::prelude::{Block, ParaBullet, Paragraph};
+    let bullet = |p: &Paragraph| -> Option<&ParaBullet> {
+        doc.para_shapes
+            .get(p.para_shape)?
+            .bullet
+            .as_deref()
+            .filter(|b| b.is_tick_box())
+    };
+    // The caret before the paragraph's first character stands where its text starts: the mark is one
+    // `ParagraphHead::width` to the left.
+    let mark_box = |p: &Paragraph, caret_x: f64, top: f64, height: f64| {
+        let head = hwp_typeset::paragraph_head(p, doc, fonts);
+        (
+            caret_x - head.width / HWPUNIT_PER_PX,
+            top,
+            head.mark / HWPUNIT_PER_PX,
+            height,
+        )
+    };
+    let inside = |(bx, by, bw, bh): (f64, f64, f64, f64)| {
+        x >= bx - TICK_BOX_REACH && x <= bx + bw + TICK_BOX_REACH && y >= by && y <= by + bh
+    };
+    if let Some(hit) = cell_text_hit_placed(doc, placed, fonts, page, x, y) {
+        let path = hit.path.unwrap_or_else(|| {
+            vec![CellAddrDto {
+                block: hit.block,
+                row: hit.row.unwrap_or(0),
+                col: hit.col.unwrap_or(0),
+            }]
+        });
+        let cell = resolve_cell_path(doc, hit.section, &path)?;
+        // The caret counts the cell's lines of text: a paragraph is one more than its own line breaks.
+        let mut line = 0;
+        for (para, p) in cell.lines() {
+            let breaks = p
+                .runs
+                .iter()
+                .flat_map(|r| &r.content)
+                .map(|i| match i {
+                    hwp_model::prelude::Inline::Text(t) => t.matches('\n').count(),
+                    _ => 0,
+                })
+                .sum::<usize>();
+            let at = line;
+            line += breaks + 1;
+            let Some(bullet) = bullet(p) else { continue };
+            let Some(caret) =
+                cell_caret_rect_path_placed(doc, placed, fonts, hit.section, &path, at, 0)
+            else {
+                continue;
+            };
+            let mark = mark_box(p, caret.x, caret.top, caret.height);
+            if caret.page == page && inside(mark) {
+                return Some(TickBoxDto {
+                    section: hit.section,
+                    block: path[0].block,
+                    path: Some(path),
+                    para: Some(para),
+                    checked: bullet.checked,
+                    x: mark.0,
+                    y: mark.1,
+                    w: mark.2,
+                    h: mark.3,
+                });
+            }
+        }
+        return None;
+    }
+    let hit = own_hit_test_placed(doc, placed, page, x, y)?;
+    let Some(Block::Paragraph(p)) = doc.sections.get(hit.section)?.blocks.get(hit.block) else {
+        return None;
+    };
+    let bullet = bullet(p)?;
+    let caret = body_caret_rect_placed(doc, placed, fonts, page, hit.section, hit.block, 0)?;
+    let mark = mark_box(p, caret.x, caret.y, caret.h);
+    inside(mark).then(|| TickBoxDto {
+        section: hit.section,
+        block: hit.block,
+        path: None,
+        para: None,
+        checked: bullet.checked,
+        x: mark.0,
+        y: mark.1,
+        w: mark.2,
+        h: mark.3,
+    })
+}
+
 // ---- Body-paragraph caret (own-render PlacedGlyph authority) ----------------------------------
 
 /// Body-paragraph caret rect in own-render PX. `w == 0`: the engine defines the DOCUMENT caret as a
@@ -1816,6 +1937,8 @@ fn body_paragraph_geom(
         let (empty_page, empty_band) = bands.iter().copied().find(|(_, band)| band.h > 0.0)?;
         // #542 — a floating 「자리 차지」 도형 stretches the paragraph's band to its own height; the caret is
         // still the one empty line (the band absorbs the line, it does not grow it).
+        // 글머리표 — typing starts after the mark.
+        let text_x = empty_band.x + hwp_typeset::paragraph_head(p, doc, fonts).width;
         let height = if hwp_typeset::floating_flow_band(p).is_some() {
             hwp_typeset::layout_paragraph(p, doc, empty_band.w.max(1.0), fonts)
                 .first()
@@ -1831,8 +1954,8 @@ fn body_paragraph_geom(
                 page: empty_page,
                 start: 0,
                 end: chars.len(),
-                x0: empty_band.x,
-                end_x: empty_band.x,
+                x0: text_x,
+                end_x: text_x,
                 top: empty_band.y,
                 height,
                 chars: chars
@@ -1840,7 +1963,7 @@ fn body_paragraph_geom(
                     .enumerate()
                     .map(|(offset, _)| BodyCharGeom {
                         offset,
-                        x: empty_band.x,
+                        x: text_x,
                         advance: 0.0,
                     })
                     .collect(),
@@ -1855,9 +1978,12 @@ fn body_paragraph_geom(
     let ps = doc.para_shapes.get(p.para_shape);
     let left = ps.map(|s| s.left_margin).unwrap_or(0).max(0) as f64;
     let indent = ps.map(|s| s.indent).unwrap_or(0) as f64;
-    let first_extra = indent.max(-left);
+    // 글머리표 — the text starts after the mark (`place::indent_of`).
+    let head = hwp_typeset::paragraph_head(p, doc, fonts);
+    let first_extra = indent.max(-left) + head.width - head.hang;
+    let left = left + head.hang;
     // #564 — the same wrap width every walk uses.
-    let wrap_w = hwp_typeset::paragraph_wrap_width(p, doc, body_w);
+    let wrap_w = hwp_typeset::paragraph_wrap_width(p, doc, body_w, fonts);
     let align = ps.map(|s| s.align).unwrap_or_default();
     let laid = hwp_typeset::layout_paragraph(p, doc, wrap_w, fonts);
     if laid.is_empty() {
@@ -1922,7 +2048,9 @@ fn body_paragraph_geom(
             .glyphs
             .iter()
             .filter(|g| {
-                (g.baseline - expected_baseline).abs() <= EPS
+                // A 글머리표 is drawn on the line but is no model char.
+                g.origin != hwp_typeset::PlacedGlyphOrigin::GeneratedMarker
+                    && (g.baseline - expected_baseline).abs() <= EPS
                     && g.x >= band.x - EPS
                     && g.x <= band.x + band.w + EPS
             })
@@ -2507,6 +2635,8 @@ pub struct ParaShapeWords {
     pub align: &'static str,
     /// Percent; `None` for the other kinds (fixed, between lines, at least).
     pub line_spacing_pct: Option<u32>,
+    /// Whether the paragraph's tick box is on; `None` when it has none.
+    pub checked: Option<bool>,
 }
 
 fn para_shape_words(doc: &SemanticDoc, index: usize) -> ParaShapeWords {
@@ -2527,6 +2657,11 @@ fn para_shape_words(doc: &SemanticDoc, index: usize) -> ParaShapeWords {
             (LineSpacingType::Percent, v) => u32::try_from(v).ok(),
             _ => None,
         },
+        checked: shape
+            .bullet
+            .as_deref()
+            .filter(|b| b.is_tick_box())
+            .map(|b| b.checked),
     }
 }
 

@@ -54,9 +54,12 @@ pub fn parse_header_pools(header: &str) -> HeaderPools {
             pools.char.insert(id, cs);
         }
     });
+    let bullets = parse_bullets(header);
     each_element(header, "<hh:paraPr ", "</hh:paraPr>", |elem| {
         if let Some(id) = first_attr(elem, "id").and_then(|v| v.parse().ok()) {
-            pools.para.insert(id, parse_para_pr(elem));
+            let mut shape = parse_para_pr(elem);
+            shape.bullet = parse_para_bullet(elem, &bullets).map(Box::new);
+            pools.para.insert(id, shape);
         }
     });
     // C2 (#196): the borderFill pool — every table/cell's `borderFillIDRef` resolves here to its
@@ -68,6 +71,146 @@ pub fn parse_header_pools(header: &str) -> HeaderPools {
         }
     });
     pools
+}
+
+/// The `<hh:bullet>` pool (글머리표), keyed by id.
+pub fn parse_bullets(header: &str) -> std::collections::BTreeMap<u64, Bullet> {
+    let mut map = std::collections::BTreeMap::new();
+    each_element(header, "<hh:bullet ", "</hh:bullet>", |elem| {
+        let Some((a0, a1)) = tag_range(elem, "<hh:bullet") else {
+            return;
+        };
+        let open = &elem[a0..a1];
+        let Some(id) = tag_attr(open, "id").and_then(|v| v.parse().ok()) else {
+            return;
+        };
+        let head = tag_range(elem, "<hh:paraHead").map_or("", |(b0, b1)| &elem[b0..b1]);
+        let text = |name| {
+            tag_attr(open, name)
+                .and_then(|v| quick_xml::escape::unescape(v).ok())
+                .unwrap_or_default()
+                .into_owned()
+        };
+        let on = |name| matches!(tag_attr(head, name), Some("1") | Some("true"));
+        let number = |name| tag_attr(head, name).and_then(|v| v.parse::<i32>().ok());
+        map.insert(
+            id,
+            Bullet {
+                mark: text("char"),
+                checked_mark: text("checkedChar"),
+                checkable: on("checkable"),
+                picture: matches!(tag_attr(open, "useImage"), Some("1") | Some("true")),
+                align: match tag_attr(head, "align") {
+                    Some("CENTER") => HorizontalAlign::Center,
+                    Some("RIGHT") => HorizontalAlign::Right,
+                    _ => HorizontalAlign::Left,
+                },
+                use_inst_width: on("useInstWidth"),
+                auto_indent: on("autoIndent"),
+                width_adjust: number("widthAdjust").unwrap_or(0),
+                text_offset: number("textOffset").unwrap_or(0),
+                text_offset_percent: tag_attr(head, "textOffsetType") != Some("HWPUNIT"),
+                char_pr: tag_attr(head, "charPrIDRef")
+                    .and_then(|v| v.parse().ok())
+                    .filter(|id| *id != u32::MAX),
+            },
+        );
+    });
+    map
+}
+
+/// The 글머리표 a `<hh:paraPr>` names (`<hh:heading type="BULLET" idRef level>`).
+fn parse_para_bullet(
+    elem: &str,
+    bullets: &std::collections::BTreeMap<u64, Bullet>,
+) -> Option<ParaBullet> {
+    let (a0, a1) = tag_range(elem, "<hh:heading")?;
+    let heading = &elem[a0..a1];
+    if tag_attr(heading, "type") != Some("BULLET") {
+        return None;
+    }
+    let id: u64 = tag_attr(heading, "idRef")?.parse().ok()?;
+    let open = &elem[..elem.find('>')?];
+    Some(ParaBullet {
+        def: bullets.get(&id)?.clone(),
+        level: tag_attr(heading, "level")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0),
+        checked: matches!(tag_attr(open, "checked"), Some("1") | Some("true")),
+    })
+}
+
+/// A `<hh:bullet>` element for `bullet`. A mark with its own char shape falls back to the paragraph's:
+/// `char_pr` is an id of the document it came from.
+pub fn synthesize_bullet(id: u64, bullet: &Bullet) -> String {
+    let bit = |v: bool| u8::from(v);
+    let checked = if bullet.checked_mark.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " checkedChar=\"{}\"",
+            quick_xml::escape::escape(&bullet.checked_mark)
+        )
+    };
+    format!(
+        "<hh:bullet id=\"{id}\" char=\"{}\" useImage=\"0\"{checked}><hh:paraHead level=\"0\" align=\"{}\" useInstWidth=\"{}\" autoIndent=\"{}\" widthAdjust=\"{}\" textOffsetType=\"{}\" textOffset=\"{}\" numFormat=\"DIGIT\" charPrIDRef=\"{}\" checkable=\"{}\"/></hh:bullet>",
+        quick_xml::escape::escape(&bullet.mark),
+        align_token(bullet.align).unwrap_or("LEFT"),
+        bit(bullet.use_inst_width),
+        bit(bullet.auto_indent),
+        bullet.width_adjust,
+        if bullet.text_offset_percent { "PERCENT" } else { "HWPUNIT" },
+        bullet.text_offset,
+        u32::MAX,
+        bit(bullet.checkable),
+    )
+}
+
+/// `para_pr` with the 글머리표 `id` on it.
+pub fn set_para_bullet(para_pr: &str, id: &str, bullet: &ParaBullet) -> String {
+    let heading = format!(
+        "<hh:heading type=\"BULLET\" idRef=\"{id}\" level=\"{}\"/>",
+        bullet.level
+    );
+    let s = match tag_range(para_pr, "<hh:heading") {
+        Some((a0, a1)) => splice_tag(para_pr, a0, a1, &heading),
+        None => match tag_range(para_pr, "<hh:align") {
+            Some((_, end)) => format!("{}{heading}{}", &para_pr[..end], &para_pr[end..]),
+            None => insert_after_open(para_pr, &heading),
+        },
+    };
+    set_checked(&s, bullet.checked)
+}
+
+/// `<hh:paraPr checked>` — whether a 확인란 글머리표 is ticked.
+fn set_checked(para_pr: &str, checked: bool) -> String {
+    let end = para_pr.find('>').map_or(para_pr.len(), |i| i + 1);
+    let open = set_tag_attr(&para_pr[..end], "checked", if checked { "1" } else { "0" });
+    format!("{open}{}", &para_pr[end..])
+}
+
+/// Add `fragments` to the bullet pool, making the pool (before `<hh:paraProperties>`, its OWPML place) in
+/// a header without one.
+pub fn add_bullets(header: &str, fragments: &str, added: usize) -> String {
+    if added == 0 || header.contains("</hh:bullets>") {
+        return patch_pool(header, "bullets", fragments, added);
+    }
+    let Some(at) = header.find("<hh:paraProperties") else {
+        return header.to_string();
+    };
+    format!(
+        "{}<hh:bullets itemCnt=\"{added}\">{fragments}</hh:bullets>{}",
+        &header[..at],
+        &header[at..]
+    )
+}
+
+/// Attribute `name` of ONE start tag — the whole name only (`char` is not the end of `checkedChar`).
+fn tag_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let pat = format!(" {name}=\"");
+    let start = tag.find(&pat)? + pat.len();
+    let rest = &tag[start..];
+    rest.find('"').map(|end| &rest[..end])
 }
 
 /// Parse one `<hh:fontface lang="{lang}">` pool into `id → face name`. Reads each `<hh:font>`'s open
@@ -1037,7 +1180,10 @@ pub fn derive_para_pr(original: &str, new_id: u64, patch: &ParaShapePatch) -> St
             s.insert_str(at, &el);
         }
     }
-    s
+    match patch.checked {
+        Some(checked) => set_checked(&s, checked),
+        None => s,
+    }
 }
 
 /// OWPML `hh:align@horizontal` token, JUSTIFY included (a derived paraPr states every value it sets).

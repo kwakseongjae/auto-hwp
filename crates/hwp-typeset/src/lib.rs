@@ -957,8 +957,12 @@ impl LayoutEngine for NaiveLayout {
                         }
                         let ratio = line_spacing_ratio(p, doc);
                         // #537 — 문단 왼 · 오른 여백을 뺀 폭에서 줄을 나눈다(place_doc · block_pages 와 같은 폭).
-                        let lines =
-                            layout_paragraph(p, doc, paragraph_wrap_width(p, doc, body_w), fonts);
+                        let lines = layout_paragraph(
+                            p,
+                            doc,
+                            paragraph_wrap_width(p, doc, body_w, fonts),
+                            fonts,
+                        );
                         // #542 — 떠 있는 「자리 차지」 도형의 띠. 세 걸음 · 캐럿이 같은 계획을 따른다.
                         let band = float_band_plan(p, &lines, ratio, vert, body_h);
                         let (band_page, band_top) = (pages.len() - 1, vert);
@@ -1357,7 +1361,7 @@ fn layout_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> LayoutR
                     let lines = layout_paragraph(
                         paragraph,
                         doc,
-                        paragraph_wrap_width(paragraph, doc, flow.min_width()),
+                        paragraph_wrap_width(paragraph, doc, flow.min_width(), fonts),
                         fonts,
                     );
                     // #542 — 떠 있는 「자리 차지」 도형의 띠(한 단 걸음과 같은 계획).
@@ -2777,10 +2781,12 @@ pub fn layout_cell_paragraph(
     cell_text_w: f64,
     fonts: &dyn FontMetricsProvider,
 ) -> Vec<LineSeg> {
-    let ps = doc.para_shapes.get(p.para_shape);
-    let left = ps.map(|s| s.left_margin).unwrap_or(0).max(0) as f64;
-    let right = ps.map(|s| s.right_margin).unwrap_or(0).max(0) as f64;
-    layout_paragraph(p, doc, (cell_text_w - left - right).max(1.0), fonts)
+    layout_paragraph(
+        p,
+        doc,
+        paragraph_wrap_width(p, doc, cell_text_w, fonts),
+        fonts,
+    )
 }
 
 /// [`layout_cell_paragraph`] with this engine's greedy break only ([`layout_paragraph_live`]) — what the
@@ -2791,10 +2797,12 @@ pub fn layout_cell_paragraph_live(
     cell_text_w: f64,
     fonts: &dyn FontMetricsProvider,
 ) -> Vec<LineSeg> {
-    let ps = doc.para_shapes.get(p.para_shape);
-    let left = ps.map(|s| s.left_margin).unwrap_or(0).max(0) as f64;
-    let right = ps.map(|s| s.right_margin).unwrap_or(0).max(0) as f64;
-    layout_paragraph_live(p, doc, (cell_text_w - left - right).max(1.0), fonts)
+    layout_paragraph_live(
+        p,
+        doc,
+        paragraph_wrap_width(p, doc, cell_text_w, fonts),
+        fonts,
+    )
 }
 
 /// Per-row heights (HWPUNIT) — the SINGLE sizing truth shared by the pagination reserve
@@ -4244,11 +4252,119 @@ pub(crate) const NOTHING_DRAWN: usize = usize::MAX;
 /// block_pages took the margins off, so a margin paragraph had more lines in two walks than in the third
 /// (k-water-rfp: 5 against 4) and the page starts drifted apart until a taller table turned the drift
 /// into a different page count.
-pub fn paragraph_wrap_width(p: &Paragraph, doc: &SemanticDoc, avail_w: f64) -> f64 {
+pub fn paragraph_wrap_width(
+    p: &Paragraph,
+    doc: &SemanticDoc,
+    avail_w: f64,
+    fonts: &dyn FontMetricsProvider,
+) -> f64 {
     let ps = doc.para_shapes.get(p.para_shape);
     let left = ps.map(|s| s.left_margin).unwrap_or(0).max(0) as f64;
     let right = ps.map(|s| s.right_margin).unwrap_or(0).max(0) as f64;
-    (avail_w - left - right).max(1.0)
+    (avail_w - left - right - paragraph_head(p, doc, fonts).hang).max(1.0)
+}
+
+/// The room a paragraph's 글머리표 takes before its text. The mark is not text: no line slot, caret offset or
+/// stored line counts it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ParagraphHead {
+    /// From the start of the first line to its text: the mark and the gap after it. 0 = no mark.
+    pub width: f64,
+    /// What every line of the paragraph gives up (자동 내어쓰기): the same width, or 0.
+    pub hang: f64,
+    /// The mark itself, without the gap.
+    pub mark: f64,
+}
+
+pub fn paragraph_head(
+    p: &Paragraph,
+    doc: &SemanticDoc,
+    fonts: &dyn FontMetricsProvider,
+) -> ParagraphHead {
+    let Some((bullet, cs, size)) = paragraph_mark(p, doc) else {
+        return ParagraphHead::default();
+    };
+    let advance: f64 = bullet
+        .mark()
+        .unwrap_or_default()
+        .chars()
+        .map(|ch| mark_advance(mark_glyph(ch), cs, size, fonts))
+        .sum();
+    let gap = if bullet.def.text_offset_percent {
+        f64::from(size) * f64::from(bullet.def.text_offset) / 100.0
+    } else {
+        f64::from(bullet.def.text_offset)
+    };
+    let width = (advance + f64::from(bullet.def.width_adjust) + gap).max(0.0);
+    ParagraphHead {
+        width,
+        hang: if bullet.def.auto_indent { width } else { 0.0 },
+        mark: advance.min(width),
+    }
+}
+
+/// The 글머리표 `p` shows, with the char shape and size it is drawn in: its own, else the paragraph's first.
+pub(crate) fn paragraph_mark<'a>(
+    p: &Paragraph,
+    doc: &'a SemanticDoc,
+) -> Option<(&'a ParaBullet, Option<&'a CharShape>, i32)> {
+    let bullet = doc.para_shapes.get(p.para_shape)?.bullet.as_deref()?;
+    bullet.mark()?;
+    if p.is_table_anchor || p.not_a_line {
+        return None;
+    }
+    let own = bullet
+        .def
+        .char_pr
+        .and_then(|id| doc.header_pools.char.get(&u64::from(id)));
+    let cs = own.or_else(|| {
+        p.runs
+            .first()
+            .and_then(|r| doc.char_shapes.get(r.char_shape))
+    });
+    let size = cs.map(|c| c.height).filter(|h| *h > 0).unwrap_or(1000);
+    Some((bullet, cs, size))
+}
+
+/// The width of one mark character. Hardly any text face has the ballot boxes ☐ ☑ ☒, so a provider answers for
+/// them with whatever stands for a missing glyph; Hangul's own faces draw them 0.978 em wide (Hangul PDF).
+pub(crate) fn mark_advance(
+    ch: char,
+    cs: Option<&CharShape>,
+    size: i32,
+    fonts: &dyn FontMetricsProvider,
+) -> f64 {
+    match ch {
+        '\u{2610}'..='\u{2612}' => f64::from(size) * 0.978,
+        _ => fonts.advance_width(&resolved_font_key(cs, ch, fonts), ch, size),
+    }
+}
+
+/// The character a mark is drawn with. Hangul keeps the Wingdings marks of its 글머리표 list at U+F000 + code,
+/// which no text face has.
+pub(crate) fn mark_glyph(ch: char) -> char {
+    match ch {
+        '\u{F06C}' | '\u{F06D}' => '●',
+        '\u{F06E}' => '■',
+        '\u{F06F}'..='\u{F072}' => '□',
+        '\u{F075}' => '◆',
+        '\u{F076}' => '❖',
+        '\u{F09F}' => '•',
+        '\u{F09E}' | '\u{F0A0}' => '·',
+        '\u{F0A1}'..='\u{F0A3}' => '○',
+        '\u{F0A4}' => '◉',
+        '\u{F0A5}' => '◎',
+        '\u{F0A7}' => '▪',
+        '\u{F0A8}' => '□',
+        '\u{F0AB}' => '★',
+        '\u{F0D8}' => '➢',
+        '\u{F0E8}' => '➔',
+        '\u{F0F0}' => '⇨',
+        '\u{F0FC}' => '✔',
+        '\u{F0FD}' => '☒',
+        '\u{F0FE}' => '☑',
+        _ => subst_glyph(ch),
+    }
 }
 
 /// #541 — 쪽마다 감출 수 있는 빈 줄의 수. 한글이 저장한 줄(15건 · 2문서)에서 쪽마다 둘까지 겹쳐 남고 셋째는 다음 쪽으로
