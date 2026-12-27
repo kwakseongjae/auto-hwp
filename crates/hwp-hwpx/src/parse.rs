@@ -505,6 +505,10 @@ struct TblFrame {
     /// The table's own `<hp:pos>` (its first, before any cell) was seen — later ones belong to a caption's
     /// or a cell's objects.
     pos_seen: bool,
+    /// The table's own `<hp:sz height>`.
+    object_height: HwpUnit,
+    /// A cell's stored line is not below the one before it: the cell ran on to a next page.
+    lines_start_over: bool,
     /// #643 — the table's own `<hp:pos treatAsChar="1">`: it sits IN its host paragraph's line.
     inline: bool,
     /// #543 — open-도형 depth (`shapes.len()`) when this table opened: a `<hp:caption>` at this depth, outside
@@ -536,6 +540,8 @@ impl TblFrame {
             text_wrap: String::new(),
             z_order: 0,
             pos_seen: false,
+            object_height: 0,
+            lines_start_over: false,
             inline: false,
             shapes_depth: 0,
             caption: None,
@@ -1768,6 +1774,7 @@ pub(crate) fn parse_section(
                 b"sz" => {
                     if let Some(f) = tbls.last_mut().filter(|f| f.cell.is_none() && !f.pos_seen) {
                         f.table.size_locked = attr_flag(&e, b"protect").unwrap_or(false);
+                        f.object_height = attr_i32(&e, b"height").unwrap_or(0);
                     }
                     mark_not_simple(&mut paras);
                 }
@@ -1855,6 +1862,8 @@ pub(crate) fn parse_section(
                             } else if frame.cur_cell_last_vert.is_some_and(|last| vert < last) {
                                 frame.cur_cell_page_segments += 1;
                             }
+                            frame.lines_start_over |=
+                                frame.cur_cell_last_vert.is_some_and(|last| vert <= last);
                             frame.cur_cell_last_vert = Some(vert);
                         }
                     }
@@ -2222,6 +2231,15 @@ pub(crate) fn parse_section(
                             } else {
                                 f.table.stored_row_heights = stored;
                             }
+                        }
+                        let row = f.geoms.iter().map(|g| g.height).max().unwrap_or(0);
+                        if f.table.rows == 1
+                            && f.pos_seen
+                            && !f.inline
+                            && (1..row).contains(&f.object_height)
+                            && !f.lines_start_over
+                        {
+                            f.table.page_foot_height = Some(f.object_height);
                         }
                         // The table's OWN outline borderFill (표 외곽 테두리).
                         if let Some(bf) = f.border_ref.and_then(|id| borders.get(&id)) {
@@ -3980,6 +3998,24 @@ pub(crate) mod tests {
                 _ => None,
             })
             .expect("table")
+    }
+
+    /// A one-row table saved lower than its cell was lowered at the foot of a page — unless its text ran on to the next
+    /// (the stored lines start over) or it stands in a line (글자처럼 취급).
+    #[test]
+    fn a_one_row_table_saved_lower_than_its_cell_was_lowered_at_the_page_foot() {
+        let drawn = |object: i32, inline: u8, second_line: i32| {
+            let xml = format!(
+                r#"<hs:sec xmlns:hs="s" xmlns:hp="p"><hp:p><hp:run><hp:tbl rowCnt="1" colCnt="1" textWrap="TOP_AND_BOTTOM"><hp:sz width="1000" height="{object}"/><hp:pos treatAsChar="{inline}" vertRelTo="PARA" vertOffset="0"/><hp:tr><hp:tc><hp:subList><hp:p><hp:run><hp:t>AB</hp:t></hp:run><hp:linesegarray><hp:lineseg textpos="0" vertpos="0" vertsize="100"/><hp:lineseg textpos="1" vertpos="{second_line}" vertsize="100"/></hp:linesegarray></hp:p></hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="1000" height="900"/></hp:tc></hp:tr></hp:tbl></hp:run></hp:p></hs:sec>"#
+            );
+            let mut blocks = Vec::new();
+            parse_section(&xml, &mut blocks, &mut Vec::new(), &Default::default()).unwrap();
+            find_table(&blocks).page_foot_height
+        };
+        assert_eq!(drawn(700, 0, 160), Some(700));
+        assert_eq!(drawn(900, 0, 160), None, "at its row's height");
+        assert_eq!(drawn(700, 1, 160), None, "in a line");
+        assert_eq!(drawn(700, 0, 0), None, "ran on to the next page");
     }
 
     /// BORDER RECOVERY: a table whose cells ALL reference an all-NONE borderFill (the stripped-

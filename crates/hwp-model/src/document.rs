@@ -1067,6 +1067,11 @@ pub struct Table {
     /// the stored row heights (rows grown to their lines). See [`Table::grow_fixed_rows`] for when it
     /// caps the growth. `None` for HWPX and floating tables.
     pub stored_object_height: Option<HwpUnit>,
+    /// The height Hangul drew this one-row table at when it is less than the row's own (the object height of a table that is
+    /// not 글자처럼 취급). At the foot of a page Hangul lowers such a row to what is left when its text still fits,
+    /// instead of moving the table: every one-row table of the public corpus saved lower than its cells whose lines do
+    /// not run on to a next page (8 of 8) holds them all. `None` for a table drawn at its rows' height or over pages.
+    pub page_foot_height: Option<HwpUnit>,
     /// 「크기 고정」 — `<hp:sz protect="1">`. Hangul keeps a locked table at its saved size: a row stays at its
     /// declared height even where a cell holds more lines than fit, while the same cell in an unlocked
     /// table grows its row. The saved table heights of the public corpus say so (343 HWPX files: every

@@ -735,6 +735,7 @@ impl<'a> Lifter<'a> {
             treat_as_char: lift_table_float(&t.common).map(|_| false),
             // #537 — the object height Hangul drew a 글자처럼 취급 table at.
             stored_object_height: lift_object_height(&t.common),
+            page_foot_height: lift_page_foot_height(t),
             float_placement: lift_table_float(&t.common),
             flow_placement: lift_table_flow(&t.common),
             page_break: Some(match t.page_break {
@@ -1467,6 +1468,25 @@ fn lift_object_height(c: &rhwp::model::shape::CommonObjAttr) -> Option<HwpUnit> 
     c.treat_as_char
         .then(|| HwpUnit::try_from(c.height).ok())
         .flatten()
+}
+
+/// [`Table::page_foot_height`]. A cell with a stored line that is not below the one before it ran on to a next page.
+fn lift_page_foot_height(t: &RTable) -> Option<HwpUnit> {
+    let row = t.cells.iter().map(|c| c.height).max()?;
+    let runs_on = |c: &rhwp::model::table::Cell| {
+        let lines: Vec<i32> = c
+            .paragraphs
+            .iter()
+            .flat_map(|p| p.line_segs.iter().map(|l| l.vertical_pos))
+            .collect();
+        lines.windows(2).any(|pair| pair[1] <= pair[0])
+    };
+    (t.row_count == 1
+        && !t.common.treat_as_char
+        && (1..row).contains(&t.common.height)
+        && !t.cells.iter().any(runs_on))
+    .then(|| HwpUnit::try_from(t.common.height).ok())
+    .flatten()
 }
 
 /// Floating placement of a non-inline table whose text wrap lets it overlap the text

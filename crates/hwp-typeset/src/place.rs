@@ -1643,6 +1643,7 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
                         );
                         vert += t.caption.as_ref().unwrap().spacing.max(0) as f64;
                     }
+                    crate::lower_row_to_page_foot(t, &mut row_h, vert, body_h, body_w, doc, fonts);
                     // `rh <= body_h` on both checks: an over-tall row (taller than the whole body) never
                     // forces a page bump — mirrors place_table + NaiveLayout so the start pages stay aligned.
                     if vert > 0.0
@@ -2739,6 +2740,7 @@ fn place_table(
         new_page(pages, page);
         vert = 0.0;
     }
+    crate::lower_row_to_page_foot(t, &mut row_h, vert, body_h, avail_w, doc, fonts);
     // First-row reserve: if not at page top and even the first row won't fit the remaining body, start
     // the table on a fresh page (a table that fits stays put; one that doesn't begins on a clean page).
     // EXCEPT a row taller than the whole body (e.g. the 자가진단표 wrapped in one 1×1 cell): bumping it to
@@ -7995,6 +7997,42 @@ mod tests {
                 .len(),
             2
         );
+    }
+
+    /// 쪽 끝에 남은 자리보다 조금 큰 한 행 표: 한글이 그 자리에서 낮춰 그렸으면(`page_foot_height`) 옮기지 않고 낮춘다.
+    /// 글이 다 들어가지 않거나 그런 기록이 없으면 다음 쪽으로 간다.
+    #[test]
+    fn a_one_row_table_hangul_lowered_stays_at_the_page_foot() {
+        use crate::LayoutEngine;
+        let pages = |drawn: Option<HwpUnit>, lines: usize| {
+            let mut t = fixed_height_table(1, 9_000, false);
+            t.page_foot_height = drawn;
+            mark_clean_hwpx(&mut t);
+            t.cells[0].blocks = vec![Block::Paragraph(para(&vec!["가"; lines].join("\n")))];
+            let doc = doc_with_page(
+                vec![Block::Paragraph(para("앞 문단")), Block::Table(t)],
+                10_000,
+            );
+            let placed = place_doc(&doc, &ApproxFontMetrics);
+            let on = placed
+                .pages
+                .iter()
+                .position(|p| !p.tables.is_empty())
+                .unwrap();
+            assert_eq!(block_pages(&doc, &ApproxFontMetrics)[0], vec![0, on]);
+            assert_eq!(
+                crate::NaiveLayout
+                    .layout(&doc, &ApproxFontMetrics)
+                    .unwrap()
+                    .pages
+                    .len(),
+                placed.pages.len()
+            );
+            (on, placed.pages[on].tables[0].h)
+        };
+        assert_eq!(pages(None, 2), (1, 9_000.0));
+        assert_eq!(pages(Some(7_000), 2), (0, 7_000.0));
+        assert_eq!(pages(Some(7_000), 5), (1, 9_000.0), "글이 넘친다");
     }
 
     /// 표와 글이 한 문단에 있으면(표 옆 · 아래에 글) 쪽은 그 문단 **앞**에서 넘어간다 — 표와 글 사이가 아니다.

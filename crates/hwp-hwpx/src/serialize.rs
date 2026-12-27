@@ -2389,28 +2389,11 @@ fn build_table_patch(
         bf_ref: &plan.bf_ref,
         wide_blank_is_element: plan.wide_blank_is_element,
     };
-    // Same projection as project_block's Table arm (054) — kept inline because the in-place lane
-    // re-emits from a &Table, not a &Block.
     let et = EmitTable {
-        rows: t.rows.max(1),
-        cols: t.cols.max(1),
-        cells: placed_cells(t),
-        col_widths: t.col_widths.clone(),
-        row_heights: t.row_heights.clone(),
-        padding: t.padding,
-        outer_margin: emit_outer_margin(t),
-        bf_key: bf_spec(&t.borders, None, None).map(|s| bf_key(&s)),
-        page_break: false, // in-place re-emit stays inside the original wrapper <hp:p>
-        fixed_row_heights: t.fixed_row_heights,
-        header_off: table_emit_props(t).1,
-        title_cells_known: t.title_cells_known,
+        // The original wrapper `<hp:p>` and its run stay.
+        holder_para: None,
         holder_char: None,
-        holder_marks: String::new(),
-        holder_para: None, // in-place re-emit stays inside the original holder <hp:p>
-        treat_as_char: table_emit_props(t).0,
-        float: t.float_placement.clone(),
-        tbl_page_break: table_emit_props(t).2,
-        caption: t.caption.as_ref().map(EmitCaption::of),
+        ..EmitTable::of(t)
     };
     let tid = *next_id;
     *next_id += 1;
@@ -3801,6 +3784,8 @@ struct EmitTable {
     /// 높이를 HWPX 로 내보내면 그 사실이 사라졌다 — 다시 열면 행이 내용만큼 자라 쪽수가 늘었다
     /// (`roundtrip_pages`: benchmark1 18쪽 → 19쪽). 아는 것을 적어야 왕복이 성립한다.
     fixed_row_heights: bool,
+    /// [`Table::page_foot_height`] → the table's own `<hp:sz height>`; `None` = the sum of its rows.
+    object_height: Option<i32>,
     /// A-3: the header row was explicitly turned off (`Table::repeat_header_off`) → `repeatHeader="0"`
     /// and no `header="1"` cells. False keeps the legacy header first row.
     header_off: bool,
@@ -3925,27 +3910,7 @@ fn project_block(b: &Block) -> EmitBlock {
             page_break: p.page_break_before,
             lines: p.line_records.clone(),
         },
-        Block::Table(t) => EmitBlock::Table(Box::new(EmitTable {
-            rows: t.rows.max(1),
-            cols: t.cols.max(1),
-            cells: placed_cells(t),
-            col_widths: t.col_widths.clone(),
-            row_heights: t.row_heights.clone(),
-            padding: t.padding,
-            outer_margin: emit_outer_margin(t),
-            bf_key: bf_spec(&t.borders, None, None).map(|s| bf_key(&s)),
-            page_break: false, // set by emit_blocks when an elided anchor carried a break
-            fixed_row_heights: t.fixed_row_heights,
-            header_off: table_emit_props(t).1,
-            title_cells_known: t.title_cells_known,
-            holder_para: t.holder_para_shape,
-            holder_char: t.holder_char_shape,
-            holder_marks: String::new(),
-            treat_as_char: table_emit_props(t).0,
-            float: emit_placement(t),
-            tbl_page_break: table_emit_props(t).2,
-            caption: t.caption.as_ref().map(EmitCaption::of),
-        })),
+        Block::Table(t) => EmitBlock::Table(Box::new(EmitTable::of(t))),
     }
 }
 
@@ -4070,6 +4035,31 @@ fn host_paragraph(blocks: &[Block], i: usize) -> Option<(EmitBlock, usize)> {
 }
 
 impl EmitTable {
+    fn of(t: &Table) -> Self {
+        EmitTable {
+            rows: t.rows.max(1),
+            cols: t.cols.max(1),
+            cells: placed_cells(t),
+            col_widths: t.col_widths.clone(),
+            row_heights: t.row_heights.clone(),
+            padding: t.padding,
+            outer_margin: emit_outer_margin(t),
+            bf_key: bf_spec(&t.borders, None, None).map(|s| bf_key(&s)),
+            page_break: false, // set by emit_blocks when an elided anchor carried a break
+            fixed_row_heights: t.fixed_row_heights,
+            object_height: t.page_foot_height.filter(|_| !t.geometry_edited),
+            header_off: table_emit_props(t).1,
+            title_cells_known: t.title_cells_known,
+            holder_para: t.holder_para_shape,
+            holder_char: t.holder_char_shape,
+            holder_marks: String::new(),
+            treat_as_char: table_emit_props(t).0,
+            float: emit_placement(t),
+            tbl_page_break: table_emit_props(t).2,
+            caption: t.caption.as_ref().map(EmitCaption::of),
+        }
+    }
+
     /// The wrapper of table `blocks[i]` takes the shapes of the anchor paragraph it stands in for: Hangul spaces
     /// the table's line by that paragraph's line spacing and character size. Shapes the table names itself win.
     fn take_dropped_anchor(&mut self, blocks: &[Block], i: usize) {
@@ -4582,7 +4572,9 @@ fn emit_table(out: &mut String, tid: u64, t: &EmitTable, ctx: &BodyCtx, next_id:
         }
         (r..end).map(rh_of).sum()
     };
-    let height = (0..rows).map(rh_of).sum::<u64>();
+    let height = t
+        .object_height
+        .map_or_else(|| (0..rows).map(rh_of).sum::<u64>(), |h| h.max(0) as u64);
     let w = w_total; // table box width = sum of column widths
                      // Outer margins: unknown (editor tables) → the legacy 283 box. See `emit_outer_margin`.
     let [oml, omr, omt, omb] = t.outer_margin.map_or([283; 4], |m| m.map(|v| v.max(0)));

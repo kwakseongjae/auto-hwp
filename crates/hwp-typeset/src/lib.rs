@@ -1197,6 +1197,7 @@ impl LayoutEngine for NaiveLayout {
                         let repeated_header =
                             repeated_header_height(t, rows.first().copied().unwrap_or(0.0), body_h);
                         let mut first_frag_page = pages.len() - 1;
+                        lower_row_to_page_foot(t, &mut rows, vert, body_h, body_w, doc, fonts);
                         for row in 0..rows.len() {
                             let fitted = page_end_last_row_height(
                                 t, row, &rows, vert, body_h, body_w, doc, fonts,
@@ -3179,6 +3180,44 @@ pub(crate) fn page_end_last_row_height(
         }
     }
     fitted
+}
+
+/// Lower a one-row table that does not fit the rest of the page, as Hangul drew it there ([`Table::page_foot_height`]),
+/// when everything in it still shows. Without that evidence a first row moves to the next page
+/// ([`page_end_last_row_height`]).
+pub(crate) fn lower_row_to_page_foot(
+    table: &Table,
+    row_heights: &mut [f64],
+    vert: f64,
+    available: f64,
+    avail_w: f64,
+    doc: &SemanticDoc,
+    fonts: &dyn FontMetricsProvider,
+) {
+    let (Some(drawn), [height]) = (table.page_foot_height, row_heights) else {
+        return;
+    };
+    let lowered = f64::from(drawn).min(available - vert);
+    if !flows_as_hwpx_table(table)
+        || vert <= 0.0
+        || *height > available
+        || vert + *height <= available
+        || lowered < CELL_PAD
+        || table.cells.iter().enumerate().any(|(i, cell)| {
+            let text_width = table_cell_text_width(table, avail_w, i);
+            cell.active
+                && crate::place::cell_hides_page_end_ink(
+                    &cell.blocks,
+                    doc,
+                    text_width,
+                    fonts,
+                    lowered,
+                )
+        })
+    {
+        return;
+    }
+    *height = lowered;
 }
 
 /// Return page-body slices for an HWPX `pageBreak="CELL"` row that is taller than every fresh
