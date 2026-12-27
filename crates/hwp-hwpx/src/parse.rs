@@ -1629,6 +1629,13 @@ pub(crate) fn parse_section(
                         }
                     }
                 }
+                // 표 자신의 `<hp:sz>`(첫 행 앞 · `<hp:pos>` 앞) — 「크기 고정」이면 행이 내용만큼 자라지 않는다.
+                b"sz" => {
+                    if let Some(f) = tbls.last_mut().filter(|f| f.cell.is_none() && !f.pos_seen) {
+                        f.table.size_locked = attr_flag(&e, b"protect").unwrap_or(false);
+                    }
+                    mark_not_simple(&mut paras);
+                }
                 // #544 — 표 자신의 `<hp:pos>`(첫 행 앞의 첫 것). 글 앞 · 글 뒤로 띄운 표면 그 배치를
                 // `float_placement` 로 읽는다 — .hwp 리프트(`lift_table_float`)와 같은 조건 · 같은 필드라
                 // 조판(흐름을 쓰지 않음)과 내보내기(떠 있는 `<hp:pos>` 를 그대로 다시 씀)가 함께 읽는다.

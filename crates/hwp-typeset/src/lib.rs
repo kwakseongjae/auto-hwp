@@ -2779,9 +2779,19 @@ pub(crate) fn repeated_header_height(t: &Table, first_row: f64, body_h: f64) -> 
 }
 
 /// #613 — whether `t`'s declared row heights are FLOORS ([`floor_row_heights`]): a fixed-height table
-/// (`noAdjust="1"`) that is not exact ([`exact_fixed_row_heights`]).
+/// (`noAdjust="1"`) that is not exact ([`exact_fixed_row_heights`]), or a size-locked one
+/// ([`Table::size_locked`]) — Hangul never grows its rows, so blank lines past the declared height do not.
 pub(crate) fn declared_floor_rows(t: &Table) -> bool {
-    t.fixed_row_heights && !exact_fixed_row_heights(t)
+    (t.fixed_row_heights || t.size_locked) && !exact_fixed_row_heights(t)
+}
+
+/// Row `r`'s declared height (HWPUNIT, 0 = none): the fixed or user-set height, else the stored one.
+fn declared_row_height(t: &Table, r: usize) -> i32 {
+    [&t.row_heights, &t.stored_row_heights]
+        .into_iter()
+        .filter_map(|heights| heights.get(r).copied())
+        .find(|&h| h > 0)
+        .unwrap_or(0)
 }
 
 /// #613 — row heights of a declared-floor table ([`declared_floor_rows`]). Hangul keeps a declared row height
@@ -2799,7 +2809,7 @@ fn floor_row_heights(
     doc: &SemanticDoc,
     fonts: &dyn FontMetricsProvider,
 ) -> Vec<f64> {
-    let declared = |r: usize| t.row_heights.get(r).copied().unwrap_or(0).max(0) as f64;
+    let declared = |r: usize| declared_row_height(t, r) as f64;
     let mut row_h: Vec<f64> = (0..t.rows).map(declared).collect();
     // Each cell's stack is typeset ONCE here (its nested tables included) and reused by the ink test,
     // the row need and the span step — measuring it per question re-typeset a nested floor table three

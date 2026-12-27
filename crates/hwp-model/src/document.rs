@@ -971,6 +971,14 @@ pub struct Table {
     /// the stored row heights (rows grown to their lines). See [`Table::grow_fixed_rows`] for when it
     /// caps the growth. `None` for HWPX and floating tables.
     pub stored_object_height: Option<HwpUnit>,
+    /// 「크기 고정」 — `<hp:sz protect="1">`. Hangul keeps a locked table at its saved size: a row stays at its
+    /// declared height even where a cell holds more lines than fit, while the same cell in an unlocked
+    /// table grows its row. The saved table heights of the public corpus say so (343 HWPX files: every
+    /// locked table whose cells need more than their rows is saved at the sum of its declared rows — 11 of
+    /// 11 — and no unlocked table in its host line is — 0 of 507), and so do two Hancom PDFs of such
+    /// tables. The typesetter reads the declared heights as floors (`declared_floor_rows`): it still grows
+    /// a row where this engine would otherwise drop ink.
+    pub size_locked: bool,
     /// True once an OP changed `col_widths`/`row_heights` (표 열너비/행높이 편집) — distinct from the
     /// geometry the HWPX parser now fills from the original `<hp:cellSz>` (issue #196 Batch C). The
     /// HWPX serializer gates its per-cell in-place surgery on `!geometry_edited`: a table whose geometry
