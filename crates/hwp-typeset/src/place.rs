@@ -930,13 +930,7 @@ pub fn place_doc(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDo
                     // vert>body_h and resolved by the NEXT block's page reserve — IDENTICAL to
                     // NaiveLayout, keeping the two page counts in lockstep (a `while vert>body_h` here
                     // would re-fragment an over-tall row that NaiveLayout leaves whole → page drift).
-                    let after = crate::table_after_advance(
-                        t,
-                        &sec.blocks,
-                        blk_idx,
-                        doc,
-                        line_tables.stores(),
-                    );
+                    let after = crate::table_after_advance(t, &sec.blocks, blk_idx, doc);
                     vert = line_tables.end(t, blk_idx, entry, pages.len() - 1, vert, after);
                     if let Some((host, _)) = flow_plan.deferred(blk_idx) {
                         crate::AnchorOrigin::advance_deferred(
@@ -973,7 +967,6 @@ pub fn place_doc(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDo
 /// unchanged and remains the path for every document without a column-zone/break signal.
 fn place_doc_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDoc {
     // #647 — 문서에 저장된 호스트 줄이 있는가(표마다 다시 훑지 않게 한 번).
-    let stores = crate::stores_host_lines(doc);
     let mut pages = vec![PlacedPage::default()];
     let mut page_number_off = Vec::new();
     let mut started = false;
@@ -1289,13 +1282,7 @@ fn place_doc_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Plac
                     }
                     flow.add(crate::table_flow_advance(
                         flow.vert(),
-                        crate::table_after_advance(
-                            table,
-                            &section.blocks,
-                            block_index,
-                            doc,
-                            stores,
-                        ),
+                        crate::table_after_advance(table, &section.blocks, block_index, doc),
                     ));
                     if let Some((host, _)) = flow_plan.deferred(block_index) {
                         crate::AnchorOrigin::advance_deferred(
@@ -1733,13 +1720,7 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
                             vert + t.outer_margin_bottom.max(0) as f64,
                         );
                     }
-                    let after = crate::table_after_advance(
-                        t,
-                        &sec.blocks,
-                        blk_idx,
-                        doc,
-                        line_tables.stores(),
-                    );
+                    let after = crate::table_after_advance(t, &sec.blocks, blk_idx, doc);
                     vert = line_tables.end(t, blk_idx, entry, page_idx, vert, after);
                     if let Some((host, _)) = flow_plan.deferred(blk_idx) {
                         crate::AnchorOrigin::advance_deferred(
@@ -1861,7 +1842,6 @@ fn advance_caption_columns_pages(
 
 fn block_pages_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<Vec<usize>> {
     // #647 — 문서에 저장된 호스트 줄이 있는가(표마다 다시 훑지 않게 한 번).
-    let stores = crate::stores_host_lines(doc);
     let mut output = Vec::with_capacity(doc.sections.len());
     let mut page_index = 0usize;
     let mut started = false;
@@ -2124,13 +2104,7 @@ fn block_pages_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Ve
                     }
                     flow.add(crate::table_flow_advance(
                         flow.vert(),
-                        crate::table_after_advance(
-                            table,
-                            &section.blocks,
-                            block_index,
-                            doc,
-                            stores,
-                        ),
+                        crate::table_after_advance(table, &section.blocks, block_index, doc),
                     ));
                     if let Some((host, _)) = flow_plan.deferred(block_index) {
                         crate::AnchorOrigin::advance_deferred(
@@ -10143,7 +10117,7 @@ mod tests {
     }
 
     /// #647 — 저장 줄 없는 호스트 줄(구역 정의 문단 등)의 간격은 문단 모양으로 셈한다: 비율 60 % · 글자 1,500 이면
-    /// −600. 문서에 저장된 호스트 줄이 하나도 없으면(변환 · 합성) 셈하지 않는다(0).
+    /// −600.
     #[test]
     fn an_unstored_host_line_derives_its_spacing_from_the_paragraph_shape() {
         let host = |para_shape: usize| {
@@ -10199,18 +10173,18 @@ mod tests {
             let Block::Table(t) = &mixed.sections[0].blocks[i] else {
                 unreachable!()
             };
-            crate::table_after_advance(t, &mixed.sections[0].blocks, i, &mixed, true)
+            crate::table_after_advance(t, &mixed.sections[0].blocks, i, &mixed)
         };
         assert_eq!(after(0), -600.0);
         assert_eq!(after(2), 300.0, "저장 줄이 있으면 저장 간격");
-        // 저장 호스트 줄이 하나도 없는 문서는 셈하지 않는다
+        // 저장 줄이 하나도 없는 문서(변환 · 합성)도 같다
         let unstored = doc_of(vec![
             Block::Table(table(false, 0)),
             host(1),
             Block::Table(table(false, 0)),
             host(1),
         ]);
-        assert_eq!(gap(&unstored), 0.0);
+        assert_eq!(gap(&unstored), -600.0);
     }
 
     /// #647 — 한 줄에 나란히 놓인 표들이 쪽 경계 어디에 걸려도 세 조판 걸음(place_doc · NaiveLayout · block_pages)의 쪽 수가
@@ -10413,7 +10387,7 @@ mod tests {
             unreachable!()
         };
         assert_eq!(
-            crate::table_after_advance(t, &doc.sections[0].blocks, 2, &doc, true),
+            crate::table_after_advance(t, &doc.sections[0].blocks, 2, &doc),
             1_500.0,
             "제 문단 모양(200 %): 글자 1,500 × 1.0 — 이웃 앵커 모양(60 %)이 아니다"
         );

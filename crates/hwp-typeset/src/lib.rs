@@ -1283,13 +1283,7 @@ impl LayoutEngine for NaiveLayout {
                                 table_bottom + t.outer_margin_bottom.max(0) as f64,
                             );
                         }
-                        let after = crate::table_after_advance(
-                            t,
-                            &sec.blocks,
-                            blk_idx,
-                            doc,
-                            line_tables.stores(),
-                        );
+                        let after = crate::table_after_advance(t, &sec.blocks, blk_idx, doc);
                         vert = line_tables.end(t, blk_idx, entry, pages.len() - 1, vert, after);
                         if let Some((host, _)) = flow_plan.deferred(blk_idx) {
                             AnchorOrigin::advance_deferred(
@@ -1313,7 +1307,6 @@ impl LayoutEngine for NaiveLayout {
 /// selected for every document without an explicit column-zone/break signal.
 fn layout_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> LayoutResult {
     // #647 — 문서에 저장된 호스트 줄이 있는가(표마다 다시 훑지 않게 한 번).
-    let stores = crate::stores_host_lines(doc);
     let mut pages = vec![PageLayout::default()];
     // #537 — 한 단 걸음과 같은 판정(앞 구역에 놓은 블록이 있는가 — place_doc_columns 의 `started`).
     let mut started = false;
@@ -1557,13 +1550,7 @@ fn layout_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> LayoutR
                     }
                     flow.add(crate::table_flow_advance(
                         flow.vert(),
-                        crate::table_after_advance(
-                            table,
-                            &section.blocks,
-                            block_index,
-                            doc,
-                            stores,
-                        ),
+                        crate::table_after_advance(table, &section.blocks, block_index, doc),
                     ));
                     if let Some((host, _)) = flow_plan.deferred(block_index) {
                         AnchorOrigin::advance_deferred(
@@ -2261,8 +2248,6 @@ struct LineGroup {
 /// 한 구역의 [`LineTable`] 자리와 지금 놓고 있는 줄.
 pub(crate) struct LineTables {
     slots: Vec<Option<LineTable>>,
-    /// [`stores_host_lines`] — 구역을 놓기 전에 한 번 잰다(표마다 문서를 다시 훑지 않게).
-    stores: bool,
     group: Option<LineGroup>,
     /// `begin` 이 줄 위로 돌려 나란히 놓은 표 — 이 표만 `x` 자리에 그린다(풀린 표는 줄 왼쪽).
     joined: Option<usize>,
@@ -2312,7 +2297,6 @@ impl LineTables {
         doc: &SemanticDoc,
         fonts: &dyn FontMetricsProvider,
     ) -> Self {
-        let stores = stores_host_lines(doc);
         let mut slots = vec![None; blocks.len()];
         let eligible = |b: &Block| match b {
             Block::Table(t) => {
@@ -2391,16 +2375,10 @@ impl LineTables {
         }
         Self {
             slots,
-            stores,
             group: None,
             joined: None,
             lead_rows: 0.0,
         }
-    }
-
-    /// [`stores_host_lines`] — `table_after_advance` 에 넘긴다.
-    pub(crate) fn stores(&self) -> bool {
-        self.stores
     }
 
     /// 표를 그릴 가로 자리(줄 왼쪽에서). 줄 첫 표와 `begin` 이 나란히 놓은 표만 제 자리, 줄이 풀려 아래에 쌓인 표는 0 —
@@ -2514,23 +2492,15 @@ impl LineTables {
 /// (예: 60 %)의 간격은 **음수**라 다음 블록이 표 아래 여백 안에서 시작한다. LOCKSTEP: place_doc · NaiveLayout · block_pages
 /// (한 단 · 다단 흐름 모두)가 이 값으로 표 뒤를 민다.
 /// `t` = 놓은 표(1×1 틀이면 벗긴 안쪽 표 — 여백 · 저장 간격은 그 표 것), `blocks[i]` = 구역의 그 블록(호스트 줄 표지는
-/// 파서가 바깥 표에 적는다). `stores` = [`stores_host_lines`](걸음마다 한 번 잰 값).
-pub(crate) fn table_after_advance(
-    t: &Table,
-    blocks: &[Block],
-    i: usize,
-    doc: &SemanticDoc,
-    stores: bool,
-) -> f64 {
+/// 파서가 바깥 표에 적는다).
+pub(crate) fn table_after_advance(t: &Table, blocks: &[Block], i: usize, doc: &SemanticDoc) -> f64 {
     let host_space_after = match blocks.get(i + 1) {
         Some(Block::Paragraph(host)) if tables_below_host_text(blocks, i + 1).is_some() => {
             last_paragraph_space_after(host, doc)
         }
         _ => 0.0,
     };
-    t.outer_margin_bottom.max(0) as f64
-        + host_line_spacing(t, blocks, i, doc, stores)
-        + host_space_after
+    t.outer_margin_bottom.max(0) as f64 + host_line_spacing(t, blocks, i, doc) + host_space_after
 }
 
 /// 표 아래 끝 `bottom` 에서 흐름이 더 갈 거리 `advance` — 음수 간격이 커서가 쪽 맨 위(0) 이하로 가지 않게 한다. 0 이하가 되면
@@ -2542,27 +2512,17 @@ pub(crate) fn table_flow_advance(bottom: f64, advance: f64) -> f64 {
 /// #643 · #647 — 표 `blocks[i]` 를 실은 호스트 줄의 간격. 한컴이 그 줄을 저장했으면(`host_line_stored`) 저장 간격
 /// (`Table::source_anchor_spacing_after`, .hwp 경로가 싣는 값도 같은 칸)을 쓴다. 저장 줄이 없는 호스트(한컴이 아닌 도구가
 /// 남기지 않은 구역 정의 문단 · 변환 파일)는 한컴처럼 호스트 문단 모양으로 셈한다: 비율 줄 간격이면
-/// `글자 크기 × (비율 − 1)` — 칸 안 호스트 줄(#613)과 같은 식. 단 문서에 저장된 호스트 줄이 하나라도 있을 때만
-/// ([`stores_host_lines`]). 한컴 PDF 28쌍: 쪽 수 일치 13 → 16 · 쪽 나눔까지 일치 8 → 9 · 줄 세로 오차 중앙값 4.8 → 2.6pt.
+/// `글자 크기 × (비율 − 1)` — 칸 안 호스트 줄(#613)과 같은 식. 글자 크기 = 그 줄에서 가장 큰 글자. 이 식은 한컴이
+/// 저장한 표 줄 4,480개 가운데 4,479개의 간격과 같다.
 /// 줄의 마지막 표(다음 블록이 그 호스트 앵커)만 간격을 갖는다.
-pub(crate) fn host_line_spacing(
-    t: &Table,
-    blocks: &[Block],
-    i: usize,
-    doc: &SemanticDoc,
-    stores: bool,
-) -> f64 {
+pub(crate) fn host_line_spacing(t: &Table, blocks: &[Block], i: usize, doc: &SemanticDoc) -> f64 {
     let Some(Block::Table(outer)) = blocks.get(i) else {
         return 0.0;
     };
     let spacing = match blocks.get(i + 1) {
         // 편집 연산이 넣은 표(감싸는 문단 모양을 스스로 가진다)는 다시 열면 그 감싸는 문단이 호스트 앵커로 뒤따라와 위와 같이
         // 셈한다 — 메모리에는 그 앵커가 없으니 같은 값을 표 자신의 문단 모양과 문서 끝 글자 크기로 셈한다.
-        _ if outer.in_host_line
-            && !outer.host_line_stored
-            && stores
-            && outer.holder_para_shape.is_some() =>
-        {
+        _ if outer.in_host_line && !outer.host_line_stored && outer.holder_para_shape.is_some() => {
             let size = outer
                 .holder_char_shape
                 .or_else(|| {
@@ -2579,7 +2539,6 @@ pub(crate) fn host_line_spacing(
         Some(Block::Paragraph(host))
             if outer.in_host_line
                 && !outer.host_line_stored
-                && stores
                 && (is_bare_hwpx_host(host) || tables_below_host_text(blocks, i + 1).is_some()) =>
         {
             derived_host_line_spacing(host, doc)
@@ -2592,17 +2551,6 @@ pub(crate) fn host_line_spacing(
     } else {
         spacing
     }
-}
-
-/// 이 문서에 한컴이 저장한 표 호스트 줄이 하나라도 있는가. 저장 줄이 통째로 없는 파일(변환 · 합성)은 한컴 PDF 근거가
-/// 없어 셈하지 않는다(저장소 · 앱 양식 116건 중 그런 파일 7건이 셈하면 쪽이 1 ~ 12 늘었다 — 대조할 한컴 PDF 없음).
-/// 구역 단위로 좁히면 한컴 PDF 28쌍 줄 대조가 조금 나빠졌다(짝지은 줄 5,010 → 4,985) — 문서 단위로 본다.
-pub(crate) fn stores_host_lines(doc: &SemanticDoc) -> bool {
-    doc.sections.iter().any(|s| {
-        s.blocks
-            .iter()
-            .any(|b| matches!(b, Block::Table(t) if t.in_host_line && t.host_line_stored))
-    })
 }
 
 /// 저장 줄 없는 호스트 줄 간격 — 비율 줄 간격 `글자 크기 × (비율 − 1)`. 글자 크기는 호스트 런들 가운데 가장 큰 것(한 줄의

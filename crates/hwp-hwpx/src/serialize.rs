@@ -1369,9 +1369,7 @@ fn patch_section_blocks(
         if let EmitBlock::Table(t) = &mut eb {
             t.page_break = std::mem::take(&mut pending_pb);
             t.holder_marks = std::mem::take(&mut pending_marks);
-            t.holder_para = t
-                .holder_para
-                .or_else(|| dropped_anchor_shape(&sec.blocks, bi));
+            t.take_dropped_anchor(&sec.blocks, bi);
         }
         dirty.push((bi, eb));
     }
@@ -3914,23 +3912,37 @@ fn emit_blocks(blocks: &[Block]) -> Vec<EmitBlock> {
         if let EmitBlock::Table(t) = &mut eb {
             t.page_break = std::mem::take(&mut pending_pb);
             t.holder_marks = std::mem::take(&mut pending_marks);
-            t.holder_para = t.holder_para.or_else(|| dropped_anchor_shape(blocks, i));
+            t.take_dropped_anchor(blocks, i);
         }
         out.push(eb);
     }
     out
 }
 
-/// the para shape of the pure anchor paragraph that hosts table `blocks[i]` (dropped on emit): the
+impl EmitTable {
+    /// The wrapper of table `blocks[i]` takes the shapes of the anchor paragraph it stands in for: Hangul spaces
+    /// the table's line by that paragraph's line spacing and character size. Shapes the table names itself win.
+    fn take_dropped_anchor(&mut self, blocks: &[Block], i: usize) {
+        if self.holder_para.is_some() {
+            return;
+        }
+        if let Some((para, char_shape)) = dropped_anchor_shape(blocks, i) {
+            self.holder_para = Some(para);
+            self.holder_char = self.holder_char.or(char_shape);
+        }
+    }
+}
+
+/// the para and char shape of the pure anchor paragraph that hosts table `blocks[i]` (dropped on emit): the
 /// `.hwp` order puts it before the run of tables (`[앵커, 표, 표…]`), the HWPX parser after (`[표, 표…, 앵커]`,
 /// provenance Hwpx). `None` = no such anchor (the wrapper keeps the base ref).
-fn dropped_anchor_shape(blocks: &[Block], i: usize) -> Option<usize> {
+fn dropped_anchor_shape(blocks: &[Block], i: usize) -> Option<(usize, Option<usize>)> {
     let pure = |b: &Block, hwpx: bool| match b {
         Block::Paragraph(p)
             if is_pure_table_anchor(p)
                 && (p.provenance.source == Some(SourceFormat::Hwpx)) == hwpx =>
         {
-            Some(p.para_shape)
+            Some((p.para_shape, p.runs.first().map(|r| r.char_shape)))
         }
         _ => None,
     };
@@ -5161,6 +5173,32 @@ mod tests {
             vec![Some(7), Some(7), None],
             "HWPX 순서"
         );
+        // 글자 모양도 앵커의 것 — 한컴이 그 크기로 표 아래 간격을 정한다.
+        let sized = |shape: usize, char_shape: usize| {
+            let Block::Paragraph(mut p) = anchor(shape, SourceFormat::Hwp5) else {
+                unreachable!()
+            };
+            p.runs = vec![Run {
+                char_shape,
+                ..Default::default()
+            }];
+            Block::Paragraph(p)
+        };
+        let chars: Vec<Option<usize>> = emit_blocks(&[
+            sized(3, 21),
+            table(None),
+            text(),
+            table(None),
+            sized(5, 22),
+            table(Some(8)),
+        ])
+        .into_iter()
+        .filter_map(|b| match b {
+            EmitBlock::Table(t) => Some(t.holder_char),
+            _ => None,
+        })
+        .collect();
+        assert_eq!(chars, vec![Some(21), None, None]);
         // 칸 안 표도 같은 함수를 지난다.
         let cell_table = Table {
             rows: 1,

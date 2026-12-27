@@ -448,9 +448,16 @@ impl<'a> Lifter<'a> {
             // 빈 줄의 높이는 그 문단의 글자 크기 × 줄간격인데(한컴 실측: 5pt 간격 문단 = 652
             // HWPUNIT = 500×130%), 참조를 버리면 조판기가 10pt(1000) 기본값으로 두 배를 잡는다.
             // HWPX 파서는 이미 빈 run 을 그대로 보존하므로 두 파서의 IR 도 이 쪽이 일치한다.
+            // 글자 모양이 여럿이면(표를 실은 문단: 표 자리와 문단 끝이 다르다) 가장 큰 것 — 한컴은 줄의 높이와 간격을
+            // 그 줄에서 가장 큰 글자로 정한다(저장된 표 줄 4,480개 중 4,479개).
             let idx = p
                 .char_shapes
-                .first()
+                .iter()
+                .rev()
+                .max_by_key(|r| {
+                    let shapes = &self.doc.doc_info.char_shapes;
+                    shapes.get(r.char_shape_id as usize).map(|c| c.base_size)
+                })
                 .and_then(|r| self.char_id_to_idx.get(&r.char_shape_id).copied());
             return match idx {
                 Some(i) => vec![Run {
@@ -2044,6 +2051,41 @@ mod tests {
             vec![("ABCDE".to_string(), true), ("FGHIJ".to_string(), false)],
             "boundaries at stream units 8 and 13 are chars 0 and 5"
         );
+    }
+
+    /// 표만 실은 문단은 표 자리와 문단 끝의 글자 모양이 다를 수 있다. 줄의 간격은 그 가운데 큰 글자가 정한다.
+    #[test]
+    fn a_table_host_keeps_the_largest_character_of_its_line() {
+        use rhwp::model::document::{Document, Section};
+        use rhwp::model::paragraph::{CharShapeRef, Paragraph as RPara};
+
+        let mut doc = Document::default();
+        doc.doc_info.char_shapes = [500, 1500, 1000]
+            .map(|base_size| RCharShape {
+                base_size,
+                ..Default::default()
+            })
+            .to_vec();
+        doc.sections.push(Section {
+            paragraphs: vec![RPara {
+                char_shapes: [(0, 0), (8, 1), (16, 2)]
+                    .map(|(start_pos, char_shape_id)| CharShapeRef {
+                        start_pos,
+                        char_shape_id,
+                    })
+                    .to_vec(),
+                controls: vec![Control::Table(Box::default())],
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let semantic = Lifter::new(&doc).run();
+        let Block::Paragraph(host) = &semantic.sections[0].blocks[0] else {
+            panic!("host paragraph")
+        };
+        assert!(host.is_table_anchor);
+        assert_eq!(host.runs.len(), 1);
+        assert_eq!(semantic.char_shapes[host.runs[0].char_shape].height, 1500);
     }
 
     #[test]
