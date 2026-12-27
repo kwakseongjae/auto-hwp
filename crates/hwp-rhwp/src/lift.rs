@@ -1629,6 +1629,15 @@ fn lift_bullet(p: &RParaShape, bullets: &[RBullet]) -> Option<ParaBullet> {
 /// 문서라 같은 문단 비교가 아니었다.) 탭 위치도 이진에서 2배지만 lift 가 탭 정의를 옮기지 않으므로
 /// 여기서 다룰 것이 없다.
 fn lift_para_shape(p: &RParaShape) -> ParaShape {
+    // 외톨이줄 보호 · 다음 문단과 함께 · 문단 보호 · 문단 앞에서 항상 쪽 나눔: the reader puts an HWPX
+    // `breakSetting` in `attr2` bits 5..=8; a .hwp record has them in `attr1` bits 16..=19.
+    let kept = |bit: u32| {
+        if p.break_latin_word.is_some() {
+            (p.attr2 >> (5 + bit)) & 1 == 1
+        } else {
+            (p.attr1 >> (16 + bit)) & 1 == 1
+        }
+    };
     let fix = |v: i32| v / 2;
     use rhwp::model::style::LineSpacingType as RLst;
     ParaShape {
@@ -1678,8 +1687,10 @@ fn lift_para_shape(p: &RParaShape) -> ParaShape {
         } else {
             LineBreakNonLatin::KeepWord
         },
-        // attr1 bit 19 = "쪽 나누기 앞에서" (page-break-before) — needed for faithful pagination.
-        page_break_before: (p.attr1 >> 19) & 1 == 1,
+        widow_orphan: kept(0),
+        keep_with_next: kept(1),
+        keep_lines: kept(2),
+        page_break_before: kept(3),
         ..Default::default()
     }
 }
@@ -2756,6 +2767,32 @@ mod tests {
             })
             .count();
         assert_eq!(paint_equations, 44);
+    }
+
+    /// 외톨이줄 보호 · 다음 문단과 함께 · 문단 보호 · 문단 앞에서 항상 쪽 나눔 — .hwp 는 attr1, HWPX 는 attr2 에 담긴다.
+    #[test]
+    fn page_flags_are_lifted_from_where_each_format_keeps_them() {
+        for bit in 0..4 {
+            let hwp = RParaShape {
+                attr1: 1 << (16 + bit),
+                ..Default::default()
+            };
+            let hwpx = RParaShape {
+                attr2: 1 << (5 + bit),
+                break_latin_word: Some("KEEP_WORD".into()),
+                ..Default::default()
+            };
+            for raw in [hwp, hwpx] {
+                let ps = lift_para_shape(&raw);
+                let flags = [
+                    ps.widow_orphan,
+                    ps.keep_with_next,
+                    ps.keep_lines,
+                    ps.page_break_before,
+                ];
+                assert_eq!(flags, std::array::from_fn(|i| i == bit), "bit {bit}");
+            }
+        }
     }
 
     /// #610: rhwp `ParaShape` 의 줄 나눔 기준(HWP5 attr1 비트 · HWPX `break_latin_word`)을

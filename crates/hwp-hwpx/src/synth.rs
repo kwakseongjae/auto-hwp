@@ -582,8 +582,11 @@ pub fn parse_para_pr(elem: &str) -> ParaShape {
     // 속성 없음 · 모르는 값은 기본값(`KeepWord`)으로 둔다.
     if let Some((b0, b1)) = tag_range(elem, "<hh:breakSetting") {
         let tag = &elem[b0..b1];
-        ps.page_break_before =
-            matches!(first_attr(tag, "pageBreakBefore"), Some("1") | Some("true"));
+        let on = |name| matches!(first_attr(tag, name), Some("1") | Some("true"));
+        ps.widow_orphan = on("widowOrphan");
+        ps.keep_with_next = on("keepWithNext");
+        ps.keep_lines = on("keepLines");
+        ps.page_break_before = on("pageBreakBefore");
         ps.break_latin = match first_attr(tag, "breakLatinWord") {
             Some("KEEP_WORD") => LineBreakLatin::KeepWord,
             Some("HYPHENATION") => LineBreakLatin::Hyphenation,
@@ -1146,16 +1149,30 @@ pub fn synthesize_para_pr(base: &str, new_id: u64, shape: &ParaShape) -> String 
     }
     let latin_tok = break_latin_token(shape.break_latin);
     let non_latin_tok = break_non_latin_token(shape.break_non_latin);
+    let page_flags = [
+        ("widowOrphan", shape.widow_orphan),
+        ("keepWithNext", shape.keep_with_next),
+        ("keepLines", shape.keep_lines),
+        ("pageBreakBefore", shape.page_break_before),
+    ];
     if let Some((b0, b1)) = tag_range(&s, "<hh:breakSetting") {
         let mut tag = set_tag_attr(&s[b0..b1], "breakLatinWord", latin_tok);
         tag = set_tag_attr(&tag, "breakNonLatinWord", non_latin_tok);
+        for (name, on) in page_flags {
+            tag = set_tag_attr(&tag, name, if on { "1" } else { "0" });
+        }
         s = splice_tag(&s, b0, b1, &tag);
     } else if shape.break_latin != LineBreakLatin::KeepWord
         || shape.break_non_latin != LineBreakNonLatin::KeepWord
+        || page_flags.iter().any(|(_, on)| *on)
     {
         // OWPML 순서: <hh:heading/> (없으면 <hh:align/>, 없으면 여는 태그) 바로 뒤.
+        let flags: String = page_flags
+            .iter()
+            .map(|(name, on)| format!(" {name}=\"{}\"", u8::from(*on)))
+            .collect();
         let el = format!(
-            "<hh:breakSetting breakLatinWord=\"{latin_tok}\" breakNonLatinWord=\"{non_latin_tok}\" widowOrphan=\"0\" keepWithNext=\"0\" keepLines=\"0\" pageBreakBefore=\"0\" lineWrap=\"BREAK\"/>"
+            "<hh:breakSetting breakLatinWord=\"{latin_tok}\" breakNonLatinWord=\"{non_latin_tok}\"{flags} lineWrap=\"BREAK\"/>"
         );
         let at = tag_range(&s, "<hh:heading")
             .or_else(|| tag_range(&s, "<hh:align"))
@@ -2310,6 +2327,37 @@ mod tests {
             ),
             ("PERCENT".to_string(), 160)
         );
+    }
+
+    /// 문단 모양의 쪽 나눔 표시 넷은 저마다 제 속성으로 쓰고 다시 읽는다 — `breakSetting` 이 있는 바탕에도 없는 바탕에도.
+    #[test]
+    fn page_flags_of_a_paragraph_shape_survive_the_header() {
+        let without =
+            r#"<hh:paraPr id="0"><hh:align horizontal="JUSTIFY" vertical="BASELINE"/></hh:paraPr>"#;
+        let with = r#"<hh:paraPr id="0"><hh:align horizontal="JUSTIFY" vertical="BASELINE"/><hh:breakSetting breakLatinWord="KEEP_WORD" breakNonLatinWord="BREAK_WORD" widowOrphan="1" keepWithNext="1" keepLines="1" pageBreakBefore="1" lineWrap="BREAK"/></hh:paraPr>"#;
+        for base in [without, with] {
+            for bits in 0u8..16 {
+                let on = |bit: u8| (bits >> bit) & 1 == 1;
+                let shape = ParaShape {
+                    widow_orphan: on(0),
+                    keep_with_next: on(1),
+                    keep_lines: on(2),
+                    page_break_before: on(3),
+                    ..Default::default()
+                };
+                let back = parse_para_pr(&synthesize_para_pr(base, 7, &shape));
+                assert_eq!(
+                    [
+                        back.widow_orphan,
+                        back.keep_with_next,
+                        back.keep_lines,
+                        back.page_break_before
+                    ],
+                    [on(0), on(1), on(2), on(3)],
+                    "{base}"
+                );
+            }
+        }
     }
 
     /// #610: `<hh:breakSetting>` 의 라틴 3종 · 한글 2종(한컴 OWPML 역전: BREAK_WORD=어절, KEEP_WORD=글자)과
