@@ -77,6 +77,10 @@ export interface IntentCardMessages {
 /** Why the selected text was not deleted — `DeleteSelectionResult.reason`, by its `code`. */
 export interface SelectionMessages {
   "no-selection": string;
+  /** Select all without a caret to say where. */
+  "no-caret": string;
+  /** Select all stopped before a table, a picture or a paragraph the edit policy locks. */
+  stopped: string;
   empty: string;
   "not-text": string;
   "read-only": string;
@@ -171,6 +175,8 @@ export const coreMessagesKoKR: CoreMessages = {
 
   selection: {
     "no-selection": "고른 글이 없습니다",
+    "no-caret": "커서가 없습니다",
+    stopped: "표 · 그림이나 고칠 수 없는 문단 앞까지만 골랐습니다",
     empty: "고른 셀에 지울 글이 없습니다",
     "not-text": "그림은 글과 함께 지울 수 없습니다",
     "read-only": "읽기 전용 문서입니다",

@@ -119,7 +119,7 @@ export type { RangeRect, RectProbe, SelRange } from "./caretRange";
 
 // 캐럿 라우터 — 셀/본문 캐럿을 하나의 표면으로(오버레이·타이핑이 구독하는 단일 store).
 export { CaretRouter } from "./caretRouter";
-export type { ActiveCaret, CaretKind } from "./caretRouter";
+export type { ActiveCaret, CaretKind, TextSelection } from "./caretRouter";
 
 // 고른 글 읽기 · 지우기 — 복사 · 오려 두기(#482 핸들의 `readSelection` · `deleteSelection`).
 export { deleteSelection, readMarks, readSelection } from "./selectionContent";
@@ -183,6 +183,8 @@ export type {
   ProfileTable,
   DocProfile,
   ReplaceResult,
+  ParagraphShape,
+  ParagraphShapeWords,
   RunSpec,
   Selection,
   SelMark,

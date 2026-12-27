@@ -722,6 +722,34 @@ export class SelectionModel {
     }
   }
 
+  /// extendCellsFrom — a DRAG that crosses a cell border (#703): select the rectangle from the cell under `from`
+  /// to the cell under `to`; back inside the first cell it is that one cell again. `null` (nothing changes) when
+  /// either point is off the table or in a table nested inside it, or the drag left the page the origin was drawn on.
+  async extendCellsFrom(from: { page: number; x: number; y: number }, to: { page: number; x: number; y: number }): Promise<Selection | null> {
+    if (!this.adapter.tableCellAt || from.page !== to.page) return null;
+    try {
+      const [a, b] = await Promise.all([this.adapter.tableCellAt(from.page, from.x, from.y), this.adapter.tableCellAt(to.page, to.x, to.y)]);
+      if (!a || !b || a.section !== b.section || a.block !== b.block) return null;
+      if ((a.path?.length ?? 0) > 1 || (b.path?.length ?? 0) > 1) return null; // their row/col count the nested table
+      const origin = deriveSel(from.page, null, a, null, this.messages.anchor);
+      if (!origin) return null;
+      this.setRangeOrigin(from.page, origin);
+      if (a.row === b.row && a.col === b.col) {
+        this.setSelection([origin]);
+        return origin;
+      }
+      const now = this.sels.length === 1 ? this.sels[0] : null;
+      const same = (span: [number, number] | undefined, p: number, q: number) => span?.[0] === Math.min(p, q) && span[1] === Math.max(p, q);
+      if (now?.anchor.kind === "range" && now.anchor.section === a.section && now.anchor.block === a.block && same(now.anchor.rows, a.row, b.row) && same(now.anchor.cols, a.col, b.col)) {
+        return now; // the pointer moved inside the same cell — do not re-render
+      }
+      return await this.extendToCell(to.page, to.x, to.y);
+    } catch (e) {
+      this.errors.emit(e);
+      return null;
+    }
+  }
+
   /// currentCell — the address of the CURRENTLY-selected lone cell (issue 06x), or `null` when the selection
   /// is not exactly ONE cell anchor. The React layer uses it to decide "a double-click on the ALREADY-drilled
   /// cell opens the editor" vs "drill into a fresh cell": if this equals the clicked cell → open the editor.

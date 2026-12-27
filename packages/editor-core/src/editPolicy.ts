@@ -18,8 +18,10 @@ import type { CellAddr, Intent } from "./types";
 /** What an edit touches. `intent` names the Intent (or gesture) asking. */
 export type EditTarget =
   /** Text/format of ONE table cell (`SetTableCellRuns`, `SetTableCell`, `SetTableCellShade`), or the shape of a
-   *  paragraph in it (`SetParagraphShape` with `path`). */
-  | { kind: "cell"; section: number; block: number; row: number; col: number; path?: CellAddr[]; intent: string }
+   *  paragraph in it (`SetParagraphShape` with `path`). With `para` it asks about that one line of the cell (counted
+   *  as in `blockRuns`): a text range stops before a line that is not editable, as it does before such a paragraph of
+   *  the body. Only the caret asks so; an Intent always comes without it. */
+  | { kind: "cell"; section: number; block: number; row: number; col: number; path?: CellAddr[]; para?: number; intent: string }
   /** Text/format of ONE body paragraph (`SetParagraphRuns`, `SplitParagraph`, `MergeParagraph`, …). */
   | { kind: "paragraph"; section: number; block: number; intent: string }
   /** Structure at/around a block: delete/move/insert blocks, table rows/columns/sizes, images,

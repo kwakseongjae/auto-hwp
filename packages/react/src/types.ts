@@ -35,6 +35,8 @@ export type {
   SelMarquee,
   PointerInput,
   PageGeom,
+  ParagraphShape,
+  ParagraphShapeWords,
   ProposalV1,
   VerificationReportV1,
   RunSpec,

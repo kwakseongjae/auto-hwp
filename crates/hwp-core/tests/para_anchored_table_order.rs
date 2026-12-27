@@ -413,6 +413,8 @@ fn ir_multi_column_doc(
             id: None,
             simple: false,
             shape_edit_runs: None,
+            elements: Vec::new(),
+            elements_edited: false,
             text_zone: None,
         }),
         ..Paragraph::default()

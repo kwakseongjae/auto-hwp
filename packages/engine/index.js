@@ -335,6 +335,15 @@ export class HwpDoc {
   blockRunsPath(section, path) {
     return this.#call((r) => JSON.parse(r.blockRunsPath(section, JSON.stringify(path ?? []))));
   }
+  /** Alignment and line spacing of the paragraph at `(section, block)`, or of every paragraph of the `(row, col)` cell
+   *  in the order `blockRuns` joins them — the words `SetParagraphShape` takes (#715). */
+  paragraphShapes(section, block, row, col) {
+    return this.#call((r) => JSON.parse(r.paragraphShapes(section, block, row ?? null, col ?? null)));
+  }
+  /** `paragraphShapes` for the cell a `CellHit.path` reaches, tables inside cells included. */
+  paragraphShapesPath(section, path) {
+    return this.#call((r) => JSON.parse(r.paragraphShapesPath(section, JSON.stringify(path ?? []))));
+  }
   /** Read-only HwpFormIR v1. Paths include frame wrappers and are snapshot-relative. */
   formIR(view = 'full') {
     return this.#call((r) => {

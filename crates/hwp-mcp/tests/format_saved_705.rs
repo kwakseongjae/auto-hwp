@@ -219,9 +219,7 @@ fn every_look_is_saved_for_character_shapes_without_optional_children() {
 }
 
 /// What still differs, and why. An entry that no longer differs must go.
-const KNOWN: [(&str, &str); 3] = [
-    // The empty paragraph of a hidden comment is read as the body's first block (#707).
-    ("20230413/test.hwpx", "body 0 "),
+const KNOWN: [(&str, &str); 2] = [
     // A row made lower than its text: 한/글's stored lines hold the text on screen, the saved file drops them (#579).
     ("20241104/mot.hwpx", "table 0 heights"),
     ("20250523/프로젝트 계획서.hwpx", "table 5 heights"),

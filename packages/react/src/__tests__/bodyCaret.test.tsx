@@ -216,6 +216,17 @@ describe("body paragraph caret", () => {
     expect((adapter.applied[0] as Intent & { runs: RunSpec[] }).runs).toEqual([{ text: "나", bold: true }, { text: " 다" }]);
   });
 
+  it("Delete는 고른 글을 지운다 — 고른 것이 없으면 아무 일도 없고, 문단을 통째로 지우는 단축키로 새지 않는다", async () => {
+    const adapter = bodyAdapter();
+    const { container } = workspace(adapter);
+    await caretAt(container);
+    fireEvent.keyDown(window, { key: "Delete" });
+    fireEvent.keyDown(window, { key: "ArrowRight", shiftKey: true }); // 「나」
+    fireEvent.keyDown(window, { key: "Delete" });
+    await waitFor(() => expect(adapter.applied).toHaveLength(1));
+    expect(adapter.applied[0]).toMatchObject({ intent: "SetParagraphRuns", runs: [{ text: "가", bold: true }, { text: " 다" }] });
+  });
+
   it("좌우 방향키는 ref 쓰기로만 캐럿을 옮긴다 — 시트 0 렌더 · 워크스페이스 0 렌더 · 인텐트 0", async () => {
     const adapter = bodyAdapter();
     const { container } = workspace(adapter);
@@ -524,6 +535,46 @@ describe("body paragraph caret", () => {
     await waitFor(() => expect(adapter.applied.length).toBeGreaterThan(0));
     for (let i = 0; i < 5; i++) await flush();
     expect(adapter.applied).toEqual([{ intent: "MergeParagraph", section: 0, block: 3 } as Intent]);
+  });
+
+  it("#715 되돌려서 캐럿이 저절로 사라지면 문단 선택도 풀린다 — 다음 Backspace · Delete 가 문단을 지우지 않는다", async () => {
+    for (const key of ["Backspace", "Delete"]) {
+      const blocks: BlockHit[] = [wideBand];
+      const adapter = bodyAdapter({
+        hit: (_p, _x, y) => blocks.find((b) => y >= b.y && y < b.y + b.h) ?? null,
+        blocks,
+        runs: (_s: number, b: number) => (b === 4 ? [{ text: "" }] : RUNS.map((r) => ({ ...r }))),
+      });
+      const { container, unmount } = engineCaretWorkspace(adapter);
+      await caretAt(container);
+      await waitFor(() => expect(container.querySelector(".hw-mark-paragraph")).toBeTruthy());
+      blocks.push({ ...wideBand, block: 4, y: 60, text: "" });
+      fireEvent.keyDown(window, { key: "Enter" });
+      await waitFor(() => expect(adapter.applied.map((a) => a.intent)).toEqual(["SplitParagraph"]));
+      for (let i = 0; i < 5; i++) await flush();
+      expect(container.querySelector(".hw-caret")).toBeTruthy();
+      blocks.pop(); // 되돌리면 캐럿이 선 새 문단이 없다
+      fireEvent.keyDown(window, { key: "z", metaKey: true });
+      await waitFor(() => expect(container.querySelector(".hw-caret")).toBeNull());
+      for (let i = 0; i < 5; i++) await flush();
+      fireEvent.keyDown(window, { key });
+      for (let i = 0; i < 5; i++) await flush();
+      expect(adapter.applied.map((a) => a.intent)).toEqual(["SplitParagraph"]);
+      unmount();
+    }
+  });
+
+  it("Shift+Delete 는 고른 글을 지우지 않는다 — 윈도우의 오려 두기 키라 복사 없이 지우면 글을 잃는다", async () => {
+    const adapter = wideAdapter();
+    const { container } = engineCaretWorkspace(adapter);
+    await caretAt(container, 101, 45);
+    fireEvent.keyDown(window, { key: "a", metaKey: true });
+    await waitFor(() => expect(rangeBoxes(container)).toHaveLength(1));
+    fireEvent.keyDown(window, { key: "Delete", shiftKey: true });
+    for (let i = 0; i < 5; i++) await flush();
+    expect(adapter.applied).toHaveLength(0);
+    fireEvent.keyDown(window, { key: "Delete" });
+    await waitFor(() => expect(adapter.applied.map((a) => a.intent)).toEqual(["SetParagraphRuns"]));
   });
 
   it("#401 캐럿이 없는 문단 선택의 Backspace 는 여전히 블록을 지운다(키보드 블록 편집 무회귀)", async () => {

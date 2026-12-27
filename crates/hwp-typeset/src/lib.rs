@@ -1693,33 +1693,8 @@ pub fn unwrap_frame_table(t: &Table) -> Option<(Table, Option<CellEdge>)> {
         .cells
         .iter()
         .find(|c| c.active && c.row == 0 && c.col == 0)?;
-    let mut inner: Option<&Table> = None;
-    for b in &cell.blocks {
-        match b {
-            Block::Table(nt) => {
-                if inner.is_some() {
-                    return None; // two nested tables → not a simple frame wrapper
-                }
-                inner = Some(nt);
-            }
-            Block::Paragraph(p) => {
-                // real text beside the table means the cell has its own content → keep it whole
-                let has_text = p.runs.iter().any(|r| {
-                    r.content
-                        .iter()
-                        .any(|i| matches!(i, Inline::Text(s) if !s.trim().is_empty()))
-                });
-                if has_text {
-                    return None;
-                }
-            }
-        }
-    }
-    let inner = inner?;
-    if inner.rows <= 1 {
-        return None; // a 1-row inner gains nothing (still atomic)
-    }
-    let mut inner = inner.clone();
+    // The rule every edit goes by, so that what is drawn here has the address an edit takes.
+    let mut inner = t.frame_inner()?.clone();
     // Preserve the outer table's breathing room (바깥 여백) if the inner didn't carry its own.
     if inner.outer_margin_top == 0 {
         inner.outer_margin_top = t.outer_margin_top;

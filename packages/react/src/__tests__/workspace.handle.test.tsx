@@ -289,18 +289,25 @@ describe("WorkspaceHandle — 서식", () => {
     await expect(h.deleteSelection()).resolves.toMatchObject({ ok: false }); // 문서가 열리기 전에도 던지지 않는다
     const sheet = await sheetOf(container);
     await expect(h.readSelection()).resolves.toBeNull();
+    expect(h.getTextSelection()).toBeNull();
     await expect(h.deleteSelection()).resolves.toMatchObject({ ok: false, code: "no-selection" });
-    await expect(h.selectAll()).resolves.toBe(false); // 커서가 없다
+    await expect(h.selectAll()).resolves.toMatchObject({ ok: false, code: "no-caret" });
 
     click(sheet, 101, 45);
     await waitFor(() => expect(container.querySelector(".hw-caret")).toBeTruthy());
     await expect(h.readSelection()).resolves.toBeNull(); // 커서만 있으면 고른 글이 없다
+    expect(h.getTextSelection()).toMatchObject({ kind: "body", focus: { block: 3 }, ranged: false });
+    const changes: object[] = [];
+    await new Promise((r) => setTimeout(r, 50));
+    h.subscribe((c) => changes.push(c));
     await expect(h.deleteSelection()).resolves.toMatchObject({ ok: false, code: "no-selection" });
     expect(adapter.applied).toHaveLength(0);
 
     await act(async () => {
-      await expect(h.selectAll()).resolves.toBe(true);
+      await expect(h.selectAll()).resolves.toMatchObject({ ok: true });
     });
+    expect(h.getTextSelection()).toEqual({ kind: "body", section: 0, anchor: { block: 3, offset: 0 }, focus: { block: 3, offset: 4 }, ranged: true });
+    await waitFor(() => expect(changes).toContainEqual({ selection: true }));
     await expect(h.readSelection()).resolves.toEqual({
       text: "가나 다",
       html: '가나 <span style="font-weight:bold">다</span>',

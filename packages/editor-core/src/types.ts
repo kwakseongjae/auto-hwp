@@ -216,6 +216,26 @@ export interface RunSpec {
   font?: string;
 }
 
+/** Alignment and line spacing in the words the `SetParagraphShape` intent takes. */
+export interface ParagraphShapeWords {
+  /** The document's number for the whole shape, indents and borders included. Paragraphs made from one another (a
+   *  split) keep it. Good until the document is closed. */
+  shape: number;
+  align: "left" | "center" | "right" | "justify" | "distribute" | "distribute_space";
+  /** Percent; `null` for the other kinds (fixed, between lines, at least). */
+  line_spacing_pct: number | null;
+}
+
+/** One paragraph's shape, as `paragraphShapes` reads it (#715). */
+export interface ParagraphShape extends ParagraphShapeWords {
+  /** Block number of the paragraph: in the section, or in its cell (the intent's `para`). */
+  block: number;
+  /** The shape before `SetParagraphShape` changed it; `null` while it is as the file made it. */
+  original: ParagraphShapeWords | null;
+  /** Line breaks inside the paragraph's own text — `blockRuns` joins paragraphs with the same "\n". */
+  line_breaks: number;
+}
+
 /** One ACTIVE (uncovered) cell of a table's grid (issue 066) — its MODEL-GLOBAL `(row, col)` address +
  *  current plain text. Mirrors @auto-hwp/engine `GridCell` / hwp-session `GridCellDto`. */
 export interface GridCell {

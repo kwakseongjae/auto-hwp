@@ -82,7 +82,9 @@ fn elements_of(p: &Paragraph) -> Vec<Elem> {
             }
         }
     }
-    let Some(src) = &p.cell_source else {
+    let in_body = p.source.as_ref().map(|s| &s.elements);
+    let in_source = p.cell_source.as_ref().map(|s| &s.elements);
+    let Some(elements) = in_source.or(in_body.filter(|e| !e.is_empty())) else {
         return modeled
             .into_iter()
             .map(|(at, inline, run)| {
@@ -105,7 +107,7 @@ fn elements_of(p: &Paragraph) -> Vec<Elem> {
     };
     let fallback = p.runs.first().map_or(0, |r| r.char_shape);
     let mut modeled = modeled.into_iter();
-    src.elements
+    elements
         .iter()
         .map(|el| Elem {
             el: el.clone(),
@@ -316,6 +318,100 @@ fn build_runs(segs: Vec<Seg>, elems: &[Elem], empty_shape: usize) -> Vec<Run> {
         });
     }
     out
+}
+
+/// Give a body paragraph with elements in its text (#712) the text `segs`: each element keeps its place beside the text
+/// that stayed. Refused, with the element's name, when the new text would have to choose a side of a visible one.
+pub(crate) fn rewrite_body(
+    p: &mut Paragraph,
+    segs: Vec<(usize, String)>,
+    empty_shape: usize,
+) -> std::result::Result<(), String> {
+    let was = chars_of(p);
+    let is: Vec<char> = segs.iter().flat_map(|(_, t)| t.chars()).collect();
+    let (head, tail) = common_ends(&was, &is, |a, b| a == b);
+    let mut elems = elements_of(p);
+    let (end, inserted) = (was.len() - tail, is.len() - tail - head);
+    move_elements(&mut elems, &was, head, end, inserted)?;
+    let segs = segs.into_iter().map(|(shape, text)| Seg {
+        shape,
+        char_ref: None,
+        text,
+    });
+    set_body(p, segs.collect(), elems, empty_shape);
+    Ok(())
+}
+
+/// The new text and elements of a body paragraph, which the writer now writes around the elements.
+fn set_body(p: &mut Paragraph, segs: Vec<Seg>, elems: Vec<Elem>, empty_shape: usize) {
+    p.runs = build_runs(segs, &elems, empty_shape);
+    if let Some(src) = p.source.as_mut() {
+        (src.simple, src.text_zone) = (false, None);
+        src.elements = elems.into_iter().map(|e| e.el).collect();
+        src.elements_edited = true;
+    }
+    p.dirty.mark();
+}
+
+/// The paragraph's pieces of text with their looks.
+fn segs_of(p: &Paragraph) -> Vec<Seg> {
+    let runs = p.runs.iter().map(|r| Seg {
+        shape: r.char_shape,
+        char_ref: r.char_ref.clone(),
+        text: run_text(r),
+    });
+    runs.filter(|s| !s.text.is_empty()).collect()
+}
+
+/// Cut a body paragraph with elements at character `at`: its own text ends there, the runs after it are returned. Refused,
+/// with the element's name, when one stands after the cut — a new paragraph has no bytes to carry it.
+pub(crate) fn split_body(p: &mut Paragraph, at: usize) -> std::result::Result<Vec<Run>, String> {
+    let elems = elements_of(p);
+    if let Some(e) = elems.iter().find(|e| e.el.at > at) {
+        return Err(e.el.name.clone());
+    }
+    let (mut head, mut tail) = (Vec::new(), Vec::new());
+    let mut left = at;
+    let mut look = p.runs.first().map_or(0, |r| r.char_shape);
+    for seg in segs_of(p) {
+        let n = seg.text.chars().count();
+        if left > 0 || tail.is_empty() && head.is_empty() {
+            look = seg.shape;
+        }
+        let cut = seg
+            .text
+            .char_indices()
+            .nth(left)
+            .map_or(seg.text.len(), |(i, _)| i);
+        let (a, b) = seg.text.split_at(cut);
+        for (side, text) in [(&mut head, a), (&mut tail, b)] {
+            if !text.is_empty() {
+                side.push(Seg {
+                    shape: seg.shape,
+                    char_ref: seg.char_ref.clone(),
+                    text: text.into(),
+                });
+            }
+        }
+        left = left.saturating_sub(n);
+    }
+    let tail = build_runs(tail, &[], look);
+    set_body(p, head, elems, look);
+    Ok(tail)
+}
+
+/// Join body paragraph `next` to the end of `p` when one of them has elements: `next`'s go along with its text.
+pub(crate) fn join_body(p: &mut Paragraph, next: &Paragraph) {
+    let mut segs = segs_of(p);
+    let len = chars_of(p).len();
+    let mut elems = elements_of(p);
+    elems.extend(elements_of(next).into_iter().map(|mut e| {
+        e.el.at += len;
+        e
+    }));
+    segs.extend(segs_of(next));
+    let look = p.runs.first().map_or(0, |r| r.char_shape);
+    set_body(p, segs, elems, look);
 }
 
 /// `old` with new runs: its place in the source XML, its shape and its page-number controls stay.

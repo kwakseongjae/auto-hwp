@@ -194,14 +194,11 @@ fn para_text(p: &Paragraph) -> String {
         .collect()
 }
 
-/// A cell's text (its first paragraph).
+/// A cell's text (its first line that has any — a blank one may stand there for a table or a picture).
 fn cell_text(cell: &Cell) -> String {
-    cell.blocks
-        .iter()
-        .find_map(|b| match b {
-            Block::Paragraph(p) => Some(para_text(p)),
-            _ => None,
-        })
+    cell.lines()
+        .map(|(_, p)| para_text(p))
+        .find(|t| !t.trim().is_empty())
         .unwrap_or_default()
 }
 

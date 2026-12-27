@@ -626,6 +626,8 @@ fn encode_para_source(src: &ParaSource) -> String {
                 z.text_edited as usize,
             ]
         }),
+        elements: src.elements.iter().map(ElementBlob::from).collect(),
+        elements_edited: src.elements_edited,
     })
     .unwrap_or_default()
 }
@@ -644,6 +646,8 @@ fn decode_para_source(s: &str) -> Option<ParaSource> {
             text_edited: z[4] != 0,
         }),
         shape_edit_runs: None,
+        elements: b.elements.into_iter().map(CellElement::from).collect(),
+        elements_edited: b.elements_edited,
     })
 }
 
@@ -1218,6 +1222,7 @@ fn parse_table(el: &JsxElement) -> Result<Table> {
         lines_reflowed: false,
         shares_host_line: false,
         in_host_line: false,
+        frame: None,
         para_anchor_vert_offset: None,
         host_line_stored: false,
         host_line_lead: String::new(),
@@ -1428,6 +1433,76 @@ struct ParaSourceBlob {
     /// blob 호환을 위해 `default`(= 없음 = 구조 문단 텍스트 편집 거부, 종전 동작).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     text_zone: Option<[usize; 5]>,
+    /// #712 — without them an edit made around them could not be saved from a reopened project.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    elements: Vec<ElementBlob>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    elements_edited: bool,
+}
+
+/// A [`CellElement`]: `at` · `span` · `inlines`, its name, its run's id, and its role and place as one letter each
+/// (a field marker's letter is followed by its id).
+#[derive(Serialize, Deserialize)]
+struct ElementBlob(
+    usize,
+    [usize; 2],
+    usize,
+    String,
+    Option<String>,
+    String,
+    char,
+);
+
+impl From<&CellElement> for ElementBlob {
+    fn from(e: &CellElement) -> Self {
+        let role = match e.role {
+            CellElementRole::Table => "t".into(),
+            CellElementRole::Marker => "m".into(),
+            CellElementRole::Object => "o".into(),
+            CellElementRole::FieldBegin(id) => format!("b{id}"),
+            CellElementRole::FieldEnd(id) => format!("e{id}"),
+        };
+        let place = match e.place {
+            CellElementPlace::Run => 'r',
+            CellElementPlace::Text => 't',
+            CellElementPlace::Paragraph => 'p',
+        };
+        let span = [e.span.0, e.span.1];
+        Self(
+            e.at,
+            span,
+            e.inlines,
+            e.name.clone(),
+            e.char_ref.clone(),
+            role,
+            place,
+        )
+    }
+}
+
+impl From<ElementBlob> for CellElement {
+    fn from(b: ElementBlob) -> Self {
+        let id = b.5.get(1..).and_then(|id| id.parse().ok()).unwrap_or(0);
+        Self {
+            at: b.0,
+            span: (b.1[0], b.1[1]),
+            inlines: b.2,
+            name: b.3,
+            char_ref: b.4,
+            role: match b.5.as_bytes().first() {
+                Some(b't') => CellElementRole::Table,
+                Some(b'm') => CellElementRole::Marker,
+                Some(b'b') => CellElementRole::FieldBegin(id),
+                Some(b'e') => CellElementRole::FieldEnd(id),
+                _ => CellElementRole::Object,
+            },
+            place: match b.6 {
+                't' => CellElementPlace::Text,
+                'p' => CellElementPlace::Paragraph,
+                _ => CellElementPlace::Run,
+            },
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]

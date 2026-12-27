@@ -1285,6 +1285,8 @@ fn patch_section_blocks(
                 let shape_only = src.shape_edit_runs == Some(p.runs_fingerprint());
                 let xml = if shape_only {
                     reemit_paragraph_shape_only(orig, p, plan)
+                } else if let Some(xml) = reemit_paragraph_among_elements(&original, src, p, plan) {
+                    xml
                 } else if src.simple && !has_object {
                     reemit_paragraph(orig, p, plan)
                 } else if let Some(xml) = reemit_paragraph_text_zone(orig, src, p, plan) {
@@ -2979,14 +2981,41 @@ fn rewrite_cell_paragraph(
         return out;
     }
     let open_end = original[a..b].find('>').map_or(b, |i| a + i + 1);
-    let mut out = synth::set_attr(
+    let open = synth::set_attr(
         &original[a..open_end],
         "paraPrIDRef",
         &(ctx.pref)(p.para_shape),
     );
-    let mut elements = src.elements.iter().peekable();
+    let body = &original[open_end..b];
+    let among = Among {
+        elements: &src.elements,
+        at: open_end,
+        wide_blank_is_element: ctx.wide_blank_is_element,
+    };
+    write_text_among(open, body, p, among, &element, ctx.cref)
+}
+
+/// The elements a paragraph's text is written around ([`write_text_among`]).
+struct Among<'a> {
+    elements: &'a [CellElement],
+    /// Where the paragraph's body starts in the buffer the elements' spans address.
+    at: usize,
+    wide_blank_is_element: bool,
+}
+
+/// `<hp:p …>` (`out`) followed by the model's text of `p` with every element at its character position, and closed.
+/// `body` = the original bytes after the open tag, `xml_of` = what is written for an element, `cref` = a char shape's id.
+fn write_text_among(
+    mut out: String,
+    body: &str,
+    p: &Paragraph,
+    among: Among,
+    xml_of: &dyn Fn(&CellElement) -> String,
+    cref: &dyn Fn(usize) -> String,
+) -> String {
+    let mut elements = among.elements.iter().peekable();
     let push_element = |out: &mut String, e: &CellElement| {
-        let xml = element(e);
+        let xml = xml_of(e);
         if xml.is_empty() {
             return; // a deleted nested table
         }
@@ -2995,7 +3024,7 @@ fn rewrite_cell_paragraph(
             .runs
             .iter()
             .find(|r| r.char_ref == e.char_ref)
-            .map(|r| (ctx.cref)(r.char_shape))
+            .map(|r| cref(r.char_shape))
             .or_else(|| e.char_ref.clone())
             .unwrap_or_else(|| "0".into());
         match e.place {
@@ -3009,24 +3038,25 @@ fn rewrite_cell_paragraph(
         }
     };
     // The original text is what lies between the elements.
-    let mut pieces = Vec::with_capacity(src.elements.len() + 1);
-    let mut at = open_end;
-    for e in &src.elements {
-        pieces.push(&original[at..e.span.0]);
-        at = e.span.1;
+    let mut pieces = Vec::with_capacity(among.elements.len() + 1);
+    let mut at = 0;
+    let own = among.at..among.at + body.len();
+    for e in among.elements.iter().filter(|e| own.contains(&e.span.0)) {
+        pieces.push(&body[at..e.span.0 - among.at]);
+        at = e.span.1 - among.at;
     }
-    pieces.push(&original[at..b]);
+    pieces.push(&body[at..]);
     let text: String = p.runs.iter().map(run_text).collect();
-    let mut writer = TextWriter::following(&pieces, &text, ctx.wide_blank_is_element);
+    let mut writer = TextWriter::following(&pieces, &text, among.wide_blank_is_element);
     let body_at = out.len();
     let mut pos = 0usize;
     for run in &p.runs {
         let text = run_text(run);
         // Beside elements an empty run is only the element's own; without any it is the blank line itself.
-        if text.is_empty() && !src.elements.is_empty() {
+        if text.is_empty() && !among.elements.is_empty() {
             continue;
         }
-        let cref = (ctx.cref)(run.char_shape);
+        let cref = cref(run.char_shape);
         let mut rest = text.as_str();
         loop {
             while let Some(e) = elements.next_if(|e| e.at <= pos) {
@@ -3052,7 +3082,7 @@ fn rewrite_cell_paragraph(
         push_element(&mut out, e);
     }
     if out.len() == body_at {
-        let cref = (ctx.cref)(p.runs.first().map_or(0, |r| r.char_shape));
+        let cref = cref(p.runs.first().map_or(0, |r| r.char_shape));
         out.push_str(&format!(
             "<hp:run charPrIDRef=\"{cref}\"><hp:t></hp:t></hp:run>"
         ));
@@ -3462,6 +3492,61 @@ fn reemit_paragraph_text_zone(
     // just replaced, and the `simple` lane omits it for exactly the same reason (한/글 recomputes).
     out.push_str(&strip_linesegarray(&orig_para[e0..]));
     Some(out)
+}
+
+/// Re-emit an edited body paragraph whose text is mixed with elements (#712): the open tag as always, the text from the
+/// model, every element byte-verbatim at its character position. `None` = its text was not edited, or the recorded
+/// places do not check out against the bytes — the caller then keeps the body as it was.
+fn reemit_paragraph_among_elements(
+    original: &str,
+    src: &ParaSource,
+    p: &Paragraph,
+    plan: &SynthPlan,
+) -> Option<String> {
+    if !src.elements_edited || !src.edits_around_elements() {
+        return None;
+    }
+    let (a, b) = src.span;
+    let open_end = a + original.get(a..b)?.find('>')? + 1;
+    let mut at = open_end;
+    // Its own come in order; the others came with a paragraph joined to this one.
+    for e in &src.elements {
+        if !original.get(e.span.0..e.span.1)?.starts_with('<') {
+            return None;
+        }
+        if (a..b).contains(&e.span.0) {
+            if e.span.0 < at || e.span.1 > b {
+                return None;
+            }
+            at = e.span.1;
+        }
+    }
+    let element = |e: &CellElement| original[e.span.0..e.span.1].to_string();
+    // The same order as [`emit_text_run`]; a run that kept its shape from the file has its id there.
+    let cref = |shape: usize| {
+        let read = p
+            .runs
+            .iter()
+            .find(|r| r.char_shape == shape && r.char_ref.is_some());
+        let made = plan.char_ref.get(&shape).cloned();
+        made.or_else(|| read.and_then(|r| r.char_ref.clone()))
+            .or_else(|| plan.pool_char_ref.get(&shape).cloned())
+            .unwrap_or_else(|| "0".into())
+    };
+    let among = Among {
+        elements: &src.elements,
+        at: open_end,
+        wide_blank_is_element: plan.wide_blank_is_element,
+    };
+    let open = patch_para_open_tag(&original[a..open_end], p, plan);
+    Some(write_text_among(
+        open,
+        &original[open_end..b],
+        p,
+        among,
+        &element,
+        &cref,
+    ))
 }
 
 /// Remove every `<hp:linesegarray>…</hp:linesegarray>` (stale layout cache) from a verbatim tail.

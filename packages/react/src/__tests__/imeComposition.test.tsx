@@ -1,4 +1,4 @@
-import { fireEvent, render, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { HwpWorkspace, __getWorkspaceRenderCount, __resetWorkspaceRenderCount } from "../components/HwpWorkspace";
 import { __getSheetRenderCount, __resetSheetRenderCount } from "../components/HwpPageView";
@@ -164,6 +164,27 @@ describe("issue 059 — IME inline composition", () => {
     fireEvent.keyDown(window, { key: "Z" });
     await waitFor(() => expect(adapter.applied).toHaveLength(1));
     expect(adapter.applied[0]).toMatchObject({ intent: "SetTableCellRuns", runs: [{ text: "ZAB", bold: true }] });
+  });
+
+  it("밖에서 온 편집을 캐럿이 따라가도, 누르고 있던 단추에서 초점을 가져오지 않는다 (#715)", async () => {
+    let x = 100;
+    const adapter = imeAdapter({ cellCaret: (_s, _b, _r, _c, _p, offset) => ({ page: 0, x: x + offset * 10, top: 40, height: 13 }) });
+    let api: { apply: (intents: unknown[]) => Promise<number> } | null = null;
+    const { container } = render(
+      <>
+        <button>가운데</button>
+        <HwpWorkspace adapter={adapter} document={{ bytes: new Uint8Array([1]), name: "t.hwpx" }} onAiRequest={async () => []} enableEditing sidePanel={(a) => ((api = a as never), null)} />
+      </>,
+    );
+    await caretWithTextarea(container);
+    const caret = () => parseFloat((container.querySelector(".hw-caret") as HTMLElement).style.left);
+    const before = caret();
+    const button = container.querySelector("button")!;
+    button.focus();
+    x = 160;
+    await act(async () => void (await api!.apply([{ intent: "SetParagraphShape", section: 0, block: 1, align: "center" }])));
+    await waitFor(() => expect(caret()).toBeGreaterThan(before));
+    expect(document.activeElement).toBe(button);
   });
 
   it("Escape DURING composition yields to the IME (does NOT clear the caret)", async () => {
