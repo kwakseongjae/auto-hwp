@@ -75,7 +75,7 @@ pub fn parse_semantic(bytes: &[u8]) -> Result<SemanticDoc> {
     // Batch A (#196): resolve each run's charPrIDRef / paragraph's paraPrIDRef against the parsed
     // header pools so layout/render read the real formatting (was: all default index 0).
     resolve_shape_pools(&mut doc);
-    settle_unstored_host_text(&mut doc);
+    hwp_model::document::settle_unstored_host_text(&mut doc);
     // Batch D (#196): resolve `<hp:pic>` binary refs → doc.bin_data so the shared renderer embeds the
     // real photos (before: HWPX images never rendered — only .hwp lift populated bin_data).
     resolve_bin_data(&pkg, &mut doc);
@@ -124,7 +124,7 @@ pub fn parse_semantic_guarded(bytes: &[u8]) -> std::result::Result<SemanticDoc, 
         doc.sections.push(section);
     }
     resolve_shape_pools(&mut doc);
-    settle_unstored_host_text(&mut doc);
+    hwp_model::document::settle_unstored_host_text(&mut doc);
     resolve_bin_data(&pkg, &mut doc);
     assign_node_ids(&mut doc);
     Ok(doc)
@@ -278,101 +278,6 @@ fn resolve_shape_pools(doc: &mut SemanticDoc) {
         hwpx_pool_para_shapes.insert(idx);
         hwpx_pool_para_ids.insert(idx, id);
     }
-}
-
-/// 저장된 줄이 없는 문단(고친 뒤 저장한 문단 · 다른 도구가 만든 파일)의 [`Table::below_host_text`]: 표가 표 앞 글의 마지막 줄에
-/// 함께 설 자리가 있을 수 있으면 표시를 지운다. 글이 강제 줄바꿈으로 끝나면 표는 늘 다음 줄이다. 아니면 폭으로 보는데, 글꼴
-/// 없이 재므로 글자마다 글자 크기의 절반(가장 좁게)으로 잡는다 — 표가 틀림없이 다음 줄로 가는 때만 표시가 남는다. 한 줄을 넘길
-/// 글은 마지막 줄이 얼마나 남는지 몰라, 글자 하나도 못 들어갈 만큼 표가 넓을 때만 남긴다.
-fn settle_unstored_host_text(doc: &mut SemanticDoc) {
-    let (sections, chars) = (&mut doc.sections, &doc.char_shapes);
-    for sec in sections {
-        let page = &sec.page;
-        let width = page.width - page.margin_left - page.margin_gutter.max(0) - page.margin_right;
-        settle_unstored_in(&mut sec.blocks, width, chars);
-    }
-}
-
-fn settle_unstored_in(blocks: &mut [Block], line_width: i32, chars: &[CharShape]) {
-    for i in 0..blocks.len() {
-        let (before, rest) = blocks.split_at_mut(i);
-        match &mut rest[0] {
-            Block::Paragraph(host) if host.table_on_last_line => {
-                let first = before
-                    .iter()
-                    .rposition(|b| !matches!(b, Block::Table(t) if t.below_host_text))
-                    .map_or(0, |k| k + 1);
-                let tables = &mut before[first..];
-                let stored = |b: &Block| matches!(b, Block::Table(t) if t.host_line_stored);
-                if tables.iter().any(stored) || leaves_no_room(host, tables, line_width, chars) {
-                    continue;
-                }
-                host.table_on_last_line = false;
-                for b in tables {
-                    if let Block::Table(t) = b {
-                        t.below_host_text = false;
-                    }
-                }
-            }
-            Block::Paragraph(_) => {}
-            Block::Table(t) => {
-                let table_padding = t.padding.unwrap_or(NEW_TABLE_PADDING);
-                for c in &mut t.cells {
-                    let [left, right, ..] = c.padding.unwrap_or(table_padding);
-                    if let Some(width) = c.width {
-                        settle_unstored_in(&mut c.blocks, width - left - right, chars);
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// `host` 의 글 다음에 `tables` 의 첫 표가 같은 줄에 들어갈 자리가 없는가.
-fn leaves_no_room(
-    host: &Paragraph,
-    tables: &[Block],
-    line_width: i32,
-    chars: &[CharShape],
-) -> bool {
-    let mut last_line: Vec<(char, i32)> = Vec::new(); // 마지막 강제 줄바꿈 다음의 글자와 그 크기
-    let mut breaks = false;
-    for run in &host.runs {
-        let em = chars.get(run.char_shape).map_or(0, |c| c.height.max(0));
-        for inline in &run.content {
-            let Inline::Text(text) = inline else { continue };
-            for ch in text.chars() {
-                if ch == '\n' {
-                    last_line.clear();
-                    breaks = true;
-                } else {
-                    last_line.push((ch, em));
-                }
-            }
-        }
-    }
-    let Some(end) = last_line.iter().rposition(|(ch, _)| !ch.is_whitespace()) else {
-        return breaks;
-    };
-    let start = last_line
-        .iter()
-        .position(|(ch, _)| !ch.is_whitespace())
-        .unwrap_or(0);
-    let text: i32 = last_line[start..=end].iter().map(|(_, em)| em / 2).sum();
-    let needs = if text > line_width {
-        last_line[end].1 / 2
-    } else {
-        text
-    };
-    let table = tables.iter().find_map(|b| match b {
-        Block::Table(t) => Some(
-            t.col_widths.iter().sum::<i32>()
-                + t.outer_margin_left.max(0)
-                + t.outer_margin_right.max(0),
-        ),
-        Block::Paragraph(_) => None,
-    });
-    table.is_some_and(|table| table + needs > line_width)
 }
 
 /// The resolve walk's state: the IR shape vectors it appends to, the header pools it reads, and the
@@ -1149,7 +1054,7 @@ fn para_text_so_far(p: &ParaAccum) -> String {
 /// - 글이 모두 표 뒤에 있고 다음 줄에서 시작 → 차례는 그대로(표 → 글), 간격만 싣는다.
 /// - 표와 글이 한 줄에 섞였거나 표 앞뒤에 다 글이 있으면 그대로 둔다.
 ///
-/// 저장된 줄이 없으면 표시만 남기고 폭으로 다시 본다([`settle_unstored_host_text`]). 답: 표가 글 아래 줄인가.
+/// 저장된 줄이 없으면 표시만 남기고 폭으로 다시 본다([`hwp_model::document::settle_unstored_host_text`]). 답: 표가 글 아래 줄인가.
 fn settle_text_host_tables(p: &ParaAccum, blocks: &mut [Block]) -> bool {
     let first = blocks
         .iter()

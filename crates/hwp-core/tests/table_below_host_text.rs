@@ -17,7 +17,7 @@ const OUT: i32 = 140;
 const WIDE: i32 = 50_900;
 
 fn hwpx(body: &str) -> SemanticDoc {
-    let header = r##"<hh:head xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head" xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core"><hh:refList><hh:charProperties itemCnt="1"><hh:charPr id="0" height="1000" textColor="#000000" shadeColor="none"/></hh:charProperties><hh:paraProperties itemCnt="2"><hh:paraPr id="0"><hh:align horizontal="LEFT" vertical="BASELINE"/><hh:lineSpacing type="PERCENT" value="160" unit="HWPUNIT"/></hh:paraPr><hh:paraPr id="1"><hh:align horizontal="LEFT" vertical="BASELINE"/><hh:margin><hc:intent value="0" unit="HWPUNIT"/><hc:left value="0" unit="HWPUNIT"/><hc:right value="0" unit="HWPUNIT"/><hc:prev value="0" unit="HWPUNIT"/><hc:next value="700" unit="HWPUNIT"/></hh:margin><hh:lineSpacing type="PERCENT" value="160" unit="HWPUNIT"/></hh:paraPr></hh:paraProperties></hh:refList></hh:head>"##;
+    let header = r##"<hh:head xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head" xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core"><hh:refList><hh:charProperties itemCnt="1"><hh:charPr id="0" height="1000" textColor="#000000" shadeColor="none"></hh:charPr></hh:charProperties><hh:paraProperties itemCnt="2"><hh:paraPr id="0"><hh:align horizontal="LEFT" vertical="BASELINE"/><hh:lineSpacing type="PERCENT" value="160" unit="HWPUNIT"/></hh:paraPr><hh:paraPr id="1"><hh:align horizontal="LEFT" vertical="BASELINE"/><hh:margin><hc:intent value="0" unit="HWPUNIT"/><hc:left value="0" unit="HWPUNIT"/><hc:right value="0" unit="HWPUNIT"/><hc:prev value="0" unit="HWPUNIT"/><hc:next value="700" unit="HWPUNIT"/></hh:margin><hh:lineSpacing type="PERCENT" value="160" unit="HWPUNIT"/></hh:paraPr></hh:paraProperties></hh:refList></hh:head>"##;
     let section = format!(
         r#"<hs:sec xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph"><hp:p id="0" paraPrIDRef="0"><hp:run charPrIDRef="0"><hp:secPr textDirection="HORIZONTAL"><hp:pagePr landscape="WIDELY" width="59528" height="84186" gutterType="LEFT_ONLY"><hp:margin header="2835" footer="2835" gutter="0" left="4251" right="4251" top="2834" bottom="2834"/></hp:pagePr></hp:secPr><hp:t>첫</hp:t></hp:run></hp:p>{body}<hp:p id="9" paraPrIDRef="0"><hp:run charPrIDRef="0"><hp:t>끝</hp:t></hp:run></hp:p></hs:sec>"#
     );
@@ -296,4 +296,266 @@ fn cell_text_before_a_nested_table_is_laid_above_it() {
             vec![1, 0]
         );
     }
+}
+
+/// 저장된 호스트 줄을 가진 다른 표 — 문서에 저장 줄이 남아 있어야 고친 문단의 표 줄 간격을 셈한다(#647).
+fn other_table() -> String {
+    host(
+        0,
+        "",
+        &table(WIDE, &plain_cell("다른")),
+        "",
+        &[(0, 0, TABLE_H + 2 * OUT, 600)],
+    )
+}
+
+/// 그려진 글자와 표의 자리. 고친 문서와 저장해 다시 연 문서가 같아야 한다.
+fn drawn(doc: &SemanticDoc) -> Vec<(usize, i64, String)> {
+    let placed = place_doc(doc, &ApproxFontMetrics);
+    let mut out = Vec::new();
+    for (p, page) in placed.pages.iter().enumerate() {
+        for g in &page.glyphs {
+            out.push((p, g.baseline.round() as i64, g.ch.to_string()));
+        }
+        for t in &page.tables {
+            out.push((p, t.y.round() as i64, format!("[{}]", t.h.round())));
+        }
+    }
+    out.sort();
+    out
+}
+
+fn assert_reopens_as_edited(what: &str, doc: &SemanticDoc) {
+    let saved = hwp_core::serialize_hwpx(doc).expect("save");
+    let reopened = hwp_core::Engine::open(&saved).expect("reopen");
+    assert_eq!(drawn(doc), drawn(&reopened), "{what}");
+}
+
+/// 글과 표를 함께 품은 문단을 고치면 한컴이 저장한 줄이 파일에서 빠진다 — 메모리의 문서도 그 줄 없이 놓아야 다시 연 화면과 같다.
+#[test]
+fn an_edited_host_looks_as_it_will_reopen() {
+    use hwp_ops::Op;
+    let above = |width: i32, text: &str, pos: u32| {
+        let lines = [(0, 1_600, 1_000, 600), (pos, 3_200, TABLE_H + 2 * OUT, 0)];
+        hwpx(&(host(1, text, &table(width, &plain_cell("칸")), "", &lines) + &other_table()))
+    };
+    let after = || {
+        let lines = [(0, 1_600, TABLE_H + 2 * OUT, 600), (8, 7_480, 1_000, 600)];
+        hwpx(&(host(0, "", &table(WIDE, &plain_cell("칸")), "주석", &lines) + &other_table()))
+    };
+    let shape = |line_spacing_pct, align| Op::SetParagraphShape {
+        section: 0,
+        block: 2,
+        patch: ParaShapePatch {
+            line_spacing_pct,
+            align,
+            ..Default::default()
+        },
+    };
+    let ops = [
+        ("줄 간격", shape(Some(200), None)),
+        ("맞춤", shape(None, Some(HorizontalAlign::Center))),
+        (
+            "표 지움",
+            Op::DeleteBlock {
+                section: 0,
+                index: 1,
+            },
+        ),
+        (
+            "글자처럼 취급 끔",
+            Op::SetTableProps {
+                section: 0,
+                index: 1,
+                path: None,
+                props: TablePropsPatch {
+                    treat_as_char: Some(false),
+                    ..Default::default()
+                },
+            },
+        ),
+    ];
+    for (name, op) in &ops {
+        for (kind, mut doc) in [
+            ("넓은 표", above(WIDE, "(단위)", 4)),
+            // 글이 짧아 저장 줄이 없으면 표가 글 옆에 설 수도 있는 폭
+            ("좁은 표", above(47_000, "(단위)", 4)),
+            ("강제 줄바꿈", above(30_000, "(단위)<hp:lineBreak/>", 5)),
+            (
+                "강제 줄바꿈과 빈칸",
+                above(30_000, "(단위)<hp:lineBreak/>  ", 5),
+            ),
+            ("표 다음 글", after()),
+        ] {
+            hwp_ops::apply(&mut doc, op).expect(name);
+            assert_reopens_as_edited(&format!("{name} · {kind}"), &doc);
+        }
+    }
+}
+
+/// 칸을 고치면 그 칸의 저장 줄도 함께 빠진다.
+#[test]
+fn an_edited_cell_with_a_nested_table_looks_as_it_will_reopen() {
+    let lines = [(0, 0, 1_000, 600), (3, 1_600, TABLE_H + 2 * OUT, 600)];
+    for width in [19_800, 17_500, 12_000] {
+        let inner = host(1, "제목줄", &table(width, &plain_cell("속")), "", &lines);
+        let mut doc = hwpx(&(host(0, "", &table(20_000, &inner), "", &[]) + &other_table()));
+        hwp_ops::apply(
+            &mut doc,
+            &hwp_ops::Op::SetTableCell {
+                section: 0,
+                index: 1,
+                row: 0,
+                col: 0,
+                runs: vec![hwp_ops::RunSpec {
+                    text: "고친 제목".into(),
+                    ..Default::default()
+                }],
+            },
+        )
+        .expect("edit the cell");
+        assert_reopens_as_edited(&format!("{width}"), &doc);
+    }
+}
+
+/// 저장 줄이 없을 때의 폭 셈: 한글은 글자 크기만큼 자리를 차지한다 — 표만으로는 줄에 들어가도 글과 함께면 못 들어간다.
+#[test]
+fn without_stored_lines_the_texts_width_counts() {
+    // 본문 폭 51,026 · 글 여덟 자(한글 6 · 괄호 2) = 넉넉히 잡아도 6,100 남짓
+    let order = |width: i32| {
+        let doc = hwpx(&host(
+            0,
+            "(단위천만원임)",
+            &table(width, &plain_cell("칸")),
+            "",
+            &[],
+        ));
+        section_flow_order(&doc.sections[0])
+    };
+    assert_eq!(order(45_500), vec![0, 2, 1, 3], "글 옆에 못 들어간다");
+    assert_eq!(order(40_000), vec![0, 1, 2, 3], "글 옆에 들어갈 수 있다");
+}
+
+/// 칸 안에서도 문단 아래 간격은 표 다음이다.
+#[test]
+fn the_space_after_a_cell_host_follows_the_nested_table() {
+    let gap = |shape: u8| {
+        let lines = [(0, 0, 1_000, 600), (3, 1_600, TABLE_H + 2 * OUT, 600)];
+        let inner = host(
+            shape,
+            "제목줄",
+            &table(19_800, &plain_cell("속")),
+            "",
+            &lines,
+        ) + &plain_cell("뒷줄");
+        let doc = hwpx(&host(0, "", &table(20_000, &inner), "", &[]));
+        let page = &place_doc(&doc, &ApproxFontMetrics).pages[0];
+        let at = |ch: char| {
+            page.glyphs
+                .iter()
+                .find(|g| g.ch == ch)
+                .expect("drawn")
+                .baseline
+        };
+        let nested = page
+            .tables
+            .iter()
+            .find(|t| !t.ancestors.is_empty())
+            .expect("nested")
+            .y;
+        let after = doc
+            .para_shapes
+            .iter()
+            .map(|s| s.space_after)
+            .max()
+            .unwrap_or(0);
+        (nested - at('제'), at('뒷') - nested, f64::from(after))
+    };
+    let (plain, spaced) = (gap(0), gap(1));
+    assert!(
+        near(plain.0, spaced.0),
+        "글과 표 사이는 그대로: {} · {}",
+        plain.0,
+        spaced.0
+    );
+    assert!(
+        near(spaced.1 - plain.1, spaced.2),
+        "표 다음에 간격: {} · {}",
+        plain.1,
+        spaced.1
+    );
+}
+
+/// 문단 아래 간격은 한 번, 표 다음에만 든다 — 한 단 · 두 단 모두 쪽 셈 · 놓기 · 쪽 찾기가 같은 답을 낸다.
+#[test]
+fn every_walk_counts_the_space_after_once() {
+    let lines = [(0, 0, 1_000, 600), (4, 1_600, TABLE_H + 2 * OUT, 600)];
+    let one = |width: i32| host(1, "(단위)", &table(width, &plain_cell("칸")), "", &lines);
+    for (columns, width) in [(1, WIDE), (2, 23_000)] {
+        for n in 1..=45 {
+            let mut doc = hwpx(&one(width).repeat(n));
+            // 단 배치가 있으면 여러 단 걸음을 탄다.
+            if let (2.., Block::Paragraph(first)) = (columns, &mut doc.sections[0].blocks[0]) {
+                first.column_layout_before = Some(ColumnLayout {
+                    widths: vec![width; columns],
+                    gaps: vec![2_000; columns - 1],
+                    ..Default::default()
+                });
+            }
+            let placed = place_doc(&doc, &ApproxFontMetrics).pages.len();
+            let naive = NaiveLayout
+                .layout(&doc, &ApproxFontMetrics)
+                .unwrap()
+                .pages
+                .len();
+            let last = block_pages(&doc, &ApproxFontMetrics)[0]
+                .iter()
+                .max()
+                .copied()
+                .unwrap_or(0);
+            assert_eq!(
+                (placed, placed),
+                (naive, last as usize + 1),
+                "{columns}단 × {n}"
+            );
+        }
+    }
+}
+
+/// 저장 줄이 없는 문단의 표 줄도 문단의 줄 간격을 갖는다(문서에 저장된 호스트 줄이 있을 때 — #647).
+#[test]
+fn a_host_without_stored_lines_keeps_the_paragraphs_spacing() {
+    let body = host(0, "(단위)", &table(WIDE, &plain_cell("칸")), "", &[])
+        + &plain_cell("뒷줄")
+        + &other_table();
+    let seen = seen(&hwpx(&body), '뒷');
+    assert!(near(
+        seen.text - (seen.table + f64::from(TABLE_H + OUT)) - (LINE - EM),
+        seen.first - f64::from(2_834 + 2_835)
+    ));
+}
+
+/// 칸 안 안쪽 표 다음의 문단은 표 줄의 줄 간격 아래에서 시작한다.
+#[test]
+fn the_paragraph_after_a_nested_table_clears_its_lines_spacing() {
+    let lines = [(0, 0, 1_000, 600), (3, 1_600, TABLE_H + 2 * OUT, 600)];
+    let inner =
+        host(0, "제목줄", &table(19_800, &plain_cell("속")), "", &lines) + &plain_cell("뒷줄");
+    let doc = hwpx(&host(0, "", &table(20_000, &inner), "", &[]));
+    let page = &place_doc(&doc, &ApproxFontMetrics).pages[0];
+    let at = |ch: char| {
+        page.glyphs
+            .iter()
+            .find(|g| g.ch == ch)
+            .expect("drawn")
+            .baseline
+    };
+    let nested = page
+        .tables
+        .iter()
+        .find(|t| !t.ancestors.is_empty())
+        .expect("nested");
+    let ascent = at('첫') - f64::from(2_834 + 2_835);
+    let gap = at('뒷') - ascent - (nested.y + nested.h + f64::from(OUT));
+    assert!(near(gap, LINE - EM), "{gap}");
 }

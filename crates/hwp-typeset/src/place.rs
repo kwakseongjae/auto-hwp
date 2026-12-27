@@ -11326,6 +11326,18 @@ mod tests {
             let drawn = page.lines.iter().filter(|l| l.color == red).count();
             assert_eq!(drawn, count, "{kind:?} over text");
             assert!(page.glyphs.iter().any(|g| g.ch == '제'), "the text stays");
+
+            // The same cell in a table inside a cell.
+            let Block::Table(inner) = doc.sections[0].blocks[0].clone() else {
+                panic!("table");
+            };
+            let mut outer = edge_table_text([None; 4], None, "겉");
+            if let Block::Table(t) = &mut outer.sections[0].blocks[0] {
+                t.cells[0].blocks.push(Block::Table(inner));
+            }
+            let page = &place_doc(&outer, &ApproxFontMetrics).pages[0];
+            let drawn = page.lines.iter().filter(|l| l.color == red).count();
+            assert_eq!(drawn, count, "{kind:?} over text, nested");
         }
     }
 

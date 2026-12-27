@@ -5123,5 +5123,25 @@ mod tests {
             &doc.sections[0].blocks[0],
             Block::Table(t) if t.para_anchor_vert_offset == Some(7_306)
         ));
+
+        // 4. An inline table on the line below its host's text: the text first, with no anchored table around.
+        let mut below = mk_tbl("아래표", (10, 20), true, None);
+        if let Block::Table(t) = &mut below {
+            t.below_host_text = true;
+        }
+        let doc = SemanticDoc {
+            char_shapes: vec![CharShape::default()],
+            para_shapes: vec![ParaShape::default()],
+            sections: vec![Section {
+                blocks: vec![below, mk_para("윗글", false, Some((0, 40)))],
+                ..Section::default()
+            }],
+            ..SemanticDoc::default()
+        };
+        let html = emit_html(&doc, None);
+        assert!(
+            html.find("윗글") < html.find("아래표"),
+            "the text above its table"
+        );
     }
 }

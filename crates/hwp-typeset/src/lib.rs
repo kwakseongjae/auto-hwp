@@ -2058,6 +2058,11 @@ pub(crate) fn cell_layout_steps(
             }
             let host_adv = cell_block_advance(blocks, h, doc, width, fonts);
             let mut line_gap = 0.0;
+            // The space after the paragraph comes after its last line — the table's.
+            let after_gap = match &blocks[h] {
+                Block::Paragraph(p) if text_first => last_paragraph_space_after(p, doc),
+                _ => 0.0,
+            };
             let host_box_bottom = if has_text {
                 let (h_part, leading) = cell_paragraph_height_parts(
                     match &blocks[h] {
@@ -2070,7 +2075,7 @@ pub(crate) fn cell_layout_steps(
                 );
                 // A table on the next line of the same paragraph follows the text line's leading.
                 line_gap = if text_first { leading } else { 0.0 };
-                vy + h_part + line_gap
+                vy + h_part - after_gap + line_gap
             } else {
                 vy
             };
@@ -2083,26 +2088,33 @@ pub(crate) fn cell_layout_steps(
             });
             let mut inline_bottom = host_box_bottom;
             vy += host_adv;
+            // What follows the last table's line: its leading (before another paragraph) and the space after the
+            // paragraph. It is part of that table's step, so the next block is drawn past it too.
+            let tail = after_gap
+                + if keeps_trailing_leading(blocks, h) {
+                    line_gap
+                } else {
+                    0.0
+                };
+            let last = after.last().map(|&(k, _)| k);
             for &(k, voff) in &after {
                 let Block::Table(t) = &blocks[k] else {
                     continue;
                 };
+                let tail = if Some(k) == last { tail } else { 0.0 };
                 let tm = t.outer_margin_top.max(0) as f64;
                 let bm = t.outer_margin_bottom.max(0) as f64;
-                let tbl_adv = table_height(t, width, doc, fonts) + tm + bm;
+                let tbl_adv = table_height(t, width, doc, fonts) + tm + bm + tail;
                 let outer_top = (para_top + voff as f64).max(inline_bottom);
                 steps.push(CellBlockPlacement {
                     index: k,
                     anchored_y: Some(outer_top),
                     advance: tbl_adv,
                     table_top_margin: tm,
-                    table_bottom_margin: bm,
+                    table_bottom_margin: bm + tail,
                 });
                 inline_bottom = outer_top + tbl_adv;
                 vy = vy.max(inline_bottom);
-            }
-            if keeps_trailing_leading(blocks, h) {
-                vy += line_gap; // the table's line carries the same leading before the next paragraph
             }
             i = h + 1;
             continue;
