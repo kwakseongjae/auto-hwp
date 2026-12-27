@@ -43,7 +43,8 @@ pub struct FileScore {
     /// `match` | `line_gap` | `page_gap` | `unscorable` | `fail`
     pub verdict: String,
     pub our_pages: usize,
-    pub oracle_pages: u32,
+    /// Pages rhwp lays the document out to — not Hangul's page count.
+    pub rhwp_pages: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page_match: Option<bool>,
     pub paragraphs: usize,
@@ -151,7 +152,7 @@ fn fail_report(file: &str, format: &str, error: impl Into<String>) -> FileScore 
         score_kind: "fail".into(),
         verdict: "fail".into(),
         our_pages: 0,
-        oracle_pages: 0,
+        rhwp_pages: 0,
         page_match: None,
         paragraphs: 0,
         body_paragraphs_with_oracle: 0,
@@ -191,7 +192,7 @@ impl FileScore {
             None
         };
         let (score_kind, verdict, page_match) =
-            classify(true, scorable, f.our_pages, f.oracle_pages, line_exact_pct);
+            classify(true, scorable, f.our_pages, f.rhwp_pages, line_exact_pct);
         FileScore {
             file: file.to_string(),
             format: format.to_string(),
@@ -201,7 +202,7 @@ impl FileScore {
             score_kind: score_kind.to_string(),
             verdict: verdict.to_string(),
             our_pages: f.our_pages,
-            oracle_pages: f.oracle_pages,
+            rhwp_pages: f.rhwp_pages,
             page_match,
             paragraphs: f.paragraphs,
             body_paragraphs_with_oracle: f.body_paragraphs_with_oracle,
@@ -257,7 +258,7 @@ fn classify(
     ok: bool,
     scorable: bool,
     our_pages: usize,
-    oracle_pages: u32,
+    rhwp_pages: u32,
     line_exact_pct: Option<f64>,
 ) -> (&'static str, &'static str, Option<bool>) {
     if !ok {
@@ -266,7 +267,7 @@ fn classify(
     if !scorable {
         return ("unscorable", "unscorable", None);
     }
-    let pages_eq = our_pages as u32 == oracle_pages;
+    let pages_eq = our_pages as u32 == rhwp_pages;
     if !pages_eq {
         return ("scorable", "page_gap", Some(false));
     }

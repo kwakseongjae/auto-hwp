@@ -683,8 +683,8 @@ fn fidelity_json(bytes: &[u8]) -> Result<Value, String> {
         "basis": "저장 lineseg (한/글이 파일에 남긴 레이아웃) — 살아있는 렌더러의 참값이 아니다",
         "pages": {
             "ours": f.our_pages,
-            "oracle": f.oracle_pages,
-            "match": f.our_pages as u32 == f.oracle_pages,
+            "oracle": f.rhwp_pages,
+            "match": f.our_pages as u32 == f.rhwp_pages,
         },
         "body": {
             "scorable": body_scorable,

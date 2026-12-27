@@ -75,7 +75,7 @@ export function canonicalLayoutGateErrors(reports) {
       errors.push(`${name}: page_match must be true`);
     }
 
-    for (const field of ["our_pages", "oracle_pages"]) {
+    for (const field of ["our_pages", "rhwp_pages"]) {
       const value = report[field];
       if (!isInteger(value) || value !== requirement.pages) {
         errors.push(`${name}: ${field} must be exactly ${requirement.pages} (got ${String(value)})`);

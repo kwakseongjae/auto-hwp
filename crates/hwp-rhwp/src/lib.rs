@@ -1426,8 +1426,10 @@ mod caret_rhwp_tests {
 /// inventing a one-line reference.
 #[derive(Clone, Debug, Default)]
 pub struct LayoutFidelity {
-    /// Pages Hancom laid out (rhwp `page_count`).
-    pub oracle_pages: u32,
+    /// Pages rhwp lays the document out to (`page_count`) — another engine's number, NOT Hangul's. It is close to
+    /// Hangul's where the file stores Hangul's lines, and means nothing for a file without them. For what Hangul
+    /// did, compare where its stored lines start a page (`layout-check --page-starts`).
+    pub rhwp_pages: u32,
     /// Pages our `NaiveLayout` produced.
     pub our_pages: usize,
     /// Top-level body paragraphs compared (rhwp ↔ our, 1:1 in document order).
@@ -1770,7 +1772,7 @@ fn layout_fidelity_inner(
     let fonts = hwp_typeset::ApproxFontMetrics;
 
     let mut f = LayoutFidelity {
-        oracle_pages: page_count(bytes).unwrap_or(0),
+        rhwp_pages: page_count(bytes).unwrap_or(0),
         our_pages: NaiveLayout.layout(our, &fonts)?.pages.len(),
         ..Default::default()
     };

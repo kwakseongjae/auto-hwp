@@ -127,7 +127,7 @@ export default function BenchPage() {
             쪽수도 항상 서로 일치해야 합니다(LOCKSTEP).
           </p>
           <Table
-            head={["문서", "우리", "한컴(rhwp)", "판정"]}
+            head={["문서", "우리", "rhwp", "판정"]}
             rows={[
               { cells: [<span key="d" className={styles.doc}>benchmarks/benchmark.hwp</span>, "8", "8", <span key="v" className={styles.ok}>일치</span>] },
               { cells: [<span key="d" className={styles.doc}>benchmarks/benchmark1.hwp</span>, "18", "18", <span key="v" className={styles.ok}>일치</span>] },

@@ -153,13 +153,13 @@ export function regressionErrors(baselineDocs, liveDocs) {
       errors.push(`${b.rel}: verdict ${b.verdict} → ${live.verdict}`);
     }
     if (b.page_match === true && live.page_match === false) {
-      errors.push(`${b.rel}: page_match true → false (${live.our_pages} vs ${live.oracle_pages})`);
+      errors.push(`${b.rel}: page_match true → false (${live.our_pages} vs ${live.rhwp_pages})`);
     }
     // 이미 쪽 수가 어긋나 잠긴 문서도 더 벌어지면 잡는다 — `page_match` 만 보면 false → false 는 회귀로
     // 보이지 않아, 어긋남이 커져도 기준선 갱신 없이 지나간다.
     if (b.page_match === false && live.page_match === false && pageGapWidened(b, live)) {
       errors.push(
-        `${b.rel}: page gap widened (${b.our_pages} vs ${b.oracle_pages} → ${live.our_pages} vs ${live.oracle_pages})`,
+        `${b.rel}: page gap widened (${b.our_pages} vs ${b.rhwp_pages} → ${live.our_pages} vs ${live.rhwp_pages})`,
       );
     }
     if (droppedPct(b.line_exact_pct, live.line_exact_pct)) {
@@ -174,8 +174,8 @@ export function regressionErrors(baselineDocs, liveDocs) {
 
 function pageGapWidened(base, live) {
   const gap = (d) =>
-    Number.isFinite(d.our_pages) && Number.isFinite(d.oracle_pages)
-      ? Math.abs(d.our_pages - d.oracle_pages)
+    Number.isFinite(d.our_pages) && Number.isFinite(d.rhwp_pages)
+      ? Math.abs(d.our_pages - d.rhwp_pages)
       : null;
   const before = gap(base);
   const after = gap(live);
@@ -197,7 +197,7 @@ export function notFetchedStub(rel, collection, sha256, tags) {
     score_kind: "not-fetched",
     verdict: "not-fetched",
     our_pages: 0,
-    oracle_pages: 0,
+    rhwp_pages: 0,
     page_match: null,
     paragraphs: 0,
     body_paragraphs_with_oracle: 0,
@@ -246,7 +246,7 @@ export function joinScore(coverageDoc, cliScore, absMissing) {
     score_kind: cliScore.score_kind,
     verdict: cliScore.verdict,
     our_pages: cliScore.our_pages,
-    oracle_pages: cliScore.oracle_pages,
+    rhwp_pages: cliScore.rhwp_pages,
     page_match: cliScore.page_match ?? null,
     paragraphs: cliScore.paragraphs,
     body_paragraphs_with_oracle: cliScore.body_paragraphs_with_oracle,
@@ -282,7 +282,7 @@ export function cliReportsToTsv(reports) {
     "verdict",
     "score_kind",
     "our_pages",
-    "oracle_pages",
+    "rhwp_pages",
     "page_match",
     "paragraphs",
     "line_exact_pct",
@@ -298,7 +298,7 @@ export function cliReportsToTsv(reports) {
         r.verdict,
         r.score_kind,
         r.our_pages,
-        r.oracle_pages,
+        r.rhwp_pages,
         r.page_match === true ? "Y" : r.page_match === false ? "N" : "—",
         r.paragraphs,
         r.line_exact_pct == null ? "—" : r.line_exact_pct,
@@ -370,13 +370,13 @@ export function renderMd(doc) {
   }
   lines.push("## 문서별 점수");
   lines.push("");
-  lines.push("| 파일 | 수집 | 판정 | 우리쪽 | 한컴쪽 | 본문 줄정확% | 셀 줄정확% | 태그 |");
+  lines.push("| 파일 | 수집 | 판정 | 우리쪽 | rhwp쪽 | 본문 줄정확% | 셀 줄정확% | 태그 |");
   lines.push("|---|---|---|---:|---:|---:|---:|---|");
   for (const d of doc.documents) {
     const tags = TAGS.filter((t) => d.tags?.[t]).join(", ") || "—";
     const name = d.rel.replace(/\|/g, "\\|");
     lines.push(
-      `| \`${name}\` | ${d.collection} | ${VERDICT_KO[d.verdict] || d.verdict} | ${d.verdict === "unscorable" || d.verdict === "not-fetched" || d.verdict === "fail" ? "—" : d.our_pages} | ${d.verdict === "unscorable" || d.verdict === "not-fetched" || d.verdict === "fail" ? "—" : d.oracle_pages} | ${dash(d.line_exact_pct)} | ${dash(d.cell_exact_pct)} | ${tags} |`,
+      `| \`${name}\` | ${d.collection} | ${VERDICT_KO[d.verdict] || d.verdict} | ${d.verdict === "unscorable" || d.verdict === "not-fetched" || d.verdict === "fail" ? "—" : d.our_pages} | ${d.verdict === "unscorable" || d.verdict === "not-fetched" || d.verdict === "fail" ? "—" : d.rhwp_pages} | ${dash(d.line_exact_pct)} | ${dash(d.cell_exact_pct)} | ${tags} |`,
     );
   }
   lines.push("");

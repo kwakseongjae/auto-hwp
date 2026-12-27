@@ -1415,7 +1415,7 @@ fn verify_convert(_file: &PathBuf, _out: &PathBuf) -> Result<(), String> {
 /// 없었다(#247). 내용이 맞는데 쪽만 더 쓴다면 그 차이는 **빈 공간**이고, 어느 쪽에서 비는지
 /// 보면 원인(표 분할 · keep · 간격 누적)이 갈린다.
 ///
-/// 우리 쪽수만 낸다 — 한컴 쪽수는 `layout-check` 요약이 이미 준다. 두 숫자를 나란히 두면
+/// 우리 쪽수만 낸다 — rhwp 가 센 쪽수는 `layout-check` 요약이 이미 준다. 두 숫자를 나란히 두면
 /// "어느 쪽부터 벌어지는가" 를 눈으로 짚을 수 있다.
 #[cfg(feature = "rhwp")]
 fn page_fill_print(bytes: &[u8]) -> Result<(), String> {
@@ -1559,10 +1559,10 @@ fn layout_check(
         file.display(),
     );
     println!(
-        "  쪽수      우리 {:>4}  ·  한컴(rhwp) {:>4}  ({})",
+        "  쪽수      우리 {:>4}  ·  rhwp {:>4}  ({})",
         f.our_pages,
-        f.oracle_pages,
-        if f.our_pages as u32 == f.oracle_pages {
+        f.rhwp_pages,
+        if f.our_pages as u32 == f.rhwp_pages {
             "일치"
         } else {
             "차이"
