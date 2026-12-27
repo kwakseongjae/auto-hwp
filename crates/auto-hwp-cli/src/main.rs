@@ -1457,6 +1457,7 @@ fn page_fill_print(bytes: &[u8]) -> Result<(), String> {
                     hwp_core::BreakReason::Forced => "강제개쪽",
                     hwp_core::BreakReason::SectionStart => "구역시작",
                     hwp_core::BreakReason::KeepTogether => "표 통째로",
+                    hwp_core::BreakReason::KeepWithNext => "다음 문단과 함께",
                     hwp_core::BreakReason::CaptionKeep => "캡션 붙임",
                     hwp_core::BreakReason::LineOverflow => "줄 안 들어감",
                     hwp_core::BreakReason::RowOverflow => "행 안 들어감",

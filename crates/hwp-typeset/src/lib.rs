@@ -923,9 +923,23 @@ impl LayoutEngine for NaiveLayout {
             let mut vert = 0.0f64; // page-relative vertical cursor
                                    // 이슈 307 — 마지막으로 **뭔가 그린** 쪽. 강제 개쪽은 이 쪽에서만 실행된다.
             let mut last_drawn = NOTHING_DRAWN;
+            // 「다음 문단과 함께」 묶음이 남은 자리에 안 들어가면 묶음째 다음 쪽으로(place_doc · block_pages 와 같은 판정).
+            let keep = KeepWithNext::of(sec, doc, fonts, body_w, &floats, &flow_plan, &brk);
 
             for (flow_pos, &blk_idx) in flow_plan.order().iter().enumerate() {
                 let block = &sec.blocks[blk_idx];
+                if keep.moves(blk_idx, vert, body_h) {
+                    break_page(
+                        &mut pages,
+                        &mut breaks,
+                        page,
+                        BreakReason::KeepWithNext,
+                        blk_idx,
+                        keep.need(blk_idx),
+                        body_h - vert,
+                    );
+                    vert = 0.0;
+                }
                 match block {
                     Block::Paragraph(p) => {
                         let ps = doc.para_shapes.get(p.para_shape);
@@ -3047,6 +3061,144 @@ fn authored_page_end_row_height(
         saw_evidence = true;
     }
     (saw_evidence && maximum > 0.0).then_some((maximum, incomplete))
+}
+
+/// Whether `t` is 글자처럼 취급: one character of its host's line, so Hangul never cuts it at a page foot.
+///
+/// Evidence: the stored host lines of 4,022 such tables (350 .hwp files, one-column sections). 4,001 end
+/// inside the page; the other 21 are taller than a page and start at its top.
+///
+/// ⚠️ Only [`KeepWithNext`] asks this so far. On its own such a table is still cut between rows here: moving it
+/// whole shows what this engine measures taller than Hangul (text beside a table in its line, 한 줄로 입력 cells)
+/// as an extra page, so that comes first.
+fn stands_in_line(t: &Table) -> bool {
+    if t.src_span.is_some() {
+        t.in_host_line
+    } else {
+        !table_floats_over_text(t) && t.flow_placement.is_none() && t.treat_as_char != Some(false)
+    }
+}
+
+/// 「다음 문단과 함께」 (`keepWithNext`) of a one-column section: which blocks start a run that goes to the
+/// next page as one, and how much height that run needs. Computed once per section and asked by
+/// `NaiveLayout`, `place_doc` and `block_pages` before they place a block (LOCKSTEP).
+///
+/// A run is the consecutive blocks that say so, plus what may not be left behind of the block after them:
+/// its first line, all of it when it is 문단 보호 (`keepLines`), a table's first row, or the whole table when
+/// Hangul does not cut it ([`stands_in_line`]). Evidence, stored lines of the same files: 1,109 of 1,110 such paragraphs end on the page
+/// where the next one starts, and the 43 that were moved are those whose next line did not fit (9 of them
+/// because the next paragraph is 문단 보호).
+///
+/// ⚠️ Not done: sections with columns, and a run taller than a page (it is laid out as if nothing was asked).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct KeepWithNext {
+    /// Per block; 0 = no run starts here. Empty when the section has none.
+    needs: Vec<f64>,
+}
+
+impl KeepWithNext {
+    pub fn of(
+        sec: &Section,
+        doc: &SemanticDoc,
+        fonts: &dyn FontMetricsProvider,
+        body_w: f64,
+        floats: &SectionFloatTables,
+        plan: &SectionFlowPlan,
+        forced: &[bool],
+    ) -> Self {
+        let blocks = &sec.blocks;
+        let (_, _, _, body_h) = body_box(&sec.page);
+        let shape = |p: &Paragraph| doc.para_shapes.get(p.para_shape);
+        let asks = |p: &Paragraph| shape(p).is_some_and(|s| s.keep_with_next);
+        let asks_at = |at: usize| doc.para_shapes.get(at).is_some_and(|s| s.keep_with_next);
+        if !blocks
+            .iter()
+            .any(|b| matches!(b, Block::Paragraph(p) if asks(p)))
+        {
+            return Self::default();
+        }
+        // A table goes by the paragraph that holds it; one an op inserted names that paragraph's shape itself.
+        let keeps = |i: usize| match &blocks[i] {
+            Block::Paragraph(p) => asks(p),
+            Block::Table(t) => match t.holder_para_shape {
+                Some(at) => asks_at(at),
+                None => table_host(sec, i)
+                    .is_some_and(|h| matches!(&blocks[h], Block::Paragraph(p) if asks(p))),
+            },
+        };
+        // What takes room in the flow: a pure table anchor and a table over the text do not.
+        let flow: Vec<usize> = (plan.order().iter().copied())
+            .filter(|&i| match &blocks[i] {
+                Block::Paragraph(p) => !floats.skips_line(i, p),
+                Block::Table(t) => !table_floats_over_text(t),
+            })
+            .collect();
+        let mut needs = vec![0.0; blocks.len()];
+        for (at, &start) in flow.iter().enumerate() {
+            let goes_on = at > 0 && keeps(flow[at - 1]) && !forced[start];
+            if !keeps(start) || goes_on {
+                continue;
+            }
+            let mut run = 0.0;
+            for (nth, &i) in flow[at..].iter().enumerate() {
+                if nth > 0 && forced[i] {
+                    break; // the document itself parts them
+                }
+                let (whole, first) = match &blocks[i] {
+                    Block::Paragraph(p) => {
+                        let s = shape(p);
+                        let above = s.map_or(0, |s| s.space_before).max(0) as f64;
+                        let ratio = line_spacing_ratio(p, doc);
+                        let width = paragraph_wrap_width(p, doc, body_w, fonts);
+                        let lines = layout_paragraph(p, doc, width, fonts);
+                        let height: f64 = lines.iter().map(|l| line_advance(l, ratio)).sum();
+                        let first = if s.is_some_and(|s| s.keep_lines) {
+                            height - lines.last().map_or(0.0, |l| trailing_leading(l, ratio))
+                        } else {
+                            lines.first().map_or(0.0, |l| l.vert_size)
+                        };
+                        (above + height + plan.space_after(i, s), above + first)
+                    }
+                    Block::Table(t) => {
+                        let in_line = stands_in_line(t);
+                        let unwrapped = unwrap_frame_table(t);
+                        let t = unwrapped.as_ref().map_or(t, |(inner, _)| inner);
+                        let above = t.outer_margin_top.max(0) as f64;
+                        let rows = table_page_flow_row_heights(t, body_w, body_h, doc, fonts);
+                        let caption = table_caption_metrics(t, body_w, doc, fonts)
+                            .map_or(0.0, |(_, height)| height)
+                            + t.caption.as_ref().map_or(0, |c| c.spacing).max(0) as f64;
+                        let height = rows.iter().sum::<f64>() + caption;
+                        let uncut = (t.keep_together || in_line) && height <= body_h;
+                        let first = if uncut {
+                            height
+                        } else {
+                            rows.first().copied().unwrap_or(0.0)
+                        };
+                        let below = table_after_advance(t, blocks, i, doc);
+                        (above + height + below, above + first)
+                    }
+                };
+                if !keeps(i) {
+                    needs[start] = run + first;
+                    break;
+                }
+                run += whole;
+            }
+        }
+        Self { needs }
+    }
+
+    /// The height the run that starts at `block` needs; 0 when none does.
+    pub fn need(&self, block: usize) -> f64 {
+        self.needs.get(block).copied().unwrap_or(0.0)
+    }
+
+    /// Whether `block` starts a run that does not fit below `vert` but fits a page of its own.
+    pub fn moves(&self, block: usize, vert: f64, body_h: f64) -> bool {
+        let need = self.need(block);
+        vert > 0.0 && need > 0.0 && need <= body_h && vert + need > body_h
+    }
 }
 
 /// Whether a keep-together table or a short repeated-header table that would orphan one body row

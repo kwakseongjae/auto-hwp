@@ -612,9 +612,15 @@ pub fn place_doc(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDo
         let mut hider = crate::EmptyLineHider::of(sec);
         // 쪽 아래를 넘은 떠 있는 표의 나머지 행 — 구역을 다 놓은 뒤 다음 쪽들 맨 위에 그린다.
         let mut float_rest: Vec<FloatTableRest> = Vec::new();
+        // 「다음 문단과 함께」 묶음(세 걸음이 같은 판정, LOCKSTEP).
+        let keep = crate::KeepWithNext::of(sec, doc, fonts, body_w, &floats, &flow_plan, &brk);
 
         for (flow_pos, &blk_idx) in flow_plan.order().iter().enumerate() {
             let block = &sec.blocks[blk_idx];
+            if keep.moves(blk_idx, vert, body_h) {
+                new_page(&mut pages, page);
+                vert = 0.0;
+            }
             match block {
                 Block::Paragraph(p) => {
                     let ps = doc.para_shapes.get(p.para_shape);
@@ -1430,8 +1436,14 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
         let mut line_tables = crate::LineTables::of(&sec.blocks, body_w, doc, fonts);
         // #541 — 빈 줄 감추기(NaiveLayout · place_doc 과 같은 판정).
         let mut hider = crate::EmptyLineHider::of(sec);
+        // 「다음 문단과 함께」 묶음(세 걸음이 같은 판정, LOCKSTEP).
+        let keep = crate::KeepWithNext::of(sec, doc, fonts, body_w, &floats, &flow_plan, &brk);
         for (flow_pos, &blk_idx) in flow_plan.order().iter().enumerate() {
             let block = &sec.blocks[blk_idx];
+            if keep.moves(blk_idx, vert, body_h) {
+                page_idx += 1;
+                vert = 0.0;
+            }
             match block {
                 Block::Paragraph(p) => {
                     let ps = doc.para_shapes.get(p.para_shape);
@@ -9221,6 +9233,86 @@ mod tests {
         assert!(!placed.pages[1].tables.is_empty());
         assert_eq!(placed.pages[0].tables[0].first_row, 0);
         assert_eq!(placed.pages[0].tables[0].last_row, 1);
+    }
+
+    /// 한 단 문서의 블록마다 시작하는 쪽. place_doc 과 NaiveLayout 의 쪽 수가 같은지도 본다.
+    fn block_pages_in_lockstep(doc: &SemanticDoc) -> Vec<usize> {
+        use crate::LayoutEngine;
+        let pages = block_pages(doc, &ApproxFontMetrics).remove(0);
+        // A block that ends on a later page counts where it starts.
+        let count = place_doc(doc, &ApproxFontMetrics).pages.len();
+        assert!(pages.iter().all(|&page| page < count));
+        let naive = crate::NaiveLayout.layout(doc, &ApproxFontMetrics);
+        assert_eq!(naive.unwrap().pages.len(), count);
+        pages
+    }
+
+    /// 「다음 문단과 함께」 — 제목 둘과 본문. 한 줄은 1,600 을 쓰고 줄 높이는 1,000 이다: 본문 첫 줄은 5,800 에서 끝난다.
+    #[test]
+    fn a_heading_goes_to_the_next_page_with_the_paragraph_it_is_kept_with() {
+        let doc = |keep: bool, next: Block, height: i32| {
+            let heading = |text: &str| {
+                let mut p = para(text);
+                p.para_shape = usize::from(keep);
+                Block::Paragraph(p)
+            };
+            let first = Block::Paragraph(para("앞"));
+            let blocks = vec![first, heading("제목"), heading("소제목"), next];
+            let mut doc = doc_with_page(blocks, height);
+            for (keep_with_next, keep_lines) in [(true, false), (false, true)] {
+                doc.para_shapes.push(ParaShape {
+                    keep_with_next,
+                    keep_lines,
+                    ..Default::default()
+                });
+            }
+            doc
+        };
+        let pages =
+            |keep, next: &Block, height| block_pages_in_lockstep(&doc(keep, next.clone(), height));
+        let body = Block::Paragraph(para("본문\n둘째 줄"));
+        // 첫 줄이 들어가면 그대로, 안 들어가면 제목 둘이 함께 넘어간다.
+        assert_eq!(pages(true, &body, 5_800), [0, 0, 0, 0]);
+        assert_eq!(pages(true, &body, 5_799), [0, 1, 1, 1]);
+        assert_eq!(pages(false, &body, 5_799), [0, 0, 0, 1]);
+        // 묶음이 한 쪽보다 크면 묶지 않는다.
+        assert_eq!(pages(true, &body, 4_199), [0, 0, 1, 1]);
+
+        // 다음 문단이 「문단 보호」 면 두 줄이 다 들어가야 한다.
+        let Block::Paragraph(mut protected) = body.clone() else {
+            unreachable!()
+        };
+        protected.para_shape = 2;
+        assert_eq!(
+            pages(true, &Block::Paragraph(protected), 5_800),
+            [0, 1, 1, 1]
+        );
+
+        // 문서가 스스로 나눈 자리는 묶지 않는다.
+        let Block::Paragraph(mut parted) = body else {
+            unreachable!()
+        };
+        parted.page_break_before = true;
+        assert_eq!(pages(true, &Block::Paragraph(parted), 5_799), [0, 0, 0, 1]);
+
+        // 표: 나뉘는 표는 첫 행, 글자처럼 취급한 표(1×1 틀에 든 표도)는 전체가 들어가야 한다. 묶음이 아니면 행마다 나뉜다.
+        let mut table = fixed_height_table(2, 1_500, false);
+        table.holder_para_shape = Some(0);
+        assert_eq!(
+            pages(true, &Block::Table(table.clone()), 7_000),
+            [0, 1, 1, 1]
+        );
+        assert_eq!(
+            pages(false, &Block::Table(table.clone()), 7_000),
+            [0, 0, 0, 0]
+        );
+        let mut frame = n_row_table(1);
+        frame.holder_para_shape = Some(0);
+        frame.cells[0].blocks = vec![Block::Table(table.clone())];
+        assert!(crate::unwrap_frame_table(&frame).is_some());
+        assert_eq!(pages(true, &Block::Table(frame), 7_000), [0, 1, 1, 1]);
+        table.treat_as_char = Some(false);
+        assert_eq!(pages(true, &Block::Table(table), 7_000), [0, 0, 0, 0]);
     }
 
     /// #659 — a clean HWPX table may use the remaining page-foot box for its LAST row when shortening
