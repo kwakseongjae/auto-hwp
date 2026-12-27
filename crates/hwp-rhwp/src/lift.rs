@@ -1003,12 +1003,6 @@ fn splice_inline_objects(runs: &mut Vec<Run>, mut objects: Vec<(usize, Inline)>)
     *runs = rebuilt;
 }
 
-/// Per-row MINIMUM-height floors (HWPUNIT) from Hancom's stored cell heights — the min-row-height
-/// mechanism (issue 020). Each cell contributes `height / row_span` to every row it spans (so the sum
-/// over a merged span is preserved), taking the max across cells in a row. `apply_row_overrides` honors
-/// the result as a FLOOR, so content-driven rows are untouched and only genuinely fixed rows grow. A
-/// height of 0 (empty/unsized cell) leaves the row content-sized. See the call site for why this pairs
-/// with the trailing-leading trim to land benchmark1's 18 pages.
 /// #537 — Hangul's stored extent of a cell's lines ([`hwp_model::document::stored_line_extent`]).
 fn stored_line_extent(c: &rhwp::model::table::Cell) -> Option<i32> {
     hwp_model::document::stored_line_extent(
@@ -1019,38 +1013,14 @@ fn stored_line_extent(c: &rhwp::model::table::Cell) -> Option<i32> {
     )
 }
 
+/// Per-row heights (HWPUNIT) from Hancom's stored cell heights (issue 020). A row nothing sizes is 0 = content-sized.
 fn stored_row_heights(cells: &[rhwp::model::table::Cell], rows: usize) -> Vec<i32> {
-    let mut row_h = vec![0i32; rows];
-    // ① 한 행짜리 셀이 그 행의 저장 높이를 정한다.
-    for c in cells {
-        let r = c.row as usize;
-        if c.row_span.max(1) == 1 && r < rows && c.height > 0 {
-            row_h[r] = row_h[r].max(c.height as i32);
-        }
-    }
-    // ② 세로 병합 셀은 **덮는 행들의 합이 모자랄 때만** 부족분을 마지막 행에 더한다.
-    //    균등 분배(height/span 을 각 행에 max)는 짧은 행을 평균치까지 부풀린다 — benchmark.hwp
-    //    3쪽 표에서 한컴 실측(rhwp 레이아웃 트리)은 r6=11918 / r7=1845 인데 균등 분배는 둘 다
-    //    6884(=13768÷2)로 깔려 5042 HWPUNIT 과다 예약 → 한 행이 페이지를 넘고, 뒤이은 쪽 나누기
-    //    때문에 한 쪽이 통째로 낭비됐다(이슈 074).
-    let mut spans: Vec<&rhwp::model::table::Cell> = cells
-        .iter()
-        .filter(|c| c.row_span.max(1) > 1 && (c.row as usize) < rows && c.height > 0)
-        .collect();
-    spans.sort_by_key(|c| c.row_span);
-    for c in spans {
-        let start = c.row as usize;
-        let end = (start + c.row_span.max(1) as usize).min(rows);
-        if end <= start {
-            continue;
-        }
-        let sum: i32 = row_h[start..end].iter().sum();
-        let h = c.height as i32;
-        if h > sum {
-            row_h[end - 1] += h - sum;
-        }
-    }
-    row_h
+    hwp_model::document::rows_from_cell_heights(
+        cells
+            .iter()
+            .map(|c| (usize::from(c.row), usize::from(c.row_span), c.height as i32)),
+        rows,
+    )
 }
 
 /// Derive per-column widths (HWPUNIT) from ALL cells, including spanning ones.

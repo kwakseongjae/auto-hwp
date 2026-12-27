@@ -2542,37 +2542,13 @@ fn derive_col_widths_hwpx(geoms: &[CellGeom], cols: usize) -> Vec<i32> {
         .collect()
 }
 
-/// Per-row minimum-height floors (HWPUNIT) from stored cell heights (issue #196 Batch C). Each cell
-/// contributes `height / row_span` to every row it spans, max across cells — honored as a FLOOR by
-/// `hwp_typeset::apply_row_overrides`. Mirrors the .hwp lift's `stored_row_heights` (a 0 leaves the
-/// row content-sized).
+/// Per-row minimum-height floors (HWPUNIT) from stored cell heights (issue #196 Batch C) — honored as a FLOOR by
+/// `hwp_typeset::apply_row_overrides` (a 0 leaves the row content-sized).
 fn stored_row_heights_hwpx(geoms: &[CellGeom], rows: usize) -> Vec<i32> {
-    let mut row_h = vec![0i32; rows];
-    // ① 한 행짜리 셀이 그 행의 저장 높이를 정한다.
-    for g in geoms {
-        if g.row_span.max(1) == 1 && g.row < rows && g.height > 0 {
-            row_h[g.row] = row_h[g.row].max(g.height);
-        }
-    }
-    // ② 세로 병합 셀은 덮는 행들의 합이 모자랄 때만 부족분을 마지막 행에 더한다 — 균등 분배
-    //    (height/span 를 모든 행에 max)는 짧은 행을 평균치까지 부풀린다(이슈 074, 실측: 한컴은
-    //    r6=11921/r7=1845 인데 균등 분배는 둘 다 6884 로 깔아 5042 HWPUNIT 과다).
-    let mut spans: Vec<&CellGeom> = geoms
-        .iter()
-        .filter(|g| g.row_span.max(1) > 1 && g.row < rows && g.height > 0)
-        .collect();
-    spans.sort_by_key(|g| g.row_span);
-    for g in spans {
-        let end = (g.row + g.row_span.max(1)).min(rows);
-        if end <= g.row {
-            continue;
-        }
-        let sum: i32 = row_h[g.row..end].iter().sum();
-        if g.height > sum {
-            row_h[end - 1] += g.height - sum;
-        }
-    }
-    row_h
+    hwp_model::document::rows_from_cell_heights(
+        geoms.iter().map(|g| (g.row, g.row_span, g.height)),
+        rows,
+    )
 }
 
 /// Mark the innermost in-progress paragraph as non-re-emittable (it has structural children), and

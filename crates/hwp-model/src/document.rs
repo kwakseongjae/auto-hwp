@@ -1273,6 +1273,59 @@ pub fn stored_line_extent(lines: impl IntoIterator<Item = (i64, i64)>) -> Option
     HwpUnit::try_from(extent.max(0)).ok()
 }
 
+/// The row heights the stored cell heights imply, from `(row, row span, height)` of each cell; 0 = nothing sizes the
+/// row. A file stores no row heights of its own.
+///
+/// 1. a one-row cell gives its row's height;
+/// 2. a merged cell whose rows are all known but one gives that one what is left, until no cell settles another row;
+/// 3. what a merged cell still lacks goes to the last row it covers without a height, else to its last row — not evenly,
+///    which would raise its short rows to the average (#074).
+pub fn rows_from_cell_heights(
+    cells: impl IntoIterator<Item = (usize, usize, HwpUnit)>,
+    rows: usize,
+) -> Vec<HwpUnit> {
+    let mut heights: Vec<HwpUnit> = vec![0; rows];
+    let mut merged: Vec<(std::ops::Range<usize>, HwpUnit)> = Vec::new();
+    for (row, span, height) in cells {
+        if row >= rows || height <= 0 {
+        } else if span <= 1 {
+            heights[row] = heights[row].max(height);
+        } else {
+            merged.push((row..(row + span).min(rows), height));
+        }
+    }
+    merged.sort_by_key(|(covers, _)| covers.len());
+    let lacking = |heights: &[HwpUnit], covers: &std::ops::Range<usize>, height: HwpUnit| {
+        height.saturating_sub(heights[covers.clone()].iter().sum())
+    };
+    let mut settled = true;
+    while std::mem::take(&mut settled) {
+        for (covers, height) in &merged {
+            let mut open = covers.clone().filter(|&r| heights[r] == 0);
+            let (Some(row), None) = (open.next(), open.next()) else {
+                continue;
+            };
+            let left = lacking(&heights, covers, *height);
+            if left > 0 {
+                heights[row] = left;
+                settled = true;
+            }
+        }
+    }
+    for (covers, height) in &merged {
+        let left = lacking(&heights, covers, *height);
+        if left > 0 {
+            let row = covers
+                .clone()
+                .rev()
+                .find(|&r| heights[r] == 0)
+                .unwrap_or(covers.end - 1);
+            heights[row] += left;
+        }
+    }
+    heights
+}
+
 /// True when any block in a cell's body tree is edited — the cell's CONTENT was replaced or changed.
 /// The HWPX writer rebuilds such a cell's body (its paragraphs lose their `<hp:linesegarray>`); a cell
 /// dirty only at the cell level (a shade change) keeps its body byte-verbatim.
@@ -2355,6 +2408,37 @@ impl SemanticDoc {
                 * (size_of::<usize>() + size_of::<u64>())
                 * 3
             + self.char_shape_derived.len() * size_of::<usize>() * 2 * 3
+    }
+}
+
+#[cfg(test)]
+mod row_height_tests {
+    use super::rows_from_cell_heights;
+
+    #[test]
+    fn a_merged_cell_gives_the_one_row_nothing_else_sizes_what_is_left() {
+        // Rows 1 and 2 share a 1,449 cell; row 2 alone is 1,024, so row 1 is 425 — not 1,449 + 425 from the last row.
+        let cells = [(0, 1, 500), (2, 1, 1_024), (1, 2, 1_449), (0, 2, 925)];
+        assert_eq!(rows_from_cell_heights(cells, 3), [500, 425, 1_024]);
+        // One settled row settles the next.
+        let chain = [(0, 1, 100), (0, 2, 300), (1, 2, 500)];
+        assert_eq!(rows_from_cell_heights(chain, 3), [100, 200, 300]);
+    }
+
+    #[test]
+    fn what_no_row_explains_goes_to_the_last_row() {
+        // Every row is known and the merged cell is taller.
+        assert_eq!(
+            rows_from_cell_heights([(0, 1, 100), (1, 1, 100), (0, 2, 500)], 2),
+            [100, 400]
+        );
+        // Two rows without a height: the last of them, though a known row follows.
+        assert_eq!(
+            rows_from_cell_heights([(2, 1, 100), (0, 3, 500)], 3),
+            [0, 400, 100]
+        );
+        // Out of the table, or no height: nothing.
+        assert_eq!(rows_from_cell_heights([(5, 1, 9), (0, 1, 0)], 2), [0, 0]);
     }
 }
 
