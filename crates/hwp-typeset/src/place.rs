@@ -4945,9 +4945,8 @@ fn place_atom(
     }
 }
 
-/// Draw a 글자처럼 취급 도형 in its line slot at `(x, line_top)` (#542 PR-2). A `rect` paints its fill,
-/// outline and 글상자 body; any other kind (a 묶음 개체, an ellipse, …) keeps its line space but is not
-/// drawn yet, and the page records that (`text-box` notice) instead of dropping it silently.
+/// Draw a 글자처럼 취급 도형 in its line slot at `(x, line_top)` (#542 PR-2). What [`draw_shape`] cannot draw keeps
+/// its line space, and the page records it (`text-box` notice) instead of dropping it silently.
 #[allow(clippy::too_many_arguments)]
 fn place_shape(
     pg: &mut PlacedPage,
@@ -4959,22 +4958,9 @@ fn place_shape(
     section: usize,
     block: usize,
 ) {
-    let undrawn = match shape.kind {
-        ShapeKind::Rect => None,
-        ShapeKind::Container => Some(UndrawnShape::Group),
-        ShapeKind::Other(_) => Some(UndrawnShape::Shape),
-    };
-    if let Some(reason) = undrawn {
-        pg.undrawn_shapes.push(PlacedUndrawnShape {
-            section,
-            block,
-            reason,
-        });
-        return;
-    }
     // ⚠️ Unconfirmed, like `crate::shape_box`: no public sample has a non-zero outer margin here.
     let [left, _, top, _] = shape.out_margin.map(|m| m.max(0) as f64);
-    draw_rect_shape(
+    draw_shape(
         pg,
         shape,
         x + left,
@@ -4986,9 +4972,10 @@ fn place_shape(
     );
 }
 
-/// Draw a `rect` 도형 with its box's top-left at `(bx, by)`: its fill, outline and 글상자 body.
+/// Draw a 도형 with its box's top-left at `(bx, by)`: a `rect`, or the `rect` members of a group in their order. Other
+/// kinds and turned members are not drawn yet; the page records them.
 #[allow(clippy::too_many_arguments)]
-fn draw_rect_shape(
+fn draw_shape(
     pg: &mut PlacedPage,
     shape: &ShapeRef,
     bx: f64,
@@ -4998,7 +4985,49 @@ fn draw_rect_shape(
     section: usize,
     block: usize,
 ) {
-    let (bw, bh) = (shape.width.max(0) as f64, shape.height.max(0) as f64);
+    let own = [0, 0, shape.width, shape.height];
+    let (parts, reason) = match shape.kind {
+        ShapeKind::Rect => (vec![(shape, Some(own))], UndrawnShape::Shape),
+        ShapeKind::Container => {
+            let members = shape.members().into_iter();
+            (
+                members.map(|m| (m, m.group_box)).collect(),
+                UndrawnShape::Group,
+            )
+        }
+        ShapeKind::Other(_) => (Vec::new(), UndrawnShape::Shape),
+    };
+    let mut all = !parts.is_empty();
+    for (part, at) in parts {
+        match at {
+            Some([x, y, w, h]) if part.kind == ShapeKind::Rect => {
+                let at = [bx + x as f64, by + y as f64, w as f64, h as f64];
+                draw_rect(pg, part, at, doc, fonts, section, block);
+            }
+            _ => all = false,
+        }
+    }
+    if !all {
+        pg.undrawn_shapes.push(PlacedUndrawnShape {
+            section,
+            block,
+            reason,
+        });
+    }
+}
+
+/// Draw a `rect` in the box `(x, y, w, h)`: its fill, outline and 글상자 body.
+#[allow(clippy::too_many_arguments)]
+fn draw_rect(
+    pg: &mut PlacedPage,
+    shape: &ShapeRef,
+    [bx, by, bw, bh]: [f64; 4],
+    doc: &SemanticDoc,
+    fonts: &dyn FontMetricsProvider,
+    section: usize,
+    block: usize,
+) {
+    let (bw, bh) = (bw.max(0.0), bh.max(0.0));
     if let Some(fill) = shape.fill {
         pg.rects.push(PlacedRect {
             x: bx,
@@ -5423,7 +5452,7 @@ fn floating_box(
 /// 「자리 차지」 paragraph-relative shape is drawn there — that column's box, its offset dropped.
 ///
 /// What is not drawn is recorded on the anchor page (`floating-shape-not-drawn`): another kind than
-/// `rect` (a group, an ellipse, …), a placement token not handled, or a wrap whose text flow is not laid
+/// `rect` or a group (an ellipse, …), a placement token not handled, or a wrap whose text flow is not laid
 /// out yet (어울림 · paper/page-relative 「자리 차지」). The drawing order cannot follow
 /// 글 앞 / 글 뒤 yet: a fill always paints under the text.
 #[allow(clippy::too_many_arguments)]
@@ -5464,7 +5493,8 @@ fn place_floating_shapes(
         // stays undrawn and reported until that flow exists.
         let wrap_honoured =
             matches!(shape.text_wrap.as_str(), "IN_FRONT_OF_TEXT" | "BEHIND_TEXT") || pushes_flow;
-        let at = (shape.kind == ShapeKind::Rect && wrap_honoured)
+        let drawn = matches!(shape.kind, ShapeKind::Rect | ShapeKind::Container);
+        let at = (drawn && wrap_honoured)
             .then(|| {
                 floating_box(
                     &FloatPos::of_shape(shape),
@@ -5475,7 +5505,7 @@ fn place_floating_shapes(
             })
             .flatten();
         match at {
-            Some((x, y)) => draw_rect_shape(
+            Some((x, y)) => draw_shape(
                 &mut pages[page_idx],
                 shape,
                 x,
@@ -11967,6 +11997,58 @@ mod tests {
         );
     }
 
+    /// 묶음은 rect 멤버를 묶음 안 제 자리 · 제 크기로 그린다(안쪽 묶음의 멤버도). 그리지 못하는 멤버(타원 · 돌린 것)가 있을 때만
+    /// 쪽 기록이 남는다.
+    #[test]
+    fn a_group_draws_its_rects_at_their_boxes() {
+        let member = |kind: ShapeKind, group_box: Option<[i32; 4]>| ShapeRef {
+            kind,
+            fill: Some(Color {
+                a: 255,
+                ..Default::default()
+            }),
+            group_box,
+            ..Default::default()
+        };
+        let rect = |at| member(ShapeKind::Rect, at);
+        let laid = |children: Vec<ShapeRef>| {
+            let group = ShapeRef {
+                kind: ShapeKind::Container,
+                width: 10_000,
+                height: 4_000,
+                treat_as_char: true,
+                children,
+                ..Default::default()
+            };
+            let doc = shape_doc(vec![Block::Paragraph(shape_para(group))]);
+            place_doc(&doc, &ApproxFontMetrics).pages.remove(0)
+        };
+        let inner = ShapeRef {
+            children: vec![rect(Some([500, 300, 9_500, 3_700]))],
+            ..member(ShapeKind::Container, None)
+        };
+        let page = laid(vec![rect(Some([0, 0, 9_000, 3_000])), inner]);
+        let boxes: Vec<_> = page.rects.iter().map(|r| (r.x, r.y, r.w, r.h)).collect();
+        let (x, y, ..) = boxes[0];
+        assert_eq!(
+            boxes,
+            [
+                (x, y, 9_000.0, 3_000.0),
+                (x + 500.0, y + 300.0, 9_500.0, 3_700.0)
+            ]
+        );
+        assert!(page.undrawn_shapes.is_empty());
+        for undrawn in [
+            member(ShapeKind::Other("ellipse".into()), Some([0, 0, 100, 100])),
+            rect(None),
+        ] {
+            let page = laid(vec![rect(Some([0, 0, 9_000, 3_000])), undrawn]);
+            assert_eq!(page.rects.len(), 1);
+            let reasons: Vec<_> = page.undrawn_shapes.iter().map(|u| u.reason).collect();
+            assert_eq!(reasons, [UndrawnShape::Group]);
+        }
+    }
+
     /// #542 PR-3 — 떠 있는 도형(위아래 배치 시험용): 폭 10,000, 문단 기준 가로.
     fn floating_shape(
         wrap: &str,
@@ -12254,7 +12336,7 @@ mod tests {
         }
     }
 
-    /// #542 PR-3 — 그리지 못하는 떠 있는 도형(묶음 · 다른 종류 · 모르는 자리 기준)은 그리지 않고 쪽에 알린다.
+    /// #542 PR-3 — 그리지 못하는 떠 있는 도형(그릴 멤버가 없는 묶음 · 다른 종류 · 모르는 자리 기준)은 그리지 않고 쪽에 알린다.
     /// 문단 기준 위아래는 그리지 못해도 자리는 잡는다.
     #[test]
     fn floating_shapes_not_drawn_are_recorded_and_still_take_their_band() {
@@ -12285,7 +12367,7 @@ mod tests {
         assert_eq!(
             reasons,
             vec![
-                (0, UndrawnShape::Floating),
+                (0, UndrawnShape::Group),
                 (1, UndrawnShape::Floating),
                 (2, UndrawnShape::Floating),
                 (3, UndrawnShape::Floating),

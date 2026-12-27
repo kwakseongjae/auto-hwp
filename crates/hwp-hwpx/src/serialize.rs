@@ -348,6 +348,12 @@ struct ImageItem {
 /// and table cells, paired with their `SemanticDoc::bin_data` bytes → the BinData parts to emit +
 /// manifest items. Empty for HWPX-in (no `bin_data`) and for the v1 text/table lift.
 fn collect_image_items(doc: &SemanticDoc) -> Vec<ImageItem> {
+    fn shape_images(s: &ShapeRef, used: &mut std::collections::BTreeSet<String>) {
+        if let Some(markup) = &s.markup {
+            used.extend(markup.images.iter().cloned());
+        }
+        s.children.iter().for_each(|c| shape_images(c, used));
+    }
     fn walk(blocks: &[Block], used: &mut std::collections::BTreeSet<String>) {
         for b in blocks {
             match b {
@@ -360,6 +366,10 @@ fn collect_image_items(doc: &SemanticDoc) -> Vec<ImageItem> {
                                 }
                                 // SEAM D: images can live inside a note body — descend it.
                                 Inline::Note(nr) => walk(&nr.body, used),
+                                Inline::Shape(s) => {
+                                    shape_images(s, used);
+                                    s.bodies().into_iter().for_each(|b| walk(b, used));
+                                }
                                 _ => {}
                             }
                         }
@@ -499,6 +509,15 @@ fn mark_block_dirty(block: &mut Block) {
 
 type IdxSet = std::collections::BTreeSet<usize>;
 
+/// The block lists written inside an inline: a note's body, the text boxes of a shape.
+fn inline_bodies(inline: &Inline) -> Vec<&[Block]> {
+    match inline {
+        Inline::Note(note) => vec![&note.body],
+        Inline::Shape(shape) => shape.bodies(),
+        _ => Vec::new(),
+    }
+}
+
 /// Collect the char_shape AND para_shape indices referenced by dirty content (paragraphs + cells).
 fn collect_used_shapes(doc: &SemanticDoc, chars: &mut IdxSet, paras: &mut IdxSet) {
     // Collect EVERY char/para shape in an emitted block tree — cells AND note bodies are always
@@ -512,8 +531,8 @@ fn collect_used_shapes(doc: &SemanticDoc, chars: &mut IdxSet, paras: &mut IdxSet
                     for r in &p.runs {
                         chars.insert(r.char_shape);
                         for inl in &r.content {
-                            if let Inline::Note(nr) = inl {
-                                walk_all(&nr.body, chars, paras);
+                            for body in inline_bodies(inl) {
+                                walk_all(body, chars, paras);
                             }
                         }
                     }
@@ -943,8 +962,8 @@ fn collect_bf_specs(doc: &SemanticDoc) -> BTreeMap<String, BfSpec> {
                 Block::Paragraph(p) => {
                     for r in &p.runs {
                         for inl in &r.content {
-                            if let Inline::Note(nr) = inl {
-                                walk(&nr.body, out);
+                            for body in inline_bodies(inl) {
+                                walk(body, out);
                             }
                         }
                     }
@@ -1029,7 +1048,7 @@ fn emits_table(doc: &SemanticDoc) -> bool {
                 .runs
                 .iter()
                 .flat_map(|r| &r.content)
-                .any(|i| matches!(i, Inline::Note(nr) if walk(&nr.body))),
+                .any(|i| inline_bodies(i).into_iter().any(walk)),
         })
     }
     doc.sections
@@ -1566,29 +1585,6 @@ fn patch_section_blocks(
                 piece.push_str(&tbl.holder_marks);
                 emit_table(&mut piece, tid, tbl, &body_ctx, &mut next_id);
                 piece.push_str("<hp:t></hp:t></hp:run></hp:p>");
-            }
-            EmitBlock::Image {
-                image,
-                para_shape,
-                char_shape,
-            } => {
-                let pid = next_id;
-                let picid = next_id + 1;
-                next_id += 2;
-                emit_pic(
-                    &mut piece,
-                    pid,
-                    picid,
-                    image,
-                    &pref(*para_shape),
-                    &cref(*char_shape),
-                );
-            }
-            EmitBlock::Equation(eq) => {
-                let pid = next_id;
-                let eqid = next_id + 1;
-                next_id += 2;
-                emit_equation(&mut piece, pid, eqid, eq, base_para_ref, &plain_ref);
             }
         }
         if i == 0 && merge_stub && merge_first_block_into_stub(&mut s, &piece) {
@@ -3692,23 +3688,22 @@ struct PlacedCell {
     attrs: Option<Box<CellAttrs>>,
 }
 
-/// One piece of a paragraph's run sequence, in document order. `Text` is a formatted text run;
-/// `Ctrl` is verbatim run-level control XML (e.g. `<hp:ctrl><hp:fieldBegin…/></hp:ctrl>` or a
-/// footnote/endnote marker) emitted inside its own `<hp:run>`. (SEAM A: lets inline markers ride
-/// the same emit path as text — a Text-only paragraph emits byte-identically to before.)
+/// One `<hp:run>`: its char_shape index (`None` = the paragraph has no run to take it from) and what it holds. A line is as
+/// tall as its largest character, so a run holding an object or a control keeps its character too.
+type EmitRun = (Option<usize>, RunPiece);
+
+/// What an [`EmitRun`] holds, in document order. `Ctrl` is verbatim run-level control XML (e.g.
+/// `<hp:ctrl><hp:fieldBegin…/></hp:ctrl>`); the objects need a unique element id or the emit context, so they are
+/// rendered at emit time.
 enum RunPiece {
-    /// (text, char_shape index) → `<hp:run charPrIDRef=…><hp:t>text</hp:t></hp:run>`.
-    Text(String, usize),
-    /// Verbatim run-body XML → `<hp:run charPrIDRef="0">{xml}</hp:run>`.
+    Text(String),
     Ctrl(String),
-    /// An INLINE 수식 (a run-level `<hp:equation>` beside text) — needs a unique element id, so it is
-    /// rendered at emit time like [`RunPiece::Note`], not pre-rendered.
     Equation(EquationRef),
-    /// An INLINE 그림 (a run-level `<hp:pic>` beside text). Image-ONLY paragraphs still use
-    /// [`EmitBlock::Image`]; mixed hosts (issue 82) must not drop their text.
     Image(ImageRef),
     /// A table that stands in this paragraph beside its text or another table ([`Table::host_offset`]).
     Table(Box<EmitTable>),
+    /// A 도형 of a document without XML ([`ShapeRef::markup`]); its text boxes are emitted like a note's body.
+    Shape(EmitShape),
     /// A foot/endnote whose body is emitted (via `emit_cell_content`) into a `<hp:subList>` inside
     /// the note ctrl — needs the emit context, so it's rendered at emit time, not pre-rendered.
     Note {
@@ -3719,6 +3714,42 @@ enum RunPiece {
         inst: u32,
         body: Vec<EmitBlock>,
     },
+}
+
+/// A shape's markup with its text box body and members projected ([`emit_blocks`]).
+struct EmitShape {
+    markup: ShapeMarkup,
+    body: Vec<EmitBlock>,
+    members: Vec<EmitShape>,
+}
+
+impl EmitShape {
+    /// `None` when a part has no markup: the shape came from an HWPX, whose own XML carries it.
+    fn of(shape: &ShapeRef) -> Option<Self> {
+        Some(EmitShape {
+            markup: shape.markup.as_deref()?.clone(),
+            body: shape
+                .text_box
+                .as_ref()
+                .map_or_else(Vec::new, |t| emit_blocks(&t.body)),
+            members: shape
+                .children
+                .iter()
+                .map(EmitShape::of)
+                .collect::<Option<_>>()?,
+        })
+    }
+
+    fn write(&self, out: &mut String, ctx: &BodyCtx, next_id: &mut u64) {
+        out.push_str(&self.markup.head);
+        if !self.body.is_empty() {
+            emit_cell_content(out, &self.body, ctx, next_id);
+        }
+        for member in &self.members {
+            member.write(out, ctx, next_id);
+        }
+        out.push_str(&self.markup.tail);
+    }
 }
 
 /// A table ready to emit, carrying every captured real value (issue 054, F2): per-column widths,
@@ -3831,7 +3862,8 @@ fn emit_placement(t: &Table) -> Option<TableFloat> {
         .or_else(|| t.flow_placement.clone().filter(|_| !table_emit_props(t).0))
 }
 
-/// A dirty block ready to serialize: a paragraph, a table, or an embedded image.
+/// A dirty block ready to serialize. A paragraph holds its pictures, equations and shapes in its runs, so a line keeps
+/// the paragraph's alignment, page break and character size whatever stands in it.
 enum EmitBlock {
     /// `page_break` = the paragraph's 쪽 나누기 앞에서 (`hp:p pageBreak`): the lift captures it from
     /// the .hwp (forced chapter-heading breaks — how gov templates paginate), and dropping it on
@@ -3841,21 +3873,12 @@ enum EmitBlock {
     Para {
         para_shape: usize,
         style: Option<String>,
-        runs: Vec<RunPiece>,
+        runs: Vec<EmitRun>,
         page_break: bool,
         /// [`Paragraph::line_records`] — a cell paragraph's only.
         lines: Vec<LineRecord>,
     },
     Table(Box<EmitTable>),
-    /// An image, emitted as a `<hp:pic>` wrapped in its own paragraph ([`pic_xml`]). The paragraph and its
-    /// run keep their own shapes (#696) — the line a picture stands in is spaced and aligned by them.
-    Image {
-        image: ImageRef,
-        para_shape: usize,
-        char_shape: usize,
-    },
-    /// A 수식, emitted as `<hp:equation>` wrapped in its own paragraph (the script is verbatim).
-    Equation(EquationRef),
 }
 
 /// Whether a block is a dirty *APPENDED* block (false if untouched OR if it is an in-place-edited
@@ -3874,71 +3897,8 @@ fn dirty_appended(b: &Block) -> bool {
 /// Project a `Block` to an `EmitBlock` UNCONDITIONALLY (the dirty gate lives in [`dirty_emit`]).
 /// Used for cell content, which is always emitted in full when its enclosing table is — recursing
 /// into nested tables.
-fn paragraph_has_visible_text(p: &Paragraph) -> bool {
-    p.runs.iter().flat_map(|r| &r.content).any(|i| match i {
-        // U+FFFC is the picture/equation control placeholder, not author text.
-        Inline::Text(t) => t.chars().any(|c| c != '\u{FFFC}' && !c.is_whitespace()),
-        _ => false,
-    })
-}
-
 fn project_block(b: &Block) -> EmitBlock {
     match b {
-        // Image-ONLY paragraph (no author text) → EmitBlock::Image. Mixed hosts — a picture
-        // control riding on a real text paragraph (issue 82 .hwp lift) — fall through to Para
-        // so the text is not dropped ("사용자 콘텐츠 삭제 금지"). Same guard as equations.
-        Block::Paragraph(p)
-            if p.runs
-                .iter()
-                .flat_map(|r| &r.content)
-                .any(|i| matches!(i, Inline::Image(_)))
-                && !paragraph_has_visible_text(p) =>
-        {
-            let (im, char_shape) = p
-                .runs
-                .iter()
-                .flat_map(|r| r.content.iter().map(|i| (i, r.char_shape)))
-                .find_map(|(i, shape)| match i {
-                    Inline::Image(im) => Some((im, shape)),
-                    _ => None,
-                })
-                .expect("guard guarantees an image");
-            EmitBlock::Image {
-                image: im.clone(),
-                para_shape: p.para_shape,
-                char_shape,
-            }
-        }
-        // An equation-ONLY paragraph → EmitBlock::Equation (also before the text path). The .hwp lift
-        // emits every 수식 as its own object paragraph, so this is its shape.
-        //
-        // ⚠️ The "no visible text" guard is load-bearing since the HWPX parser started reading
-        // `<hp:equation>`: there a 수식 sits INSIDE a run next to real text, and this branch keeps only
-        // the equation — a mixed paragraph would silently lose its text ("사용자 콘텐츠 삭제 금지").
-        // Mixed paragraphs fall through to the Para path, where `para_runs` emits the equation as an
-        // inline ctrl piece in document order, so nothing is dropped either way.
-        Block::Paragraph(p)
-            if p.runs
-                .iter()
-                .flat_map(|r| &r.content)
-                .any(|i| matches!(i, Inline::Equation(_)))
-                && !p
-                    .runs
-                    .iter()
-                    .flat_map(|r| &r.content)
-                    .any(|i| matches!(i, Inline::Text(t) if !t.trim().is_empty())) =>
-        {
-            let eq = p
-                .runs
-                .iter()
-                .flat_map(|r| &r.content)
-                .find_map(|i| match i {
-                    Inline::Equation(eq) => Some(eq),
-                    _ => None,
-                })
-                .expect("guard guarantees an equation");
-            EmitBlock::Equation(eq.clone())
-        }
         Block::Paragraph(p) => EmitBlock::Para {
             para_shape: p.para_shape,
             style: p.style_name.clone(),
@@ -4052,12 +4012,12 @@ fn host_paragraph(blocks: &[Block], i: usize) -> Option<(EmitBlock, usize)> {
     let mut runs = Vec::new();
     let mut passed = 0; // text characters written so far
     let place = |b: &Block| match project_block(b) {
-        EmitBlock::Table(t) => RunPiece::Table(t),
-        _ => unreachable!("a table block projects to a table"),
+        EmitBlock::Table(t) => (t.holder_char, RunPiece::Table(t)),
+        EmitBlock::Para { .. } => unreachable!("a table block projects to a table"),
     };
-    for piece in para_runs(p) {
-        let RunPiece::Text(text, shape) = piece else {
-            runs.push(piece);
+    for (shape, piece) in para_runs(p) {
+        let RunPiece::Text(text) = piece else {
+            runs.push((shape, piece));
             continue;
         };
         let mut rest = text.as_str();
@@ -4067,14 +4027,14 @@ fn host_paragraph(blocks: &[Block], i: usize) -> Option<(EmitBlock, usize)> {
             let (head, tail) = split_text(rest, at.saturating_sub(passed));
             if !head.is_empty() {
                 passed += text_len(head);
-                runs.push(RunPiece::Text(head.to_string(), shape));
+                runs.push((shape, RunPiece::Text(head.to_string())));
             }
             rest = tail;
             runs.push(place(table));
         }
         passed += text_len(rest);
         if !rest.is_empty() || text.is_empty() {
-            runs.push(RunPiece::Text(rest.to_string(), shape));
+            runs.push((shape, RunPiece::Text(rest.to_string())));
         }
     }
     runs.extend(tables.map(|(_, table)| place(table)));
@@ -4259,97 +4219,64 @@ fn placed_cells(t: &Table) -> Vec<PlacedCell> {
         .collect()
 }
 
-/// A paragraph's run sequence as ordered [`RunPiece`]s. Each run's text inlines collapse into one
-/// `Text` piece (byte-identical to before). Inline markers (fields/notes, added in later phases)
-/// flush the pending text and push a `Ctrl` piece in document order; Image/Equation are handled at
-/// the block level (own paragraph) so they don't appear here.
-fn para_runs(p: &Paragraph) -> Vec<RunPiece> {
-    let has_marker = |r: &Run| {
-        r.content.iter().any(|i| {
-            matches!(
-                i,
-                Inline::FieldBegin(_)
-                    | Inline::FieldEnd(_)
-                    | Inline::Bookmark(_)
-                    | Inline::Note(_)
-                    | Inline::Equation(_)
-                    | Inline::Image(_)
-            )
-        })
-    };
-    let mut out: Vec<RunPiece> = p
+/// A paragraph's runs in document order. The text of a run stays one piece until an object or a control interrupts it.
+fn para_runs(p: &Paragraph) -> Vec<EmitRun> {
+    let holds_object = p
+        .runs
+        .iter()
+        .flat_map(|r| &r.content)
+        .any(|i| matches!(i, Inline::Equation(_) | Inline::Image(_)));
+    let first = p.runs.first().map(|r| r.char_shape);
+    let mut out: Vec<EmitRun> = p
         .page_number_marks
         .iter()
-        .map(|m| RunPiece::Ctrl(page_mark_xml(m)))
+        .map(|m| (first, RunPiece::Ctrl(page_mark_xml(m))))
         .collect();
     for r in &p.runs {
-        // Common case (no inline markers): collapse the run's text into one piece — byte-identical.
-        if !has_marker(r) {
-            let text: String = r
-                .content
-                .iter()
-                .filter_map(|i| {
-                    if let Inline::Text(t) = i {
-                        Some(t.as_str())
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            out.push(RunPiece::Text(text, r.char_shape));
-            continue;
-        }
-        // Marker run: walk content in order, flushing text segments + emitting Ctrl markers.
+        let shape = Some(r.char_shape);
+        let start = out.len();
         let mut text = String::new();
-        let flush = |text: &mut String, out: &mut Vec<RunPiece>| {
-            if !text.is_empty() {
-                out.push(RunPiece::Text(std::mem::take(text), r.char_shape));
-            }
-        };
         for inl in &r.content {
-            match inl {
-                Inline::Text(t) => text.push_str(t),
-                Inline::FieldBegin(m) => {
-                    flush(&mut text, &mut out);
-                    out.push(RunPiece::Ctrl(field_begin_xml(m)));
+            let piece = match inl {
+                // U+FFFC is the placeholder of a picture or an equation, not author text.
+                Inline::Text(t) if holds_object => {
+                    text.extend(t.chars().filter(|c| *c != '\u{FFFC}'));
+                    continue;
                 }
-                Inline::FieldEnd(id) => {
-                    flush(&mut text, &mut out);
-                    out.push(RunPiece::Ctrl(field_end_xml(*id)));
+                Inline::Text(t) => {
+                    text.push_str(t);
+                    continue;
                 }
-                // A 수식 sitting INSIDE a run next to text (how OWPML — and now our HWPX parser —
-                // carries it). Emitted in document order as its own `<hp:run>` so the text around it
-                // survives; an equation-ONLY paragraph never reaches here (project_block's own arm).
-                Inline::Equation(eq) => {
-                    flush(&mut text, &mut out);
-                    out.push(RunPiece::Equation(eq.clone()));
-                }
-                Inline::Image(im) => {
-                    flush(&mut text, &mut out);
-                    out.push(RunPiece::Image(im.clone()));
-                }
-                Inline::Bookmark(name) => {
-                    flush(&mut text, &mut out);
-                    out.push(RunPiece::Ctrl(format!(
-                        "<hp:ctrl><hp:bookmark name=\"{}\"/></hp:ctrl>",
-                        xml_escape(name)
-                    )));
-                }
-                Inline::Note(nr) => {
-                    flush(&mut text, &mut out);
-                    out.push(RunPiece::Note {
-                        kind: nr.kind,
-                        number: nr.number,
-                        prefix: nr.prefix_char,
-                        suffix: nr.suffix_char,
-                        inst: nr.inst_id,
-                        body: emit_blocks(&nr.body),
-                    });
-                }
-                _ => {}
+                Inline::FieldBegin(m) => RunPiece::Ctrl(field_begin_xml(m)),
+                Inline::FieldEnd(id) => RunPiece::Ctrl(field_end_xml(*id)),
+                Inline::Bookmark(name) => RunPiece::Ctrl(format!(
+                    "<hp:ctrl><hp:bookmark name=\"{}\"/></hp:ctrl>",
+                    xml_escape(name)
+                )),
+                Inline::Equation(eq) => RunPiece::Equation(eq.clone()),
+                Inline::Image(im) => RunPiece::Image(im.clone()),
+                Inline::Shape(s) => match EmitShape::of(s) {
+                    Some(shape) => RunPiece::Shape(shape),
+                    None => continue,
+                },
+                Inline::Note(nr) => RunPiece::Note {
+                    kind: nr.kind,
+                    number: nr.number,
+                    prefix: nr.prefix_char,
+                    suffix: nr.suffix_char,
+                    inst: nr.inst_id,
+                    body: emit_blocks(&nr.body),
+                },
+                _ => continue,
+            };
+            if !text.is_empty() {
+                out.push((shape, RunPiece::Text(std::mem::take(&mut text))));
             }
+            out.push((shape, piece));
         }
-        flush(&mut text, &mut out);
+        if !text.is_empty() || out.len() == start {
+            out.push((shape, RunPiece::Text(text)));
+        }
     }
     out
 }
@@ -4425,54 +4352,10 @@ fn emit_cell_content(out: &mut String, blocks: &[EmitBlock], ctx: &BodyCtx, next
                 emit_table(out, tid, tbl, ctx, next_id);
                 out.push_str("<hp:t></hp:t></hp:run></hp:p>");
             }
-            EmitBlock::Image {
-                image,
-                para_shape,
-                char_shape,
-            } => {
-                let pid = *next_id;
-                let picid = *next_id + 1;
-                *next_id += 2;
-                emit_pic(
-                    out,
-                    pid,
-                    picid,
-                    image,
-                    &(ctx.pref)(*para_shape),
-                    &(ctx.cref)(*char_shape),
-                );
-            }
-            EmitBlock::Equation(eq) => {
-                let pid = *next_id;
-                let eqid = *next_id + 1;
-                *next_id += 2;
-                emit_equation(out, pid, eqid, eq, base_para_ref, ctx.plain_ref);
-            }
         }
     }
 }
 
-/// Emit an embedded image as an inline (`treatAsChar`) `<hp:pic>` wrapped in its own `<hp:p>`. The
-/// `<hc:img binaryItemIDRef="{bin_ref}">` links to the manifest `<opf:item id="{bin_ref}">` whose
-/// href is the `BinData/{bin_ref}.{kind}` part. orgSz=curSz=display size with identity scale, so the
-/// image renders at its stored display size; crop/wrap/anchor/rotation are v2.1+.
-#[allow(clippy::too_many_arguments)]
-fn emit_pic(
-    out: &mut String,
-    pid: u64,
-    picid: u64,
-    image: &ImageRef,
-    base_para_ref: &str,
-    plain_ref: &str,
-) {
-    out.push_str(&format!(
-        "<hp:p id=\"{pid}\" paraPrIDRef=\"{base_para_ref}\" styleIDRef=\"0\" pageBreak=\"0\" columnBreak=\"0\" merged=\"0\"><hp:run charPrIDRef=\"{plain_ref}\">{}<hp:t></hp:t></hp:run></hp:p>",
-        pic_xml(picid, image)
-    ));
-}
-
-/// The bare `<hp:pic …>…</hp:pic>` element (no paragraph/run wrapper) — shared by the
-/// own-paragraph emitter above and the INLINE run piece (a picture beside text, issue 82).
 /// The `<hp:pic>` of a picture written from the model: its original markup at the model's size when it has one
 /// (a moved picture, #697), else a plain one.
 fn pic_xml(picid: u64, image: &ImageRef) -> String {
@@ -4498,26 +4381,9 @@ fn pic_xml(picid: u64, image: &ImageRef) -> String {
     )
 }
 
-/// Emit a 수식 as an inline (`treatAsChar`) `<hp:equation>` wrapped in its own `<hp:p>`. The HWP
-/// equation script is the SAME markup as OWPML's `<hp:script>`, so it round-trips verbatim (only
-/// XML-escaped). Child order is sz→pos→outMargin→script (verified against a real Hancom equation);
-/// empty font/version fall back to Hancom's defaults.
-fn emit_equation(
-    out: &mut String,
-    pid: u64,
-    eqid: u64,
-    eq: &EquationRef,
-    base_para_ref: &str,
-    plain_ref: &str,
-) {
-    out.push_str(&format!(
-        "<hp:p id=\"{pid}\" paraPrIDRef=\"{base_para_ref}\" styleIDRef=\"0\" pageBreak=\"0\" columnBreak=\"0\" merged=\"0\"><hp:run charPrIDRef=\"{plain_ref}\">{}<hp:t></hp:t></hp:run></hp:p>",
-        equation_xml(eqid, eq)
-    ));
-}
-
-/// The bare `<hp:equation …>…</hp:equation>` element (no paragraph/run wrapper) — shared by the
-/// own-paragraph emitter above and the INLINE run piece (a 수식 beside text, the HWPX shape).
+/// The `<hp:equation>` of a 수식. The HWP equation script is the SAME markup as OWPML's `<hp:script>`, so it round-trips
+/// verbatim (only XML-escaped). Child order is sz→pos→outMargin→script (verified against a real Hancom
+/// equation); empty font/version fall back to Hancom's defaults.
 fn equation_xml(eqid: u64, eq: &EquationRef) -> String {
     let w = eq.width.max(1);
     let h = eq.height.max(1);
@@ -4575,7 +4441,7 @@ fn emit_paragraph(
     id: u64,
     para_ref: &str,
     style_ref: &str,
-    pieces: &[RunPiece],
+    runs: &[EmitRun],
     page_break: bool,
     ctx: &BodyCtx,
     next_id: &mut u64,
@@ -4584,48 +4450,37 @@ fn emit_paragraph(
     out.push_str(&format!(
         "<hp:p id=\"{id}\" paraPrIDRef=\"{para_ref}\" styleIDRef=\"{style_ref}\" pageBreak=\"{pb}\" columnBreak=\"0\" merged=\"0\">"
     ));
-    if pieces.is_empty() {
+    if runs.is_empty() {
         out.push_str("<hp:run charPrIDRef=\"0\"><hp:t></hp:t></hp:run>");
     }
-    for piece in pieces {
+    for (shape, piece) in runs {
+        let char_ref = shape.map_or_else(|| "0".to_string(), ctx.cref);
+        out.push_str(&format!("<hp:run charPrIDRef=\"{char_ref}\">"));
         match piece {
-            RunPiece::Text(text, idx) => out.push_str(&format!(
-                "<hp:run charPrIDRef=\"{}\"><hp:t>{}</hp:t></hp:run>",
-                (ctx.cref)(*idx),
+            RunPiece::Text(text) => out.push_str(&format!(
+                "<hp:t>{}</hp:t>",
                 TextWriter::fresh(ctx.wide_blank_is_element).xml(text)
             )),
-            RunPiece::Ctrl(xml) => {
-                out.push_str(&format!("<hp:run charPrIDRef=\"0\">{xml}</hp:run>"));
-            }
+            RunPiece::Ctrl(xml) => out.push_str(xml),
             RunPiece::Equation(eq) => {
-                let eqid = *next_id;
+                out.push_str(&equation_xml(*next_id, eq));
                 *next_id += 1;
-                out.push_str(&format!(
-                    "<hp:run charPrIDRef=\"{}\">{}<hp:t></hp:t></hp:run>",
-                    ctx.plain_ref,
-                    equation_xml(eqid, eq)
-                ));
+                out.push_str("<hp:t></hp:t>");
             }
             RunPiece::Image(im) => {
-                let picid = *next_id;
+                out.push_str(&pic_xml(*next_id, im));
                 *next_id += 1;
-                out.push_str(&format!(
-                    "<hp:run charPrIDRef=\"{}\">{}<hp:t></hp:t></hp:run>",
-                    ctx.plain_ref,
-                    pic_xml(picid, im)
-                ));
+                out.push_str("<hp:t></hp:t>");
+            }
+            RunPiece::Shape(shape) => {
+                shape.write(out, ctx, next_id);
+                out.push_str("<hp:t></hp:t>");
             }
             RunPiece::Table(table) => {
                 let tid = *next_id;
                 *next_id += 1;
-                out.push_str(&format!(
-                    "<hp:run charPrIDRef=\"{}\">",
-                    table
-                        .holder_char
-                        .map_or_else(|| ctx.plain_ref.to_string(), ctx.cref)
-                ));
                 emit_table(out, tid, table, ctx, next_id);
-                out.push_str("<hp:t></hp:t></hp:run>");
+                out.push_str("<hp:t></hp:t>");
             }
             RunPiece::Note {
                 kind,
@@ -4640,13 +4495,14 @@ fn emit_paragraph(
                     NoteKind::End => "endNote",
                 };
                 out.push_str(&format!(
-                    "<hp:run charPrIDRef=\"0\"><hp:ctrl><hp:{tag} number=\"{number}\" prefixChar=\"{prefix}\" suffixChar=\"{suffix}\" instId=\"{inst}\">\
+                    "<hp:ctrl><hp:{tag} number=\"{number}\" prefixChar=\"{prefix}\" suffixChar=\"{suffix}\" instId=\"{inst}\">\
 <hp:subList id=\"\" textDirection=\"HORIZONTAL\" lineWrap=\"BREAK\" vertAlign=\"TOP\" linkListIDRef=\"0\" linkListNextIDRef=\"0\" textWidth=\"0\" textHeight=\"0\" hasTextRef=\"0\" hasNumRef=\"0\">"
                 ));
                 emit_cell_content(out, body, ctx, next_id);
-                out.push_str(&format!("</hp:subList></hp:{tag}></hp:ctrl></hp:run>"));
+                out.push_str(&format!("</hp:subList></hp:{tag}></hp:ctrl>"));
             }
         }
+        out.push_str("</hp:run>");
     }
     out.push_str("</hp:p>");
 }
@@ -5029,85 +4885,56 @@ mod tests {
         })
     }
 
-    /// .hwp lift 의 수식은 **자기 문단 하나**(object_paragraph)라 `EmitBlock::Equation` 으로 나간다 —
-    /// 예전 그대로. 반면 HWPX 는 수식이 런 안에서 텍스트 **옆에** 산다: 그 문단까지 Equation 으로
-    /// 뭉개면 텍스트가 조용히 사라진다("사용자 콘텐츠 삭제 금지"). 두 모양을 모두 잠근다.
+    /// 수식 · 그림은 글이 있든 없든 문단의 런 안에서 제 차례에 나간다: 옆의 글도, 둘째 그림도, 문단 모양 · 쪽 나눔 · 글자 크기도 남는다.
+    /// U+FFFC 는 개체의 자리표시라 글로 나가지 않는다.
     #[test]
-    fn equation_only_paragraph_emits_as_object_mixed_one_keeps_its_text() {
-        // (a) 수식만 있는 문단 → 전용 오브젝트 문단(.hwp 경로, 바이트동일 유지).
-        let only = para_with(vec![Inline::Equation(eq_ref("1 over 2"))]);
-        assert!(matches!(project_block(&only), EmitBlock::Equation(_)));
-
-        // (b) 텍스트 + 수식 섞인 문단(HWPX 모양) → 일반 문단 + 인라인 수식 조각.
-        let mixed = para_with(vec![
-            Inline::Text("앞".into()),
-            Inline::Equation(eq_ref("a over b")),
-            Inline::Text("뒤".into()),
-        ]);
-        let EmitBlock::Para { runs, .. } = project_block(&mixed) else {
-            panic!("섞인 문단은 Para 로 나가야 한다");
-        };
-        let texts: String = runs
-            .iter()
-            .filter_map(|p| match p {
-                RunPiece::Text(t, _) => Some(t.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(texts, "앞뒤", "수식 옆 텍스트가 살아 있어야 한다");
-        assert_eq!(
-            runs.iter()
-                .filter(|p| matches!(p, RunPiece::Equation(_)))
-                .count(),
-            1,
-            "수식도 인라인 조각으로 함께 나가야 한다"
-        );
-    }
-
-    fn img_ref() -> ImageRef {
-        ImageRef {
+    fn objects_ride_in_the_runs_of_their_paragraph() {
+        let img_ref = || ImageRef {
             bin_ref: "image1".into(),
             width: 4000,
             height: 3000,
             ..Default::default()
-        }
-    }
-
-    /// Issue 82: a picture riding on a text host must not become EmitBlock::Image (that drops
-    /// the text). Image-only paragraphs keep the dedicated object path.
-    #[test]
-    fn image_only_paragraph_emits_as_object_mixed_one_keeps_its_text() {
-        let only = para_with(vec![Inline::Image(img_ref())]);
-        assert!(matches!(project_block(&only), EmitBlock::Image { .. }));
-
-        let placeholder = para_with(vec![
-            Inline::Text("\u{FFFC}".into()),
-            Inline::Image(img_ref()),
-        ]);
-        assert!(
-            matches!(project_block(&placeholder), EmitBlock::Image { .. }),
-            "U+FFFC 자리표시만 있는 호스트는 그림 전용 문단으로 나간다"
-        );
-
-        let mixed = para_with(vec![Inline::Text("본문".into()), Inline::Image(img_ref())]);
-        let EmitBlock::Para { runs, .. } = project_block(&mixed) else {
-            panic!("텍스트+그림 호스트는 Para 로 나가야 한다");
         };
-        let texts: String = runs
-            .iter()
-            .filter_map(|p| match p {
-                RunPiece::Text(t, _) => Some(t.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(texts, "본문", "그림 옆 텍스트가 살아 있어야 한다");
-        assert_eq!(
+        let pieces = |content: Vec<Inline>| -> String {
+            let block = Block::Paragraph(Paragraph {
+                para_shape: 4,
+                page_break_before: true,
+                runs: vec![Run {
+                    char_shape: 7,
+                    content,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+            let EmitBlock::Para {
+                para_shape: 4,
+                page_break: true,
+                runs,
+                ..
+            } = project_block(&block)
+            else {
+                panic!("문단 모양과 쪽 나눔이 남아야 한다");
+            };
             runs.iter()
-                .filter(|p| matches!(p, RunPiece::Image(_)))
-                .count(),
-            1,
-            "그림도 인라인 조각으로 함께 나가야 한다"
-        );
+                .map(|(shape, piece)| {
+                    assert_eq!(*shape, Some(7));
+                    match piece {
+                        RunPiece::Text(t) => t.clone(),
+                        RunPiece::Equation(eq) => format!("[{}]", eq.script),
+                        RunPiece::Image(_) => "[그림]".into(),
+                        _ => "?".into(),
+                    }
+                })
+                .collect()
+        };
+        let eq = || Inline::Equation(eq_ref("1 over 2"));
+        let img = || Inline::Image(img_ref());
+        let text = |t: &str| Inline::Text(t.into());
+        assert_eq!(pieces(vec![eq()]), "[1 over 2]");
+        assert_eq!(pieces(vec![text("앞"), eq(), text("뒤")]), "앞[1 over 2]뒤");
+        assert_eq!(pieces(vec![text("\u{FFFC}"), img()]), "[그림]");
+        assert_eq!(pieces(vec![img(), img(), eq()]), "[그림][그림][1 over 2]");
+        assert_eq!(pieces(vec![text("본문"), img()]), "본문[그림]");
     }
 
     /// 섞인 문단이 실제 XML 로 나갈 때 텍스트와 `<hp:equation>` 이 **둘 다** 있어야 한다

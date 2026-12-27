@@ -12,6 +12,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+use crate::shape_markup;
 use hwp_model::prelude::*;
 use rhwp::model::control::Control;
 use rhwp::model::document::Document as RDoc;
@@ -192,7 +193,10 @@ impl<'a> Lifter<'a> {
             let inline = match ctrl {
                 Control::Picture(pic) => self.lift_picture(pic).map(Inline::Image),
                 Control::Equation(eq) => Some(Inline::Equation(lift_equation(eq))),
-                Control::Shape(shape) => self.lift_chart(shape).map(Inline::Chart),
+                Control::Shape(shape) => self
+                    .lift_chart(shape)
+                    .map(Inline::Chart)
+                    .or_else(|| self.lift_shape(shape).map(Inline::Shape)),
                 _ => None,
             };
             if let Some(inline) = inline {
@@ -415,6 +419,12 @@ impl<'a> Lifter<'a> {
         });
         self.bin_seen.borrow_mut().insert(bin_id, bin_ref.clone());
         Some(bin_ref)
+    }
+
+    fn lift_shape(&self, shape: &rhwp::model::shape::ShapeObject) -> Option<ShapeRef> {
+        shape_markup::lift_shape(shape, false, &|paras| self.lift_body(paras), &|id| {
+            self.register_bin(id)
+        })
     }
 
     /// Lift an OOXML (DrawingML) chart hosted in a drawing shape → `ChartRef` (issue 062-7). v1 handles
@@ -1506,49 +1516,15 @@ fn lift_table_flow(c: &rhwp::model::shape::CommonObjAttr) -> Option<TableFloat> 
 
 /// `textWrap` and `<hp:pos>` of an object that is not 글자처럼 취급.
 fn lift_placement(c: &rhwp::model::shape::CommonObjAttr) -> Option<TableFloat> {
-    use rhwp::model::shape::{HorzAlign, HorzRelTo, TextWrap, VertAlign, VertRelTo};
     if c.treat_as_char {
         return None;
     }
-    let text_wrap = match c.text_wrap {
-        TextWrap::InFrontOfText => "IN_FRONT_OF_TEXT",
-        TextWrap::BehindText => "BEHIND_TEXT",
-        TextWrap::Square => "SQUARE",
-        TextWrap::Tight => "TIGHT",
-        TextWrap::Through => "THROUGH",
-        TextWrap::TopAndBottom => "TOP_AND_BOTTOM",
-    };
     Some(TableFloat {
-        text_wrap: text_wrap.to_string(),
-        vert_rel_to: match c.vert_rel_to {
-            VertRelTo::Paper => "PAPER",
-            VertRelTo::Page => "PAGE",
-            VertRelTo::Para => "PARA",
-        }
-        .to_string(),
-        horz_rel_to: match c.horz_rel_to {
-            HorzRelTo::Paper => "PAPER",
-            HorzRelTo::Page => "PAGE",
-            HorzRelTo::Column => "COLUMN",
-            HorzRelTo::Para => "PARA",
-        }
-        .to_string(),
-        vert_align: match c.vert_align {
-            VertAlign::Top => "TOP",
-            VertAlign::Center => "CENTER",
-            VertAlign::Bottom => "BOTTOM",
-            VertAlign::Inside => "INSIDE",
-            VertAlign::Outside => "OUTSIDE",
-        }
-        .to_string(),
-        horz_align: match c.horz_align {
-            HorzAlign::Left => "LEFT",
-            HorzAlign::Center => "CENTER",
-            HorzAlign::Right => "RIGHT",
-            HorzAlign::Inside => "INSIDE",
-            HorzAlign::Outside => "OUTSIDE",
-        }
-        .to_string(),
+        text_wrap: shape_markup::text_wrap(c.text_wrap).to_string(),
+        vert_rel_to: shape_markup::vert_rel(c.vert_rel_to).to_string(),
+        horz_rel_to: shape_markup::horz_rel(c.horz_rel_to).to_string(),
+        vert_align: shape_markup::vert_align(c.vert_align).to_string(),
+        horz_align: shape_markup::horz_align(c.horz_align).to_string(),
         vert_offset: c.vertical_offset as HwpUnit,
         horz_offset: c.horizontal_offset as HwpUnit,
         z_order: c.z_order,
@@ -2196,6 +2172,183 @@ mod tests {
             vec![("ABCDE".to_string(), true), ("FGHIJ".to_string(), false)],
             "boundaries at stream units 8 and 13 are chars 0 and 5"
         );
+    }
+
+    /// 글상자 · 묶음 · 선은 바꾼 파일에 제 요소로 남고, 다시 열면 같은 크기 · 자리 · 글이다. 쓰지 못하는 도형이 든 묶음은 일부만 남기지
+    /// 않는다.
+    #[test]
+    fn shapes_survive_the_conversion_with_their_text() {
+        use rhwp::model::document::{Document, Section};
+        use rhwp::model::paragraph::Paragraph as RPara;
+        use rhwp::model::shape::{
+            CommonObjAttr, CurveShape, DrawingObjAttr, GroupShape, LineShape, RectangleShape,
+            ShapeComponentAttr, ShapeObject, TextBox as RTextBox, TextWrap,
+        };
+        use rhwp::model::style::{Fill, FillType, ShapeBorderLine, SolidFill};
+
+        let common = |width, height, treat_as_char| CommonObjAttr {
+            width,
+            height,
+            treat_as_char,
+            text_wrap: TextWrap::TopAndBottom,
+            instance_id: width,
+            ..Default::default()
+        };
+        let rect = |width, height, x, text: Option<&str>| {
+            ShapeObject::Rectangle(RectangleShape {
+                common: common(width, height, true),
+                drawing: DrawingObjAttr {
+                    shape_attr: ShapeComponentAttr {
+                        offset_x: x,
+                        original_width: width,
+                        original_height: height,
+                        current_width: width,
+                        current_height: height,
+                        ..Default::default()
+                    },
+                    border_line: ShapeBorderLine {
+                        color: 0x0000FF,
+                        width: 33,
+                        attr: 1,
+                        ..Default::default()
+                    },
+                    fill: Fill {
+                        fill_type: FillType::Solid,
+                        solid: Some(SolidFill {
+                            background_color: 0xFF0000,
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                    text_box: text.map(|t| RTextBox {
+                        margin_left: 283,
+                        paragraphs: vec![RPara {
+                            text: t.into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                x_coords: [0, width as i32, width as i32, 0],
+                y_coords: [0, 0, height as i32, height as i32],
+                ..Default::default()
+            })
+        };
+        let group = |children| {
+            ShapeObject::Group(GroupShape {
+                common: common(9_000, 2_000, false),
+                children,
+                ..Default::default()
+            })
+        };
+        let line = ShapeObject::Line(LineShape {
+            common: common(5_000, 100, false),
+            drawing: DrawingObjAttr {
+                border_line: ShapeBorderLine {
+                    attr: 3 | 1 << 16,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let shapes = vec![
+            rect(40_000, 3_000, 0, Some("제목 <상자>")),
+            group(vec![
+                rect(4_000, 2_000, 0, None),
+                rect(5_000, 2_000, 4_000, Some("안")),
+            ]),
+            line,
+            group(vec![
+                rect(1_000, 1_000, 0, None),
+                ShapeObject::Curve(CurveShape::default()),
+            ]),
+        ];
+        let mut doc = Document::default();
+        doc.sections.push(Section {
+            paragraphs: vec![RPara {
+                text: "본문".into(),
+                controls: shapes
+                    .into_iter()
+                    .map(|s| Control::Shape(Box::new(s)))
+                    .collect(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+
+        let lifted = Lifter::new(&doc).run();
+        let file = hwp_hwpx::serialize::serialize(&lifted).expect("written and open-safe");
+        let again = hwp_hwpx::parse::parse_semantic(&file).expect("reopened");
+        let found = |doc: &SemanticDoc| -> Vec<ShapeRef> {
+            doc.sections[0]
+                .blocks
+                .iter()
+                .filter_map(|b| match b {
+                    Block::Paragraph(p) => Some(p),
+                    Block::Table(_) => None,
+                })
+                .flat_map(|p| p.runs.iter().flat_map(|r| &r.content))
+                .filter_map(|i| match i {
+                    Inline::Shape(s) => Some(s.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let text = |s: &ShapeRef| -> String {
+            s.bodies()
+                .into_iter()
+                .flatten()
+                .filter_map(|b| match b {
+                    Block::Paragraph(p) => Some(p),
+                    Block::Table(_) => None,
+                })
+                .flat_map(|p| p.runs.iter().flat_map(|r| &r.content))
+                .filter_map(|i| match i {
+                    Inline::Text(t) => Some(t.as_str()),
+                    _ => None,
+                })
+                .collect()
+        };
+        for shapes in [found(&lifted), found(&again)] {
+            let kinds: Vec<_> = shapes.iter().map(|s| s.kind.clone()).collect();
+            let line = ShapeKind::Other("line".into());
+            assert_eq!(kinds, [ShapeKind::Rect, ShapeKind::Container, line]);
+            let title = &shapes[0];
+            assert_eq!((title.width, title.height), (40_000, 3_000));
+            assert!(title.treat_as_char);
+            assert_eq!(text(title), "제목 <상자>");
+            assert_eq!(title.text_box.as_ref().unwrap().margin[0], 283);
+            assert_eq!(title.fill.map(|c| c.to_hex()).as_deref(), Some("#0000FF"));
+            assert_eq!(
+                title.line_color.map(|c| c.to_hex()).as_deref(),
+                Some("#FF0000")
+            );
+            let members: Vec<_> = shapes[1]
+                .children
+                .iter()
+                .map(|c| (c.width, c.group_box, text(c)))
+                .collect();
+            assert_eq!(
+                members,
+                [
+                    (4_000, Some([0, 0, 4_000, 2_000]), String::new()),
+                    (5_000, Some([4_000, 0, 5_000, 2_000]), "안".into())
+                ]
+            );
+            assert!(!shapes[1].treat_as_char && !shapes[2].treat_as_char);
+            assert_eq!(shapes[2].line_style, LineStyle::Dashed);
+        }
+        let line = found(&lifted).remove(2).markup.unwrap().head;
+        for said in [
+            r#"style="DASH""#,
+            r#"headStyle="NORMAL""#,
+            r#"tailStyle="ARROW""#,
+        ] {
+            assert!(line.contains(said), "{said}: {line}");
+        }
+        assert!(again.plain_text().contains("본문"));
     }
 
     /// 표만 실은 문단은 표 자리와 문단 끝의 글자 모양이 다를 수 있다. 줄의 간격은 그 가운데 큰 글자가 정한다.

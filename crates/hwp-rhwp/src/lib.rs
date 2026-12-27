@@ -27,6 +27,8 @@ mod eq_render;
 #[cfg(feature = "rhwp")]
 mod lift;
 #[cfg(feature = "rhwp")]
+mod shape_markup;
+#[cfg(feature = "rhwp")]
 mod source_tags;
 #[cfg(feature = "rhwp")]
 pub use source_tags::{source_layout_census, SourceLayoutCensus};

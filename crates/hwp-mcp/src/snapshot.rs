@@ -296,7 +296,7 @@ impl Snapshot {
             s.horz_offset,
             &s.text_wrap,
             s.out_margin,
-            s.offset,
+            s.group_box,
             s.line_color.map(rgba),
             s.line_width,
             s.line_style as u8,

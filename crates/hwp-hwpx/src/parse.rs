@@ -567,6 +567,9 @@ struct ShapeAccum {
     shape: ShapeRef,
     /// `<hp:curSz>` — a group member's size (it carries no `<hp:sz>`).
     cur_size: Option<(HwpUnit, HwpUnit)>,
+    /// `<hp:orgSz>` and the matrices of `<hp:renderingInfo>`, in order ([`group_member_box`]).
+    org_size: Option<(HwpUnit, HwpUnit)>,
+    transforms: Vec<[f64; 6]>,
     /// Element depth below the shape element: the shape's own properties (`<hp:sz>`, `<hp:pos>`, …)
     /// are depth 0; anything deeper (a caption's or the text box's content) is not the shape's.
     depth: usize,
@@ -590,6 +593,8 @@ impl ShapeAccum {
                 ..Default::default()
             },
             cur_size: None,
+            org_size: None,
+            transforms: Vec::new(),
             depth: 0,
             in_text_box: false,
             in_fill: false,
@@ -620,12 +625,7 @@ impl ShapeAccum {
                     attr_i32(e, b"height").unwrap_or(0),
                 ))
             }
-            b"offset" => {
-                s.offset = (
-                    attr_i32(e, b"x").unwrap_or(0),
-                    attr_i32(e, b"y").unwrap_or(0),
-                )
-            }
+            b"orgSz" => self.org_size = attr_i32(e, b"width").zip(attr_i32(e, b"height")),
             b"pos" => {
                 s.treat_as_char = attr_usize(e, b"treatAsChar") == Some(1);
                 s.vert_rel_to = attr_str(e, b"vertRelTo").unwrap_or_default();
@@ -691,6 +691,13 @@ fn observe_shape(
             };
             match (acc.depth, e.local_name().as_ref()) {
                 (0, _) => acc.own_property(e),
+                (1, b"transMatrix" | b"scaMatrix" | b"rotMatrix") => {
+                    let at = |name: &[u8]| attr_str(e, name).and_then(|v| v.parse().ok());
+                    let names: [&[u8]; 6] = [b"e1", b"e2", b"e3", b"e4", b"e5", b"e6"];
+                    let identity = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+                    acc.transforms
+                        .push(std::array::from_fn(|i| at(names[i]).unwrap_or(identity[i])));
+                }
                 (1, b"textMargin") if acc.in_text_box => {
                     if let Some(tb) = acc.shape.text_box.as_mut() {
                         tb.margin = edges(e);
@@ -708,9 +715,15 @@ fn observe_shape(
                 let Some(Some(acc)) = shapes.pop() else {
                     return;
                 };
-                let shape = acc.finish();
+                let group_box = acc
+                    .org_size
+                    .and_then(|size| group_member_box(&acc.transforms, size));
+                let mut shape = acc.finish();
                 match shapes.last_mut() {
-                    Some(Some(parent)) if !parent.in_text_box => parent.shape.children.push(shape),
+                    Some(Some(parent)) if !parent.in_text_box => {
+                        shape.group_box = group_box;
+                        parent.shape.children.push(shape);
+                    }
                     _ => push_pending(paras, Inline::Shape(shape)),
                 }
                 return;
@@ -4879,7 +4892,8 @@ pub(crate) mod tests {
     fn a_group_keeps_its_members_and_their_text_boxes() {
         let xml = sec(concat!(
             r#"<hp:p id="1"><hp:run><hp:container textWrap="TOP_AND_BOTTOM">"#,
-            r#"<hp:rect><hp:offset x="100" y="200"/><hp:curSz width="4000" height="1000"/>"#,
+            r#"<hp:rect><hp:offset x="100" y="200"/><hp:orgSz width="2000" height="2000"/><hp:curSz width="4000" height="1000"/>"#,
+            r#"<hp:renderingInfo><hc:transMatrix e1="1" e2="0" e3="100" e4="0" e5="1" e6="200"/><hc:scaMatrix e1="2" e2="0" e3="-60" e4="0" e5="0.5" e6="0"/><hc:rotMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/></hp:renderingInfo>"#,
             r#"<hp:drawText><hp:subList><hp:p><hp:run><hp:t>멤버 글</hp:t></hp:run></hp:p></hp:subList></hp:drawText></hp:rect>"#,
             r#"<hp:ellipse><hp:curSz width="500" height="500"/></hp:ellipse>"#,
             r#"<hp:sz width="4218" height="4218"/><hp:pos treatAsChar="1" vertRelTo="PARA" horzRelTo="PARA"/>"#,
@@ -4897,7 +4911,8 @@ pub(crate) mod tests {
         assert_eq!((g.width, g.height, g.treat_as_char), (4218, 4218, true));
         assert_eq!(g.children.len(), 2);
         let m = &g.children[0];
-        assert_eq!((m.offset, m.width, m.height), ((100, 200), 4000, 1000));
+        assert_eq!((m.width, m.height), (4000, 1000));
+        assert_eq!(m.group_box, Some([40, 200, 4000, 1000]));
         let body = &m.text_box.as_ref().expect("멤버 글상자").body;
         assert!(para_text(body).contains("멤버 글"));
         assert_eq!(g.children[1].kind, ShapeKind::Other("ellipse".into()));

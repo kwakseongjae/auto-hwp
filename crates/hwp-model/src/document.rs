@@ -717,13 +717,13 @@ pub enum Inline {
 /// text-box paragraphs (`<hp:drawText><hp:subList>`), which are NOT body paragraphs (issue 80: they
 /// stay out of the section's paragraph stream and the stored-layout pairing).
 ///
-/// Carried, not yet consumed: typesetting, painting, caret offsets, text extraction and editing all
-/// ignore it, so adding it changed no output. The host paragraph is never `simple`, so a save re-emits
-/// the shape's original XML verbatim — this struct is never serialized.
+/// The host paragraph is never `simple`, so a save re-emits the shape's original XML verbatim; a document without
+/// XML (a converted `.hwp`) writes [`ShapeRef::markup`].
 #[derive(Clone, Debug, Default)]
 pub struct ShapeRef {
     pub kind: ShapeKind,
-    /// Box size (`<hp:sz>`, HWPUNIT). For a member of a group, the current size (`<hp:curSz>`).
+    /// Box size (`<hp:sz>`, HWPUNIT). For a member of a group, the current size (`<hp:curSz>`) — its place and size as
+    /// drawn are [`ShapeRef::group_box`].
     pub width: HwpUnit,
     pub height: HwpUnit,
     /// Placement (`<hp:pos>`): a 글자처럼 취급 shape is one inline atom of the host line; otherwise it
@@ -739,8 +739,9 @@ pub struct ShapeRef {
     pub text_wrap: String,
     /// `<hp:outMargin>` — left, right, top, bottom.
     pub out_margin: [HwpUnit; 4],
-    /// A group member's position inside its group (`<hp:offset>`).
-    pub offset: (HwpUnit, HwpUnit),
+    /// A group member's box — x, y, width, height — inside its outermost group ([`group_member_box`]). `None` = not a
+    /// member, or a turned one.
+    pub group_box: Option<[HwpUnit; 4]>,
     /// Outline (`<hp:lineShape>`): `None` style means no stroke. Width in HWPUNIT.
     pub line_color: Option<crate::types::Color>,
     pub line_width: HwpUnit,
@@ -751,6 +752,66 @@ pub struct ShapeRef {
     pub text_box: Option<TextBox>,
     /// The members of a group (`ShapeKind::Container`).
     pub children: Vec<ShapeRef>,
+    /// The element for a document with no XML of its own (a binary `.hwp`). `None` = the host paragraph's
+    /// original XML carries the shape.
+    pub markup: Option<Box<ShapeMarkup>>,
+}
+
+/// An OWPML shape element cut where its text box's paragraphs and its members go: `head` + body + members +
+/// `tail`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShapeMarkup {
+    pub head: String,
+    pub tail: String,
+    /// `BinData` references of the pictures drawn by the markup.
+    pub images: Vec<String>,
+}
+
+/// Where a group member of the original size `size` (`<hp:orgSz>`) lands inside its outermost group: `transforms` are
+/// its `<hp:renderingInfo>` matrices in the file's order (row-major 2×3, outermost first), all applied to
+/// `(0, 0, size)`. `None` when one of them turns it. In all 185 groups of a document corpus the members' boxes
+/// fill exactly the box of the group.
+pub fn group_member_box(
+    transforms: &[[f64; 6]],
+    (width, height): (HwpUnit, HwpUnit),
+) -> Option<[HwpUnit; 4]> {
+    let (mut scale, mut shift) = ([1.0, 1.0], [0.0, 0.0]);
+    for &[a, b, dx, c, d, dy] in transforms {
+        if b.abs() > 1e-3 || c.abs() > 1e-3 {
+            return None;
+        }
+        shift = [shift[0] + scale[0] * dx, shift[1] + scale[1] * dy];
+        scale = [scale[0] * a, scale[1] * d];
+    }
+    let (w, h) = (scale[0] * f64::from(width), scale[1] * f64::from(height));
+    // A mirrored member has a negative size.
+    let rect = [
+        shift[0] + w.min(0.0),
+        shift[1] + h.min(0.0),
+        w.abs(),
+        h.abs(),
+    ];
+    Some(rect.map(|v| v.round() as HwpUnit))
+}
+
+impl ShapeRef {
+    /// The shapes a group draws, in drawing order: its members, and those of the groups inside it.
+    pub fn members(&self) -> Vec<&ShapeRef> {
+        self.children
+            .iter()
+            .flat_map(|c| match c.kind {
+                ShapeKind::Container => c.members(),
+                _ => vec![c],
+            })
+            .collect()
+    }
+
+    /// Every block list inside the shape: its text box, and its members' text boxes.
+    pub fn bodies(&self) -> Vec<&[Block]> {
+        let own = self.text_box.iter().map(|t| t.body.as_slice());
+        own.chain(self.children.iter().flat_map(ShapeRef::bodies))
+            .collect()
+    }
 }
 
 /// What kind of 도형. Kinds without their own variant keep the OWPML element name.
@@ -2193,7 +2254,8 @@ impl SemanticDoc {
             }
         }
         fn shape(s: &ShapeRef) -> usize {
-            os_str(&s.vert_rel_to)
+            s.markup.as_ref().map_or(0, |m| m.head.len() + m.tail.len())
+                + os_str(&s.vert_rel_to)
                 + os_str(&s.horz_rel_to)
                 + os_str(&s.vert_align)
                 + os_str(&s.horz_align)
