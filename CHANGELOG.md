@@ -87,7 +87,8 @@ stored lines give Hangul's page count exactly, 312 match (311 in 0.0.35); of the
 
 - 셀 하나에 쪽보다 큰 그림이 여러 장 쌓인 문서는 그림을 쪽마다 나눠 그리지 못해, 첫 그림 뒤가 화면과 PDF 에서 잘린다. 저장한 파일에는 모두 남는다. / Several page-high pictures stacked in one cell are cut after the first page on screen
   and in PDF; the saved file has them all.
-- `.hwp` 를 바꾼 시험지 · 보도자료 몇 건은 0.0.35 보다 한 쪽 늘거나 준다. / A few converted exam papers and press releases gain or lose a page over 0.0.35.
+- 시험지 · 보도자료 몇 건은 0.0.35 보다 한 쪽 늘거나 준다(`.hwp` 를 바로 열 때도, 바꾼 파일도). / A few exam papers and press releases gain or lose a page over 0.0.35, opened directly or converted.
+- 켠 확인란을 한컴 웹은 빈 네모로 그린다(화면도 PDF 도). 파일에는 켜진 채 남아 있다. / Hancom's web app draws a ticked box as empty, on screen and in its PDF; the file keeps it ticked.
 - 글자처럼 취급한 표가 쪽 끝에 걸리면 행마다 나눈다. 한글은 통째로 다음 쪽으로 보낸다. 「다음 문단과 함께」 로 묶인 표만 한글과 같다. / A table treated as a character is still cut between rows at the foot of a page, unless a "keep with next" paragraph leads it; Hangul
   moves it whole.
 - 글자처럼 취급한 좁은 표 오른쪽에 글이 있으면 그 글을 표 아래 한 줄로 놓는다. 「한 줄로 입력」 셀의 글은 줄을 좁히지 않고 나눈다. / Text to the right of a narrow table in the same line is laid out below it, and text of a "fit in one line" cell wraps.
