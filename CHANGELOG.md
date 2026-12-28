@@ -38,6 +38,22 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ## [Unreleased]
 
+셀의 세로 「위 정렬」 과, 표 둘레의 세로 자리 셋을 한글에 맞춘다. 줄 나눔 · 글자 폭은 0.0.37 과 같다. / Cells aligned to the top
+start at the top, and three vertical gaps around tables follow Hangul. Line breaks and glyph widths are the same as 0.0.37.
+
+### 수정
+
+- **셀의 세로 「위 정렬」** — 파일에 위 정렬로 적힌 셀의 글이 늘 가운데에 놓였다. 셀의 위 여백 바로 아래에서 시작하고, 커서와
+  눌러서 잡히는 자리도 같다. 아래 정렬은 아직 가운데로 그린다. / Top-aligned cells start below their top padding (text,
+  caret and clicks). Bottom-aligned cells are still drawn centred.
+- **한 문단에 표가 둘일 때의 간격** — 나란히 들어가지 않는 두 표 사이에 그 문단의 줄 간격을 둔다. 지금까지는 마지막 표 뒤에만
+  있어 아래 내용이 그만큼 올라갔다. / Two tables of one paragraph on separate lines keep its line spacing between them.
+- **쪽 맨 위 표의 바깥 여백** — 글자처럼 취급한 표가 쪽 맨 위에 오면 위 바깥 여백이 사라졌다. 이제 남는다(여백을 두면 그 쪽에
+  들어가지 않는 표는 그대로). / An in-line table at the top of a page keeps its outer top margin.
+- **표 바로 뒤의 빈 문단** — 표의 여백과 줄 간격으로 쪽이 찬 뒤에 온 빈 문단은, 글이 이어지면 다음 쪽 첫 줄이 된다. 뒤가 쪽
+  나누기이거나 문서 끝이면 예전처럼 앞 쪽에 남는다. / An empty paragraph right behind a table that filled its page is the
+  first line of the next page when text follows it.
+
 ## [0.0.37] — 2026-12-28
 
 4패키지(`@auto-hwp/engine` · `editor-core` · `ai-protocol` · `react`) lockstep. 표의 열 너비를 끌어 바꾼 뒤 저장해도 표의 폭이 그대로 남는다. 다른 동작은 0.0.36 과 같다. / Resizing a table column no longer shrinks the saved table.
