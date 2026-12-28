@@ -2921,6 +2921,7 @@ fn floor_row_heights(
             widths[i],
             fonts,
             box_h,
+            crate::place::CellVert::of(t, &t.cells[i]),
         )
     };
     for (i, c) in t.cells.iter().enumerate() {
@@ -3326,8 +3327,14 @@ pub(crate) fn page_end_last_row_height(
             .min(table.rows);
         let span_height: f64 = row_heights[cell.row..end].iter().sum::<f64>() - trim;
         let text_width = table_cell_text_width(table, avail_w, cell_index);
-        if crate::place::cell_hides_page_end_ink(&cell.blocks, doc, text_width, fonts, span_height)
-        {
+        if crate::place::cell_hides_page_end_ink(
+            &cell.blocks,
+            doc,
+            text_width,
+            fonts,
+            span_height,
+            crate::place::CellVert::of(table, cell),
+        ) {
             return original;
         }
     }
@@ -3364,6 +3371,7 @@ pub(crate) fn lower_row_to_page_foot(
                     text_width,
                     fonts,
                     lowered,
+                    crate::place::CellVert::of(table, cell),
                 )
         })
     {
