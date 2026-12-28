@@ -243,7 +243,7 @@ fn outer_sz_tag(bytes: &[u8]) -> String {
 }
 
 /// [검수 지적 1 · 상] 1×1 상자에서 중첩 표 칸을 경로로 편집한 뒤 바깥 상자 열 너비 변경:
-/// 바깥 표 `<hp:sz width>` 와 중첩 표 칸 편집이 모두 저장 결과에 남아야 한다.
+/// 바깥 표의 폭과 중첩 표 칸 편집이 모두 저장 결과에 남아야 한다.
 #[test]
 fn nested_cell_edit_then_outer_col_widths_survives() {
     let src = box_fixture();
@@ -252,7 +252,8 @@ fn nested_cell_edit_then_outer_col_widths_survives() {
     let nbi = nested_block_index(outer_of(&before));
     let base = shape(&src);
 
-    let new_width = 24_000;
+    // 열이 하나면 비율이 폭을 바꾸지 않는다 — 표를 다시 쓰는 길은 같다.
+    let width = outer_of(&before).own_width().expect("outer width");
     let out = edit_and_export(
         &src,
         vec![
@@ -279,7 +280,7 @@ fn nested_cell_edit_then_outer_col_widths_survives() {
             Intent::SetTableColWidths {
                 section: 0,
                 index: bi,
-                widths: vec![new_width],
+                widths: vec![24_000],
             },
         ],
     );
@@ -287,13 +288,13 @@ fn nested_cell_edit_then_outer_col_widths_survives() {
     assert_eq!(shape(&out), base, "table counts unchanged (no duplication)");
     let sz = outer_sz_tag(&out);
     assert!(
-        sz.contains(&format!("width=\"{new_width}\"")),
-        "outer table <hp:sz width> must reflect SetTableColWidths: got {sz}"
+        sz.contains(&format!("width=\"{width}\"")),
+        "the outer table keeps its width: got {sz}"
     );
     let after = parse_semantic(&out).unwrap();
     assert_eq!(
         outer_of(&after).col_widths,
-        vec![new_width],
+        vec![width],
         "outer col_widths round-tripped"
     );
     assert_eq!(

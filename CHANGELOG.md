@@ -38,6 +38,17 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ## [Unreleased]
 
+## [0.0.37] — 2026-12-28
+
+4패키지(`@auto-hwp/engine` · `editor-core` · `ai-protocol` · `react`) lockstep. 표의 열 너비를 끌어 바꾼 뒤 저장해도 표의 폭이 그대로 남는다. 다른 동작은 0.0.36 과 같다. / Resizing a table column no longer shrinks the saved table.
+Everything else is the same as 0.0.36.
+
+### 고침 (Fixed)
+
+- **열 너비를 끌어도 표의 폭이 남는다.** `SetTableColWidths` 가 받는 비율(편집기는 합이 약 1,000 인 수를 보낸다)이 그대로 열의 폭으로 저장돼, 저장한 HWPX 를 한글에서 열면 표가 3.5 mm 로 보였다. 화면은 표를 본문 폭으로 늘려 그려서 드러나지 않았다. 이제 표가 가진
+  폭(없으면 본문 폭)을 비율대로 나눈다. **0.0.36 까지의 판으로 열 너비를 바꿔 저장한 파일은 표의 폭이 이미 줄어 있다** — 그 파일은 한글에서 표 폭을 다시 정한다. / Resizing a column keeps the width of the table. The ratios were saved as the widths themselves, so the table opened 3.5 mm
+  wide in Hangul; files saved that way before keep the narrow table.
+
 ## [0.0.36] — 2026-12-28
 
 4패키지(`@auto-hwp/engine` · `editor-core` · `ai-protocol` · `react`) lockstep. `.hwp` 를 HWPX 로 바꿀 때 도형 · 표의 성질 · 셀 배경 그림 · 확인란이 남는다. 확인란은 화면에 그리고 눌러서 켠다. `.hwpx` 를 여는 화면과 PDF 도
@@ -87,7 +98,8 @@ stored lines give Hangul's page count exactly, 312 match (311 in 0.0.35); of the
 
 - 셀 하나에 쪽보다 큰 그림이 여러 장 쌓인 문서는 그림을 쪽마다 나눠 그리지 못해, 첫 그림 뒤가 화면과 PDF 에서 잘린다. 저장한 파일에는 모두 남는다. / Several page-high pictures stacked in one cell are cut after the first page on screen
   and in PDF; the saved file has them all.
-- `.hwp` 를 바꾼 시험지 · 보도자료 몇 건은 0.0.35 보다 한 쪽 늘거나 준다. / A few converted exam papers and press releases gain or lose a page over 0.0.35.
+- 시험지 · 보도자료 몇 건은 0.0.35 보다 한 쪽 늘거나 준다(`.hwp` 를 바로 열 때도, 바꾼 파일도). / A few exam papers and press releases gain or lose a page over 0.0.35, opened directly or converted.
+- 켠 확인란을 한컴 웹은 빈 네모로 그린다(화면도 PDF 도). 파일에는 켜진 채 남아 있다. / Hancom's web app draws a ticked box as empty, on screen and in its PDF; the file keeps it ticked.
 - 글자처럼 취급한 표가 쪽 끝에 걸리면 행마다 나눈다. 한글은 통째로 다음 쪽으로 보낸다. 「다음 문단과 함께」 로 묶인 표만 한글과 같다. / A table treated as a character is still cut between rows at the foot of a page, unless a "keep with next" paragraph leads it; Hangul
   moves it whole.
 - 글자처럼 취급한 좁은 표 오른쪽에 글이 있으면 그 글을 표 아래 한 줄로 놓는다. 「한 줄로 입력」 셀의 글은 줄을 좁히지 않고 나눈다. / Text to the right of a narrow table in the same line is laid out below it, and text of a "fit in one line" cell wraps.

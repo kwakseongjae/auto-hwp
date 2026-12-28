@@ -452,8 +452,8 @@ pub enum Op {
         block: usize,
     },
     /// Set the COLUMN WIDTH proportions of the `index`-th table (the column-resize drag commit). `widths`
-    /// must have exactly `t.cols` positive entries; the renderer rescales them to the body width, so only
-    /// the ratios matter. ONE undo unit.
+    /// must have exactly `t.cols` positive entries, of which only the ratios matter: the table keeps its own
+    /// width ([`Table::own_width`]), or takes the text width when it has none. ONE undo unit.
     SetTableColWidths {
         section: usize,
         index: usize,
@@ -3725,6 +3725,7 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
             Ok(())
         }
         Op::SetTableColWidths { section, index, widths } => {
+            let text_width = section_text_width(doc, *section)?;
             let sec = section_mut(doc, *section)?;
             let block = sec.blocks.get_mut(*index).ok_or_else(|| {
                 Error::Other(format!("SetTableColWidths: block index {index} out of range"))
@@ -3741,7 +3742,11 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
             if widths.iter().any(|&w| w <= 0) {
                 return Err(Error::Other("SetTableColWidths: widths must be positive".into()));
             }
-            t.col_widths = widths.clone();
+            // The numbers are proportions: the table keeps the width it has. Stored as they came, they were saved as the
+            // widths themselves — 3.5 mm for a whole table.
+            let ratios: Vec<f64> = widths.iter().map(|&w| f64::from(w)).collect();
+            t.col_widths =
+                scale_col_widths(&ratios, t.cols, t.own_width().unwrap_or(text_width))?;
             t.geometry_edited = true;
             t.col_widths_edited = true; // #537: lines wrap at the column width — stored lines go stale
             t.dirty.mark();
@@ -8228,6 +8233,7 @@ mod tests {
             }
         }
         assert!((0..t.cells.len()).all(|i| !t.cell_lines_stale(i)));
+        let width = t.own_width().expect("an inserted table has a width");
         // Correct length sets the proportions.
         apply(
             &mut doc,
@@ -8241,7 +8247,10 @@ mod tests {
         let Block::Table(t) = &doc.sections[0].blocks[1] else {
             panic!("table")
         };
-        assert_eq!(t.col_widths, vec![3, 1, 1]);
+        // …and the table keeps its width.
+        assert_eq!(t.col_widths.iter().sum::<HwpUnit>(), width);
+        let share = |c: usize| f64::from(t.col_widths[c]) / f64::from(width);
+        assert!((share(0) - 0.6).abs() < 0.001 && (share(1) - 0.2).abs() < 0.001);
         // #537 — lines wrap at the column width: after a column-width edit every cell's stored lines
         // are stale (the cells themselves are not marked).
         assert!(t.col_widths_edited);
