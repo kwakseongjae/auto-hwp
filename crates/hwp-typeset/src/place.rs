@@ -8562,6 +8562,69 @@ mod tests {
         assert_eq!(tight(Some("TOP")), tight(None));
     }
 
+    /// Two 글자처럼 취급 tables of one paragraph that do not fit side by side stand on two lines of it, so the
+    /// paragraph's line spacing is between them as it is after the last one — derived from the paragraph's shape,
+    /// or as Hangul stored it. Tables on one line get none.
+    #[test]
+    fn two_tables_of_one_paragraph_keep_its_line_spacing_between_them() {
+        use crate::LayoutEngine;
+        let blocks = |width: i32, stored: Option<i32>| {
+            let table = |shares: bool| {
+                let mut t = one_cell_table(300);
+                t.col_widths = vec![width];
+                t.in_host_line = true;
+                t.shares_host_line = shares;
+                t
+            };
+            let mut last = table(true);
+            last.host_line_stored = stored.is_some();
+            last.source_anchor_spacing_after = stored.unwrap_or(0);
+            vec![
+                Block::Paragraph(para("앞")),
+                Block::Table(table(false)),
+                Block::Table(last),
+                Block::Paragraph(hwpx_host_anchor(vec![])),
+                Block::Paragraph(para("뒤")),
+            ]
+        };
+        let doc_of = |blocks| {
+            let mut doc = doc_with(blocks);
+            doc.char_shapes[0].height = 1_100;
+            doc.para_shapes[0].line_spacing_type = LineSpacingType::Percent;
+            doc.para_shapes[0].line_spacing_value = 160;
+            doc
+        };
+        let gap = |doc: &SemanticDoc| {
+            let tops = top_level_table_tops(doc);
+            tops[1].0 - (tops[0].0 + tops[0].1)
+        };
+        let wide = doc_of(blocks(40_000, None));
+        assert_eq!(gap(&wide), 300.0 + 300.0 + 660.0, "margins + 1,100 × 60 %");
+        assert_eq!(
+            gap(&doc_of(blocks(40_000, Some(552)))),
+            300.0 + 300.0 + 552.0
+        );
+        let narrow = top_level_table_tops(&doc_of(blocks(9_000, None)));
+        assert_eq!(narrow[0].0, narrow[1].0, "one line");
+        // The three walks count the same pages wherever the page ends.
+        for height in (4_000..16_000).step_by(250) {
+            let mut doc = wide.clone();
+            doc.sections[0].page = doc_with_page(vec![], height).sections[0].page.clone();
+            let placed = place_doc(&doc, &ApproxFontMetrics).pages.len();
+            let naive = crate::NaiveLayout
+                .layout(&doc, &ApproxFontMetrics)
+                .unwrap()
+                .pages
+                .len();
+            let walked = block_pages(&doc, &ApproxFontMetrics)[0]
+                .iter()
+                .max()
+                .unwrap()
+                + 1;
+            assert_eq!((placed, placed), (naive, walked), "page height {height}");
+        }
+    }
+
     /// #613 검수 — HWPX 칸 안 표 호스트 문단(`[표, 호스트]` 순서, HWPX 출처)의 꼴.
     fn hwpx_host_anchor(content: Vec<Inline>) -> Paragraph {
         Paragraph {

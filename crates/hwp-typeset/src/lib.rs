@@ -2558,6 +2558,11 @@ pub(crate) fn host_line_spacing(t: &Table, blocks: &[Block], i: usize, doc: &Sem
         {
             derived_host_line_spacing(host, doc)
         }
+        // A table with another of the same paragraph below it ends a line of that paragraph too, so the paragraph's
+        // line spacing follows it as well (side by side they are one line: [`LineTables::end`] asks the last only).
+        Some(Block::Table(next)) if outer.in_host_line && next.shares_host_line => {
+            host_line_spacing_of_the_last(blocks, i + 1, doc)
+        }
         _ => t.source_anchor_spacing_after as f64,
     };
     // 아래 캡션이 있는 표는 음수 간격으로 캡션 위까지 끌어올리지 않는다(캡션 붙은 호스트 줄의 한컴 근거가 없다).
@@ -2566,6 +2571,25 @@ pub(crate) fn host_line_spacing(t: &Table, blocks: &[Block], i: usize, doc: &Sem
     } else {
         spacing
     }
+}
+
+/// The line spacing of the paragraph that holds the run of tables `blocks[from..]` (all [`Table::shares_host_line`]):
+/// what its last table has, stored or derived. 0 when the host holds more than tables.
+fn host_line_spacing_of_the_last(blocks: &[Block], from: usize, doc: &SemanticDoc) -> f64 {
+    let mut last = None;
+    for block in &blocks[from..] {
+        match block {
+            Block::Table(t) if t.shares_host_line => last = Some(t),
+            Block::Paragraph(host) if is_bare_hwpx_host(host) => {
+                return match last {
+                    Some(t) if t.host_line_stored => t.source_anchor_spacing_after as f64,
+                    _ => derived_host_line_spacing(host, doc),
+                };
+            }
+            _ => break,
+        }
+    }
+    0.0
 }
 
 /// 저장 줄 없는 호스트 줄 간격 — 비율 줄 간격 `글자 크기 × (비율 − 1)`. 글자 크기는 호스트 런들 가운데 가장 큰 것(한 줄의
