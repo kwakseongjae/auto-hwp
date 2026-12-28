@@ -908,13 +908,12 @@ impl LayoutEngine for NaiveLayout {
             // "쪽 나누기 앞에서" — 블록별 강제 개쪽 플래그. place_doc/block_pages 와 **같은 함수**를
             // 거쳐야 LOCKSTEP 이 유지된다(이슈 080).
             let brk = crate::section_page_breaks(sec, doc);
-            // 이슈 314 — 이 뒤의 빈 줄은 쪽을 못 만든다. 구역마다 한 번만 센다.
-            let last_draw = crate::section_last_drawing_block(sec);
             // #544 — 글 앞 · 글 뒤 표의 자리. place_doc · block_pages 와 같은 판정(LOCKSTEP).
             let floats = SectionFloatTables::of(sec);
             // 문단 기준 위아래 표의 시각적 흐름 순서(place_doc · block_pages 와 같은 판정, LOCKSTEP).
             let flow_plan = SectionFlowPlan::of(sec);
-            let last_draw_flow = last_draw.map(|last| flow_plan.flow_pos(last));
+            let after_blank = AfterBlank::of(sec, &flow_plan, &brk);
+            let mut behind_table = false; // the last block laid out is a table that ends above the page end
             let mut anchor_origin: Option<AnchorOrigin> = None;
             // #647 — 한 호스트 줄에 나란히 놓이는 표(place_doc · block_pages 와 같은 판정).
             let mut line_tables = LineTables::of(&sec.blocks, body_w, doc, fonts);
@@ -926,7 +925,7 @@ impl LayoutEngine for NaiveLayout {
             // 「다음 문단과 함께」 묶음이 남은 자리에 안 들어가면 묶음째 다음 쪽으로(place_doc · block_pages 와 같은 판정).
             let keep = KeepWithNext::of(sec, doc, fonts, body_w, &floats, &flow_plan, &brk);
 
-            for (flow_pos, &blk_idx) in flow_plan.order().iter().enumerate() {
+            for &blk_idx in flow_plan.order() {
                 let block = &sec.blocks[blk_idx];
                 if keep.moves(blk_idx, vert, body_h) {
                     break_page(
@@ -985,6 +984,7 @@ impl LayoutEngine for NaiveLayout {
                         let mut anchor_page = band_page;
                         let mut anchor_para_top = band_top;
                         let first_line_pushed = band.is_some_and(|plan| plan.pushes_line(0));
+                        let blank = after_blank[blk_idx].only(std::mem::take(&mut behind_table));
                         let n_lines = lines.len();
                         let mut last_line_leading = 0.0f64;
                         for (li, ls) in lines.into_iter().enumerate() {
@@ -1007,12 +1007,7 @@ impl LayoutEngine for NaiveLayout {
                             if !hide
                                 && vert + ls.vert_size > body_h
                                 && vert > 0.0
-                                && line_forces_break(
-                                    &ls,
-                                    vert,
-                                    body_h,
-                                    last_draw_flow.is_some_and(|last| flow_pos > last),
-                                )
+                                && line_forces_break(&ls, vert, body_h, blank)
                             {
                                 break_page(
                                     &mut pages,
@@ -1292,6 +1287,7 @@ impl LayoutEngine for NaiveLayout {
                         }
                         let table_bottom_page = pages.len() - 1;
                         let table_bottom = vert;
+                        behind_table = AfterBlank::is_behind(table_bottom, body_h);
                         if let Some(host) = flow_plan.inline_host(blk_idx) {
                             AnchorOrigin::record_inline_table(
                                 &mut anchor_origin,
@@ -4668,18 +4664,79 @@ pub(crate) fn is_empty_paragraph(p: &Paragraph) -> bool {
         })
 }
 
-pub(crate) fn line_forces_break(ls: &LineSeg, vert: f64, body_h: f64, trailing: bool) -> bool {
+pub(crate) fn line_forces_break(ls: &LineSeg, vert: f64, body_h: f64, next: AfterBlank) -> bool {
     // 그리는 줄은 언제나 끊는다 — 어딘가에는 그려져야 한다.
     if ls.horz_size > 0.0 {
         return true;
     }
-    // 이슈 314 — 마지막으로 그리는 블록 **뒤**의 빈 줄. 쪽을 만들어 봐야 그 쪽은 빈다.
-    if trailing {
-        return false;
+    match next {
+        // 이슈 314 — 마지막으로 그리는 블록 **뒤**의 빈 줄. 쪽을 만들어 봐야 그 쪽은 빈다.
+        AfterBlank::Nothing => false,
+        // 이슈 302 — 이미 넘친 쪽에 도착한 빈 줄만 흡수한다. 여유가 남은 쪽에서는 끊어야
+        // 캐럿이 그 줄에 앉는다.
+        AfterBlank::NewPage => vert < body_h,
+        // The page it opens is not blank — the next block draws there, one line lower, as Hangul has it.
+        AfterBlank::Ink => true,
     }
-    // 이슈 302 — 이미 넘친 쪽에 도착한 빈 줄만 흡수한다. 여유가 남은 쪽에서는 끊어야
-    // 캐럿이 그 줄에 앉는다.
-    vert < body_h
+}
+
+/// What follows a blank line that does not fit its page, before anything else is drawn — whether the page it would
+/// open stays blank ([`line_forces_break`]).
+///
+/// Evidence, the stored lines of 312 HWPX files (one-column sections): of the empty paragraphs that come when the page
+/// is already full and are not followed by a page break, 20 of 22 are the first line of the next page. (In sections that
+/// hide empty lines all 22 stay — [`EmptyLineHider`] decides first.)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum AfterBlank {
+    /// Nothing more is drawn in the section (#314).
+    Nothing,
+    /// A forced page break — or not known: a blank line inside a paragraph that draws, a caption (#302).
+    NewPage,
+    /// A block that draws, on the page the line stands on.
+    Ink,
+}
+
+impl AfterBlank {
+    /// The line goes over only from right behind a table that ends above the page's end (`behind_table`,
+    /// [`Self::is_behind`]): then what filled the page is the table's own margin and line spacing. Behind anything
+    /// else — more empty lines, a table that runs to the end or past it — it is as likely this engine measuring
+    /// something taller than Hangul did, and the page keeps the line as before.
+    pub(crate) fn only(self, behind_table: bool) -> Self {
+        match self {
+            Self::Ink if !behind_table => Self::NewPage,
+            next => next,
+        }
+    }
+
+    /// Whether a table that ends at `bottom` ends above the end of its page. One shortened to the page's foot
+    /// ([`page_end_last_row_height`]) ends exactly there, so it does not.
+    pub(crate) fn is_behind(bottom: f64, body_h: f64) -> bool {
+        bottom < body_h - 0.5
+    }
+
+    /// Per block of `sec`. `forced` = [`section_page_breaks`]. The three walks ask this one place (LOCKSTEP).
+    pub(crate) fn of(sec: &Section, plan: &SectionFlowPlan, forced: &[bool]) -> Vec<Self> {
+        // 이슈 314 — 이 뒤의 빈 줄은 쪽을 못 만든다.
+        let last = section_last_drawing_block(sec).map(|block| plan.flow_pos(block));
+        let mut out = vec![Self::NewPage; sec.blocks.len()];
+        let mut next = Self::NewPage;
+        for (pos, &i) in plan.order().iter().enumerate().rev() {
+            let block = &sec.blocks[i];
+            let draws = block_draws_something(block);
+            if last.is_some_and(|last| pos > last) {
+                out[i] = Self::Nothing;
+            } else if !draws {
+                out[i] = next;
+            }
+            // A table over the text takes no room in the flow, so it says nothing about the page.
+            if forced[i] {
+                next = Self::NewPage;
+            } else if draws && !matches!(block, Block::Table(t) if table_floats_over_text(t)) {
+                next = Self::Ink;
+            }
+        }
+        out
+    }
 }
 
 /// The line space a 글자처럼 취급 도형 takes: its box (`<hp:sz>`) plus its outer margins — `(advance,

@@ -593,8 +593,6 @@ pub fn place_doc(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDo
         let section_first_page = pages.len() - 1;
         // "쪽 나누기 앞에서" — NaiveLayout/block_pages 와 공유하는 단일 판정(이슈 080, LOCKSTEP).
         let brk = crate::section_page_breaks(sec, doc);
-        // 이슈 314 — 이 뒤의 빈 줄은 쪽을 못 만든다. 구역마다 한 번만 센다.
-        let last_draw = crate::section_last_drawing_block(sec);
         let mut vert = 0.0f64; // page-relative vertical cursor (within the body box)
                                // 이슈 307 — 마지막으로 **뭔가 그린** 쪽. 강제 개쪽은 이 쪽에서만 실행된다.
         let mut last_drawn = NOTHING_DRAWN;
@@ -604,7 +602,8 @@ pub fn place_doc(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDo
         let floats = crate::SectionFloatTables::of(sec);
         // 문단 기준 위아래 표의 시각적 흐름 순서(NaiveLayout · block_pages 와 같은 판정, LOCKSTEP).
         let flow_plan = crate::SectionFlowPlan::of(sec);
-        let last_draw_flow = last_draw.map(|last| flow_plan.flow_pos(last));
+        let after_blank = crate::AfterBlank::of(sec, &flow_plan, &brk);
+        let mut behind_table = false; // the last block laid out is a table that ends above the page end
         let mut anchor_origin: Option<crate::AnchorOrigin> = None;
         // #647 — 한 호스트 줄에 나란히 놓이는 표(NaiveLayout · block_pages 와 같은 판정).
         let mut line_tables = crate::LineTables::of(&sec.blocks, body_w, doc, fonts);
@@ -615,7 +614,7 @@ pub fn place_doc(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDo
         // 「다음 문단과 함께」 묶음(세 걸음이 같은 판정, LOCKSTEP).
         let keep = crate::KeepWithNext::of(sec, doc, fonts, body_w, &floats, &flow_plan, &brk);
 
-        for (flow_pos, &blk_idx) in flow_plan.order().iter().enumerate() {
+        for &blk_idx in flow_plan.order() {
             let block = &sec.blocks[blk_idx];
             if keep.moves(blk_idx, vert, body_h) {
                 new_page(&mut pages, page);
@@ -644,6 +643,7 @@ pub fn place_doc(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDo
                     }
                     let bstart_page = pages.len() - 1;
                     let bstart_y = mt + vert;
+                    let blank = after_blank[blk_idx].only(std::mem::take(&mut behind_table));
                     let placed_para = place_paragraph(
                         p,
                         doc,
@@ -658,7 +658,7 @@ pub fn place_doc(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDo
                         sec_idx,
                         blk_idx,
                         &mut last_drawn,
-                        last_draw_flow.is_some_and(|last| flow_pos > last),
+                        blank,
                         true,
                         &mut hider,
                     );
@@ -885,6 +885,7 @@ pub fn place_doc(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDo
                         );
                     }
                     let end_page = pages.len() - 1;
+                    behind_table = crate::AfterBlank::is_behind(vert, body_h);
                     if let Some(host) = flow_plan.inline_host(blk_idx) {
                         let first_frag_page = (entry.0..=end_page)
                             .find(|&p| {
@@ -1429,8 +1430,6 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
         let mut sec_pages: Vec<Vec<usize>> = vec![Vec::new(); sec.blocks.len()];
         // "쪽 나누기 앞에서" — NaiveLayout/place_doc 와 공유하는 단일 판정(이슈 080, LOCKSTEP).
         let brk = crate::section_page_breaks(sec, doc);
-        // 이슈 314 — 이 뒤의 빈 줄은 쪽을 못 만든다. 구역마다 한 번만 센다.
-        let last_draw = crate::section_last_drawing_block(sec);
         // 이슈 307 — 마지막으로 **뭔가 그린** 쪽. 강제 개쪽은 이 쪽에서만 실행된다.
         let mut last_drawn = NOTHING_DRAWN;
         // #544 — 글 앞 · 글 뒤 표의 자리(NaiveLayout · place_doc 과 같은 판정). 호스트가 뒤에 오는 표(HWPX
@@ -1438,7 +1437,8 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
         let floats = crate::SectionFloatTables::of(sec);
         let mut float_page: Vec<Option<usize>> = vec![None; sec.blocks.len()];
         let flow_plan = crate::SectionFlowPlan::of(sec);
-        let last_draw_flow = last_draw.map(|last| flow_plan.flow_pos(last));
+        let after_blank = crate::AfterBlank::of(sec, &flow_plan, &brk);
+        let mut behind_table = false; // the last block laid out is a table that ends above the page end
         let mut anchor_origin: Option<crate::AnchorOrigin> = None;
         // #647 — 한 호스트 줄에 나란히 놓이는 표(NaiveLayout · place_doc 과 같은 판정).
         let mut line_tables = crate::LineTables::of(&sec.blocks, body_w, doc, fonts);
@@ -1446,7 +1446,7 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
         let mut hider = crate::EmptyLineHider::of(sec);
         // 「다음 문단과 함께」 묶음(세 걸음이 같은 판정, LOCKSTEP).
         let keep = crate::KeepWithNext::of(sec, doc, fonts, body_w, &floats, &flow_plan, &brk);
-        for (flow_pos, &blk_idx) in flow_plan.order().iter().enumerate() {
+        for &blk_idx in flow_plan.order() {
             let block = &sec.blocks[blk_idx];
             if keep.moves(blk_idx, vert, body_h) {
                 page_idx += 1;
@@ -1484,6 +1484,7 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
                     // 문단 위가 놓인 쪽(place_paragraph 의 `para_anchor` 와 같은 규칙) — 떠 있는 표의 쪽.
                     let mut anchor_page = band_page;
                     let mut anchor_para_top = band_top;
+                    let blank = after_blank[blk_idx].only(std::mem::take(&mut behind_table));
                     let first_line_pushed = band.is_some_and(|plan| plan.pushes_line(0));
                     let mut last_line_leading = 0.0f64;
                     for (li, ls) in lines.iter().enumerate() {
@@ -1506,12 +1507,7 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
                         if !hide
                             && vert + ls.vert_size > body_h
                             && vert > 0.0
-                            && line_forces_break(
-                                ls,
-                                vert,
-                                body_h,
-                                last_draw_flow.is_some_and(|last| flow_pos > last),
-                            )
+                            && line_forces_break(ls, vert, body_h, blank)
                         {
                             page_idx += 1;
                             vert = 0.0;
@@ -1735,6 +1731,7 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
                             &mut vert,
                         );
                     }
+                    behind_table = crate::AfterBlank::is_behind(vert, body_h);
                     if let Some(host) = flow_plan.inline_host(blk_idx) {
                         crate::AnchorOrigin::record_inline_table(
                             &mut anchor_origin,
@@ -2249,8 +2246,8 @@ fn place_paragraph(
     block: usize,
     // 이슈 307 — 마지막으로 **뭔가 그린** 쪽. 여기서 폭이 있는 줄을 놓을 때만 갱신한다.
     last_drawn: &mut usize,
-    // 이슈 314 — 이 문단이 구역의 「마지막으로 그리는 블록」보다 뒤에 있는가.
-    trailing: bool,
+    // 이슈 302 · 314 — 이 문단의 빈 줄 뒤에 무엇이 오는가(그 줄이 여는 쪽이 비는가).
+    after_blank: crate::AfterBlank,
     // #542 — 떠 있는 「자리 차지」 도형의 띠를 적용하는가. 본문 흐름만 그렇다: 캡션 · 머리말 경로의 줄
     // 걸음(flow_caption_naive · advance_caption_block_pages …)은 띠를 모르므로 LOCKSTEP 을 위해 끈다.
     float_band: bool,
@@ -2301,7 +2298,7 @@ fn place_paragraph(
         if !hide
             && *vert + ls.vert_size > body_h
             && *vert > 0.0
-            && line_forces_break(ls, *vert, body_h, trailing)
+            && line_forces_break(ls, *vert, body_h, after_blank)
         {
             new_page(pages, page);
             *vert = 0.0;
@@ -2659,7 +2656,7 @@ fn place_caption(
                     section,
                     block,
                     &mut ignored,
-                    false,
+                    crate::AfterBlank::NewPage,
                     false,
                     &mut crate::EmptyLineHider::off(),
                 );
@@ -6233,7 +6230,7 @@ fn place_deco_blocks(
                     0,
                     bi,
                     &mut ignored,
-                    false,
+                    crate::AfterBlank::NewPage,
                     false,
                     &mut crate::EmptyLineHider::off(),
                 );
@@ -8699,6 +8696,82 @@ mod tests {
         let tops = top_level_table_tops(&doc);
         assert_eq!((tops[0].0, tops[1].0), (283.0, 283.0));
         pages(&doc);
+    }
+
+    /// An empty paragraph that comes when the page is already full — a table's bottom margin and line spacing took the
+    /// rest — is the first line of the next page when text follows it. When only a page break or nothing follows, it
+    /// stays: the page it opened would be blank.
+    #[test]
+    fn an_empty_paragraph_after_a_full_page_goes_to_the_next_page_with_its_text() {
+        use crate::LayoutEngine;
+        let full = |below: i32| {
+            let mut t = fixed_height_table(1, 9_000, false);
+            t.outer_margin_bottom = below;
+            Block::Table(t)
+        };
+        let blank = || Block::Paragraph(para(""));
+        let text = |breaks: bool| {
+            let mut p = para("가");
+            p.page_break_before = breaks;
+            Block::Paragraph(p)
+        };
+        let lay = |blocks: Vec<Block>| {
+            let doc = doc_with_page(blocks, 10_000);
+            let placed = place_doc(&doc, &ApproxFontMetrics);
+            let naive = crate::NaiveLayout.layout(&doc, &ApproxFontMetrics).unwrap();
+            let walked = block_pages(&doc, &ApproxFontMetrics)[0]
+                .iter()
+                .max()
+                .unwrap()
+                + 1;
+            assert_eq!(
+                (placed.pages.len(), placed.pages.len()),
+                (naive.pages.len(), walked)
+            );
+            let last = placed.pages.last().unwrap();
+            let y = last.glyphs.last().map(|g| g.baseline);
+            (placed.pages.len(), y)
+        };
+        let line = layout_paragraph(&para("가"), &doc_with(vec![]), 40_000.0, &ApproxFontMetrics)
+            .remove(0);
+        let ratio = line_spacing_ratio(&para(""), &doc_with(vec![]));
+        let blank_line = crate::line_advance(&line, ratio);
+        // The margin ends past the page, exactly at its end, or leaves too little for the line.
+        for below in [1_500, 1_000, 500] {
+            let got = lay(vec![full(below), blank(), text(false)]);
+            assert_eq!(got, (2, Some(blank_line + line.baseline)), "margin {below}");
+            let two = lay(vec![full(below), blank(), blank(), text(false)]);
+            assert_eq!(
+                two,
+                (2, Some(2.0 * blank_line + line.baseline)),
+                "margin {below}"
+            );
+        }
+        assert_eq!(
+            lay(vec![full(1_500), blank(), text(true)]),
+            (2, Some(line.baseline))
+        );
+        for below in [1_500, 500] {
+            assert_eq!(
+                lay(vec![full(below), blank(), blank()]).0,
+                1,
+                "margin {below}"
+            );
+        }
+        // A table that itself runs to the end of the page or past it: the page keeps the line.
+        for height in [10_000, 10_400] {
+            let taller = Block::Table(fixed_height_table(1, height, false));
+            assert_eq!(
+                lay(vec![taller, blank(), text(false)]),
+                (2, Some(line.baseline)),
+                "{height} tall"
+            );
+        }
+        // Nor does a second empty line go over when the first one still fitted: 9,000 + 1,600 > 10,000.
+        assert_eq!(
+            lay(vec![full(0), blank(), blank(), text(false)]),
+            (2, Some(line.baseline))
+        );
     }
 
     /// #613 검수 — HWPX 칸 안 표 호스트 문단(`[표, 호스트]` 순서, HWPX 출처)의 꼴.
