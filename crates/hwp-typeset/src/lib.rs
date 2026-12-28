@@ -1154,9 +1154,17 @@ impl LayoutEngine for NaiveLayout {
                         });
                         let entry = (entry_page, vert);
                         let body_w = line_tables.width(blk_idx, body_w);
-                        if vert > 0.0 {
-                            vert += t.outer_margin_top.max(0) as f64;
-                        }
+                        vert += block_table_top_margin(
+                            &line_tables,
+                            &sec.blocks,
+                            blk_idx,
+                            t,
+                            vert,
+                            body_w,
+                            body_h,
+                            doc,
+                            fonts,
+                        );
                         let mut rows = table_page_flow_row_heights(t, body_w, body_h, doc, fonts);
                         let caption_metrics = table_caption_metrics(t, body_w, doc, fonts);
                         if let Some((_, caption_height)) = caption_metrics {
@@ -1727,6 +1735,47 @@ fn flow_caption_columns_naive(
     flow.add(-caption_trailing_leading(caption, doc, fonts, width));
 }
 
+/// The outer top margin table `t` takes when the flow stands at `vert`, `height` being the table's own height.
+///
+/// Below the top of the page every table keeps it. At the top a 글자처럼 취급 table keeps it as well: it is a
+/// character of its paragraph's line, and Hangul's line box is `표 높이 + 바깥 위 · 아래 여백` ([`Table::in_host_line`]).
+/// Not when the table would then not fit the page it fits without — it would be cut, or moved off an empty page.
+///
+/// ⚠️ Not done: a table that moves to a new page by itself, sections with columns, and `.hwp` (its lift does not say
+/// which tables stand in a line).
+fn table_top_margin(t: &Table, in_host_line: bool, vert: f64, height: f64, body_h: f64) -> f64 {
+    let margin = t.outer_margin_top.max(0) as f64;
+    if vert > 0.0 || (in_host_line && margin + height <= body_h) {
+        margin
+    } else {
+        0.0
+    }
+}
+
+/// [`table_top_margin`] of the table drawn for `blocks[i]` (`t`: the inner one of a frame), measured with its caption.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn block_table_top_margin(
+    line_tables: &LineTables,
+    blocks: &[Block],
+    i: usize,
+    t: &Table,
+    vert: f64,
+    body_w: f64,
+    body_h: f64,
+    doc: &SemanticDoc,
+    fonts: &dyn FontMetricsProvider,
+) -> f64 {
+    let in_host_line = matches!(&blocks[i], Block::Table(outer) if outer.in_host_line)
+        && !line_tables.beside_one_that_went_over(i);
+    if vert > 0.0 || !in_host_line || t.outer_margin_top <= 0 {
+        return table_top_margin(t, false, vert, 0.0, body_h);
+    }
+    let rows = table_page_flow_row_heights(t, body_w, body_h, doc, fonts);
+    let caption = table_caption_metrics(t, body_w, doc, fonts).map_or(0.0, |(_, height)| height)
+        + t.caption.as_ref().map_or(0, |c| c.spacing).max(0) as f64;
+    table_top_margin(t, true, vert, rows.iter().sum::<f64>() + caption, body_h)
+}
+
 /// Vertical cell padding (HWPUNIT) — HWP's default top+bottom cell insets (~141 HWPUNIT ≈ 0.49 mm each
 /// = ~280 total), measured from rhwp's parsed cell geometry (277.8 on benchmark1 / 281.4 on benchmark).
 /// Was 600 (≈2.15× too high), which over-reserved every table row; safe to correct now that the gate's
@@ -2257,6 +2306,9 @@ pub(crate) struct LineTable {
 struct LineGroup {
     page: usize,
     top: f64,
+    /// The line's first table went over to this page by itself and stands at its very top, without its margin
+    /// ([`table_top_margin`]): the ones beside it do too.
+    went_over: bool,
     end: f64,
 }
 
@@ -2405,6 +2457,11 @@ impl LineTables {
         }
     }
 
+    /// Whether `begin` put `blk` beside a table that went over to this page by itself ([`LineGroup::went_over`]).
+    fn beside_one_that_went_over(&self, blk: usize) -> bool {
+        self.joined == Some(blk) && self.group.is_some_and(|g| g.went_over)
+    }
+
     pub(crate) fn slot(&self, blk: usize) -> Option<LineTable> {
         self.slots.get(blk).copied().flatten()
     }
@@ -2436,12 +2493,10 @@ impl LineTables {
         }
         match self.group {
             Some(g) if g.page == page => {
-                let top = if g.top > 0.0 {
-                    g.top + t.outer_margin_top.max(0) as f64
-                } else {
-                    g.top
-                };
-                if top + rows(s.width) <= body_h {
+                let rows = rows(s.width);
+                let in_line = t.in_host_line && !g.went_over;
+                let top = g.top + table_top_margin(t, in_line, g.top, rows, body_h);
+                if top + rows <= body_h {
                     self.joined = Some(blk);
                     g.top
                 } else {
@@ -2487,6 +2542,7 @@ impl LineTables {
             self.group = top.map(|top| LineGroup {
                 page,
                 top,
+                went_over: page != entry.0,
                 end: bottom,
             });
         } else if let Some(g) = self.group.as_mut() {

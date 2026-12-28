@@ -796,11 +796,19 @@ pub fn place_doc(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDo
                     let entry = (entry_page, vert);
                     let body_w = line_tables.width(blk_idx, body_w);
                     let ml = ml + line_tables.x(blk_idx);
-                    // Outer top margin (바깥 여백): the gap HWP keeps above the table, but only when it
-                    // isn't the first block on the page (mirrors paragraph space_before).
-                    if vert > 0.0 {
-                        vert += t.outer_margin_top.max(0) as f64;
-                    }
+                    // Outer top margin (바깥 여백): the gap HWP keeps above the table — at the top of a page
+                    // only above one that stands in its paragraph's line.
+                    vert += crate::block_table_top_margin(
+                        &line_tables,
+                        &sec.blocks,
+                        blk_idx,
+                        t,
+                        vert,
+                        body_w,
+                        body_h,
+                        doc,
+                        fonts,
+                    );
                     let rows = crate::table_row_heights(t, body_w, doc, fonts);
                     if let Some((_, caption_height)) =
                         crate::table_caption_metrics(t, body_w, doc, fonts)
@@ -1616,9 +1624,17 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
                     });
                     let entry = (page_idx, vert);
                     let body_w = line_tables.width(blk_idx, body_w);
-                    if vert > 0.0 {
-                        vert += t.outer_margin_top.max(0) as f64;
-                    }
+                    vert += crate::block_table_top_margin(
+                        &line_tables,
+                        &sec.blocks,
+                        blk_idx,
+                        t,
+                        vert,
+                        body_w,
+                        body_h,
+                        doc,
+                        fonts,
+                    );
                     // Row-level split accounting, matching place_doc/place_table: a row that doesn't fit
                     // the remaining body flows to the next page. Record the page where the FIRST row
                     // lands as the table's start page (outline/page-nav only needs the start).
@@ -8623,6 +8639,66 @@ mod tests {
                 + 1;
             assert_eq!((placed, placed), (naive, walked), "page height {height}");
         }
+    }
+
+    /// A 글자처럼 취급 table at the top of a page stands its outer top margin below it, as Hangul's line box holds the
+    /// margin; one that is not in a line starts at the top. A table that fits the page only without the margin
+    /// goes without: no walk opens another page for it.
+    #[test]
+    fn a_table_in_its_paragraphs_line_keeps_its_top_margin_at_the_top_of_a_page() {
+        use crate::LayoutEngine;
+        let table = |in_line: bool, height: i32| {
+            let mut t = fixed_height_table(1, height, false);
+            t.outer_margin_top = 283;
+            t.outer_margin_bottom = 283;
+            t.in_host_line = in_line;
+            t
+        };
+        let doc_of = |t: Table| {
+            let host = Block::Paragraph(hwpx_host_anchor(vec![]));
+            doc_with_page(vec![Block::Table(t), host], 20_000)
+        };
+        let pages = |doc: &SemanticDoc| {
+            let placed = place_doc(doc, &ApproxFontMetrics).pages.len();
+            let naive = crate::NaiveLayout
+                .layout(doc, &ApproxFontMetrics)
+                .unwrap()
+                .pages
+                .len();
+            let walked = block_pages(doc, &ApproxFontMetrics)[0]
+                .iter()
+                .max()
+                .unwrap()
+                + 1;
+            assert_eq!((placed, placed), (naive, walked));
+            placed
+        };
+        for (in_line, height, top) in [
+            (true, 3_000, 283.0),
+            (false, 3_000, 0.0),
+            (true, 19_717, 283.0), // just fits with the margin
+            (true, 19_800, 0.0),   // fits only without it
+            (true, 20_000, 0.0),
+            (true, 26_000, 0.0),
+        ] {
+            let doc = doc_of(table(in_line, height));
+            assert_eq!(
+                top_level_table_tops(&doc)[0].0,
+                top,
+                "in line {in_line}, {height} tall"
+            );
+            assert_eq!(pages(&doc), 1, "in line {in_line}, {height} tall");
+        }
+        // Side by side at the top of a page: both stand below their margins.
+        let mut left = table(true, 3_000);
+        left.col_widths = vec![9_000];
+        let mut right = left.clone();
+        right.shares_host_line = true;
+        let host = Block::Paragraph(hwpx_host_anchor(vec![]));
+        let doc = doc_with_page(vec![Block::Table(left), Block::Table(right), host], 20_000);
+        let tops = top_level_table_tops(&doc);
+        assert_eq!((tops[0].0, tops[1].0), (283.0, 283.0));
+        pages(&doc);
     }
 
     /// #613 검수 — HWPX 칸 안 표 호스트 문단(`[표, 호스트]` 순서, HWPX 출처)의 꼴.
