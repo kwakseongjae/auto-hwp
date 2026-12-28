@@ -38,6 +38,12 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ## [Unreleased]
 
+### 고침 (Fixed)
+
+- **열 너비를 끌어도 표의 폭이 남는다.** `SetTableColWidths` 가 받는 비율(편집기는 합이 약 1,000 인 수를 보낸다)이 그대로 열의 폭으로 저장돼, 저장한 HWPX 를 한글에서 열면 표가 3.5 mm 로 보였다. 화면은 표를 본문 폭으로 늘려 그려서 드러나지 않았다. 이제 표가 가진
+  폭(없으면 본문 폭)을 비율대로 나눈다. **0.0.36 까지의 판으로 열 너비를 바꿔 저장한 파일은 표의 폭이 이미 줄어 있다** — 그 파일은 한글에서 표 폭을 다시 정한다. / Resizing a column keeps the width of the table. The ratios were saved as the widths themselves, so the table opened 3.5 mm
+  wide in Hangul; files saved that way before keep the narrow table.
+
 ## [0.0.36] — 2026-12-28
 
 4패키지(`@auto-hwp/engine` · `editor-core` · `ai-protocol` · `react`) lockstep. `.hwp` 를 HWPX 로 바꿀 때 도형 · 표의 성질 · 셀 배경 그림 · 확인란이 남는다. 확인란은 화면에 그리고 눌러서 켠다. `.hwpx` 를 여는 화면과 PDF 도

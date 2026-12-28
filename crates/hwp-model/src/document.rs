@@ -1824,6 +1824,31 @@ impl Table {
         extent.max(0) as f64 + pad
     }
 
+    /// The width of the table itself (HWPUNIT): its widest row by the widths the cells were stored with, else its columns
+    /// together. `None` = not known (a table made without widths) — it takes the room it is given.
+    pub fn own_width(&self) -> Option<HwpUnit> {
+        let mut rows = vec![0i64; self.rows];
+        let stored = !self.geometry_edited
+            && self.cells.iter().filter(|c| c.active).all(|c| {
+                let width = c.width.unwrap_or(0);
+                let end = (c.row + c.row_span.max(1)).min(self.rows);
+                for row in rows.iter_mut().take(end).skip(c.row) {
+                    *row += i64::from(width);
+                }
+                width > 0
+            });
+        let widest = rows.into_iter().max().filter(|&w| stored && w > 0);
+        let columns = || {
+            (self.cols > 0
+                && self.col_widths.len() == self.cols
+                && self.col_widths.iter().all(|&w| w > 0))
+            .then(|| self.col_widths.iter().map(|&w| i64::from(w)).sum())
+        };
+        widest
+            .or_else(columns)
+            .and_then(|w| HwpUnit::try_from(w).ok())
+    }
+
     /// If this is a 1×1 "frame wrapper" whose single active cell holds exactly ONE multi-row nested table
     /// (plus only empty paragraphs), return that inner table. This is what actually gets RENDERED and
     /// EDITED (e.g. the 자가진단표 = a 17×3 grid wrapped in a 1×1). The render unwrap (hwp_typeset) AND the
