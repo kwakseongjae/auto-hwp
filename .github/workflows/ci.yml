@@ -44,11 +44,14 @@ jobs:
 
   build-test:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v6
         with:
           submodules: recursive   # external/rhwp is an optional path-dep; needed for cargo resolve
+      # 버전 자리가 어긋난 채 합치면 e2e · 발행 · 데모 배포가 모두 멈춘다. 빌드보다 먼저 본다
+      - name: release pins agree
+        run: node scripts/check-release-pins.mjs && node --test scripts/tests/release-pins.test.mjs
       - name: Install Tauri Linux prerequisites
         run: |
           sudo apt-get update
