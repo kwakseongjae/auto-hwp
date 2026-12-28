@@ -15,11 +15,7 @@ use serde_json::{json, Value};
 const KNOWN_GAPS: &[(&str, &str)] = &[
     ("InsertChartAt", "a new chart is drawn but not written"),
     ("MoveBlock", "#413"),
-    // Smaller ones: everything is in the file, a line sits elsewhere.
-    (
-        "SetTableProps / original table",
-        "the host line's stored spacing counts only once reopened",
-    ),
+    // Smaller: everything is in the file, a line sits elsewhere.
     (
         "ApplyContent",
         "text given no size takes the document's when saved",

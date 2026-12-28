@@ -1,4 +1,4 @@
-import type { BatchApplyOptions, BatchApplyResult, BlockHit, CaretRect, CellAddr, CellBoxItem, CellCaretRect, CellFit, CellHit, CellTextHit, DocProfile, HwpxExportOptions, PageUsage, UndoStats, FindMatch, FindOptions, FindReplaceOptions, HitResult, ImageBox, Intent, NormalizeReport, OpenResult, Outcome, OutlineItem, PageGeom, ParagraphShape, ProposalV1, ReplaceResult, RunSpec, TableBox, TableGrid } from "./types";
+import type { BatchApplyOptions, BatchApplyResult, BlockHit, CaretRect, CellAddr, CellBoxItem, CellCaretRect, CellFit, CellHit, CellTextHit, DocProfile, HwpxExportOptions, PageUsage, UndoStats, FindMatch, FindOptions, FindReplaceOptions, HitResult, ImageBox, Intent, NormalizeReport, OpenResult, Outcome, OutlineItem, PageGeom, ParagraphShape, ProposalV1, ReplaceResult, RunSpec, TableBox, TableGrid, TickBox } from "./types";
 
 /// EngineAdapter — the backend seam (SDK-LAYERS L1↔L2). It abstracts the ACTUAL surface a backend
 /// exposes (open / page SVG / hit-test·tableAt / applyIntent / undo·redo / export) so the SAME
@@ -157,6 +157,10 @@ export interface EngineAdapter {
    *  impls: `WasmAdapter` via the engine `cellTextHit` binding (placed cache + injected fonts);
    *  `TauriAdapter` via the `HitTestCell` Intent (the general apply_intent_json command). */
   hitTestCellText?(page: number, x: number, y: number): Promise<CellTextHit | null>;
+
+  /** OPTIONAL — the tick box (확인란 글머리표) under a PAGE-LOCAL px click, or `null`. Its mark is no text, so the
+   *  text hits answer the caret after it. Without it a click never turns a box on (`EditController.toggleTickBoxAt`). */
+  tickBoxAt?(page: number, x: number, y: number): Promise<TickBox | null>;
 
   /** OPTIONAL — CELL-ADDRESSED caret, geometry half (issue 053). The caret rect at char `offset` of the
    *  `para`-th editor paragraph of cell `(row, col)` of the table block at `(section, block)` — own-render

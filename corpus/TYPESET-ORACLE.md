@@ -48,7 +48,7 @@
 
 ## 문서별 점수
 
-| 파일 | 수집 | 판정 | 우리쪽 | 한컴쪽 | 본문 줄정확% | 셀 줄정확% | 태그 |
+| 파일 | 수집 | 판정 | 우리쪽 | rhwp쪽 | 본문 줄정확% | 셀 줄정확% | 태그 |
 |---|---|---|---:|---:|---:|---:|---|
 | `benchmarks/benchmark.hwp` | benchmark | 일치 | 8 | 8 | 98.9 | 100 | nested_table |
 | `benchmarks/benchmark1.hwp` | benchmark | 일치 | 18 | 18 | 99.2 | 99.8 | nested_table, multipage_table |

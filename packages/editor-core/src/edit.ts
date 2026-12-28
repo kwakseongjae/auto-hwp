@@ -1,5 +1,6 @@
 import { deleteBlockDetail, describeIntent } from "./describeIntent";
 import { coreMessagesKoKR, type CoreMessages } from "./messages";
+import { intentTargets } from "./editPolicy";
 import { inheritRuns } from "./runs";
 import type { DocSession } from "./session";
 import type { SelectionModel } from "./selection";
@@ -118,6 +119,23 @@ export class EditController {
   }
 
   // ── manual edit commands (issue 027) — each = ONE Intent = ONE undo batch ─────────────────────────
+
+  /** Turn the tick box (확인란 글머리표) under a PAGE-LOCAL px click on or off, as ONE undo batch. `false` = the
+   *  click is not on a box, or the edit policy does not allow this one: the click means what it otherwise means. */
+  async toggleTickBoxAt(page: number, x: number, y: number): Promise<boolean> {
+    const box = await this.session.tickBoxAt(page, x, y);
+    if (!box) return false;
+    const intent: Intent = {
+      intent: "SetParagraphShape",
+      section: box.section,
+      block: box.block,
+      ...(box.path ? { path: box.path, para: box.para } : {}),
+      checked: !box.checked,
+    };
+    if (!intentTargets(intent).every((t) => this.session.canEdit(t))) return false;
+    await this.session.applyBatch([intent]);
+    return true;
+  }
 
   /** 열 너비 (step 1): apply RELATIVE column ratios to a table (INTENT-SCHEMA `SetTableColWidths`). The
    *  px→ratio conversion lives in `units.ts` (single point); the UI passes the already-derived `widths`. */

@@ -404,6 +404,23 @@ export interface ParagraphShapeWords {
   align: 'left' | 'center' | 'right' | 'justify' | 'distribute' | 'distribute_space';
   /** Percent; `null` for the other kinds (fixed, between lines, at least). */
   line_spacing_pct: number | null;
+  /** Whether the paragraph's tick box is on; `null` when it has none. */
+  checked: boolean | null;
+}
+
+/** The tick box (확인란 글머리표, ☐ → ☑) under a click: the address `SetParagraphShape` takes to turn it on or off
+ *  and the mark's own-render px box. `path` + `para` name a paragraph of a table cell; both are `null` in the body. */
+export interface TickBox {
+  section: number;
+  /** The paragraph, or the top-level table that holds it. */
+  block: number;
+  path: CellAddr[] | null;
+  para: number | null;
+  checked: boolean;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
 }
 
 /** One paragraph's shape, as `paragraphShapes` reads it (#715). */
@@ -545,6 +562,9 @@ export class HwpDoc {
    *  own-render px, or `null` off any cell text (018). Geometry = the cached own-render placement (the
    *  same the visible SVG drew), so it answers on binary .hwp too and never drifts from the screen. */
   cellTextHit(page: number, x: number, y: number): CellTextHit | null;
+  /** The tick box (확인란 글머리표) under (x,y) in own-render px, or `null` (018). `SetParagraphShape` with its
+   *  address and `checked` turns it on or off. */
+  tickBoxAt(page: number, x: number, y: number): TickBox | null;
   /** Cell-addressed caret, geometry half (issue 053): the caret rect at char `offset` of the `para`-th
    *  editor paragraph of cell `(row, col)` of the table block at `(section, block)` — own-render px +
    *  the OWNING page, or `null` when the address doesn't resolve (018). A PAST-END `offset` CLAMPS to

@@ -36,7 +36,7 @@ const STRUCTURAL: &[(&str, &str)] = &[
     ("TableDeleteCols", "DESTRUCTIVE. Explicit request only. Delete count columns from the given offset, leave at least one"),
     ("SetTableRowHeights", "one minimum height per row in HWPUNIT, 0 = content-sized"),
     ("SetTableProps", "patch at least one table property. For a nested table, path reaches the parent cell"),
-    ("SetParagraphShape", "patch at least one paragraph property. Line spacing is a positive percentage. For a paragraph in a cell give path and para together"),
+    ("SetParagraphShape", "patch at least one paragraph property. Line spacing is a positive percentage. checked ticks or clears a paragraph's tick box. For a paragraph in a cell give path and para together"),
     ("SetParagraphRuns", "replace a paragraph with styled runs"),
     ("TableMergeCells", "merge an inclusive rectangle of unit cells. Only the top left may contain content"),
     ("TableSplitCell", "split a merged origin into unit cells. Content stays at the top left"),

@@ -314,6 +314,7 @@ fn serialize_from_scratch(doc: &SemanticDoc) -> Result<Vec<u8>> {
         sec.provenance.raw = Some(base_section0.clone());
         sec.dirty.mark();
         bake_stored_line_rows(&mut sec.blocks);
+        drop_stale_line_records(&mut sec.blocks);
         for block in &mut sec.blocks {
             mark_block_dirty(block);
         }
@@ -343,10 +344,16 @@ struct ImageItem {
     media_type: String,
 }
 
-/// Collect the distinct embedded images actually referenced by `Inline::Image` across all sections
-/// and table cells, paired with their `SemanticDoc::bin_data` bytes → the BinData parts to emit +
+/// Collect the distinct embedded images actually referenced by `Inline::Image` or a cell's picture fill across all
+/// sections and table cells, paired with their `SemanticDoc::bin_data` bytes → the BinData parts to emit +
 /// manifest items. Empty for HWPX-in (no `bin_data`) and for the v1 text/table lift.
 fn collect_image_items(doc: &SemanticDoc) -> Vec<ImageItem> {
+    fn shape_images(s: &ShapeRef, used: &mut std::collections::BTreeSet<String>) {
+        if let Some(markup) = &s.markup {
+            used.extend(markup.images.iter().cloned());
+        }
+        s.children.iter().for_each(|c| shape_images(c, used));
+    }
     fn walk(blocks: &[Block], used: &mut std::collections::BTreeSet<String>) {
         for b in blocks {
             match b {
@@ -359,6 +366,10 @@ fn collect_image_items(doc: &SemanticDoc) -> Vec<ImageItem> {
                                 }
                                 // SEAM D: images can live inside a note body — descend it.
                                 Inline::Note(nr) => walk(&nr.body, used),
+                                Inline::Shape(s) => {
+                                    shape_images(s, used);
+                                    s.bodies().into_iter().for_each(|b| walk(b, used));
+                                }
                                 _ => {}
                             }
                         }
@@ -366,6 +377,7 @@ fn collect_image_items(doc: &SemanticDoc) -> Vec<ImageItem> {
                 }
                 Block::Table(t) => {
                     for c in &t.cells {
+                        used.extend(c.fill_image.as_ref().map(|im| im.bin_ref.clone()));
                         walk(&c.blocks, used);
                     }
                     // #543 — 표 캡션 문단도 내보낸다.
@@ -498,6 +510,15 @@ fn mark_block_dirty(block: &mut Block) {
 
 type IdxSet = std::collections::BTreeSet<usize>;
 
+/// The block lists written inside an inline: a note's body, the text boxes of a shape.
+fn inline_bodies(inline: &Inline) -> Vec<&[Block]> {
+    match inline {
+        Inline::Note(note) => vec![&note.body],
+        Inline::Shape(shape) => shape.bodies(),
+        _ => Vec::new(),
+    }
+}
+
 /// Collect the char_shape AND para_shape indices referenced by dirty content (paragraphs + cells).
 fn collect_used_shapes(doc: &SemanticDoc, chars: &mut IdxSet, paras: &mut IdxSet) {
     // Collect EVERY char/para shape in an emitted block tree — cells AND note bodies are always
@@ -511,8 +532,8 @@ fn collect_used_shapes(doc: &SemanticDoc, chars: &mut IdxSet, paras: &mut IdxSet
                     for r in &p.runs {
                         chars.insert(r.char_shape);
                         for inl in &r.content {
-                            if let Inline::Note(nr) = inl {
-                                walk_all(&nr.body, chars, paras);
+                            for body in inline_bodies(inl) {
+                                walk_all(body, chars, paras);
                             }
                         }
                     }
@@ -672,6 +693,31 @@ fn build_synth_plan(
     }
     header = synth::patch_pool(&header, "charProperties", &char_fragments, char_count);
 
+    // 글머리표 — a paragraph shape that is not from this header (a converted .hwp) brings its own definition.
+    let mut bullet_ids: Vec<(Bullet, String)> = synth::parse_bullets(header0)
+        .into_iter()
+        .map(|(id, bullet)| (bullet, id.to_string()))
+        .collect();
+    let mut bullet_fragments = String::new();
+    let mut bullet_count = 0;
+    let mut next_bullet_id = synth::max_pool_id(header0, "bullets") + 1;
+    let mut synthesize_para = |base: &str, id: u64, shape: &ParaShape| {
+        let frag = synth::synthesize_para_pr(base, id, shape);
+        let Some(bullet) = shape.bullet.as_deref().filter(|b| b.mark().is_some()) else {
+            return frag;
+        };
+        let known = bullet_ids.iter().find(|(def, _)| *def == bullet.def);
+        let bullet_id = known.map(|(_, id)| id.clone()).unwrap_or_else(|| {
+            let id = next_bullet_id.to_string();
+            bullet_fragments.push_str(&synth::synthesize_bullet(next_bullet_id, &bullet.def));
+            bullet_ids.push((bullet.def.clone(), id.clone()));
+            bullet_count += 1;
+            next_bullet_id += 1;
+            id
+        });
+        synth::set_para_bullet(&frag, &bullet_id, bullet)
+    };
+
     let mut para_fragments = String::new();
     let mut para_count = 0;
     if let Some(base) = &base_para {
@@ -696,7 +742,7 @@ fn build_synth_plan(
                     .as_deref()
                     .and_then(|id| synth::para_pr_by_id(header0, id))
                     .or_else(|| match doc.para_shapes.get(d.base) {
-                        Some(s) if !s.is_default() => Some(synth::synthesize_para_pr(base, 0, s)),
+                        Some(s) if !s.is_default() => Some(synthesize_para(base, 0, s)),
                         _ => Some(base.clone()),
                     });
                 let Some(base_xml) = base_xml else { continue };
@@ -723,7 +769,7 @@ fn build_synth_plan(
             match doc.para_shapes.get(idx) {
                 Some(s) if s.is_default() => {}
                 Some(shape) => {
-                    let frag = synth::synthesize_para_pr(base, next_id, shape);
+                    let frag = synthesize_para(base, next_id, shape);
                     // Dedup (#003): reuse an existing pool paraPr identical modulo id.
                     if let Some(existing) =
                         synth::existing_equivalent_id(header0, "<hh:paraPr ", "</hh:paraPr>", &frag)
@@ -740,6 +786,7 @@ fn build_synth_plan(
             }
         }
     }
+    header = synth::add_bullets(&header, &bullet_fragments, bullet_count);
     header = synth::patch_pool(&header, "paraProperties", &para_fragments, para_count);
 
     // Cell/table borderFills (F2): clone the table's bordered fill, patch the four real edges
@@ -757,6 +804,8 @@ fn build_synth_plan(
             &template,
             next_bf_id,
             &[Some(DEFAULT_TABLE_EDGE); 4],
+            None,
+            None,
             None,
         );
         let id = match synth::existing_equivalent_id(
@@ -784,8 +833,14 @@ fn build_synth_plan(
         if let Some(base) = base {
             let mut next_id = next_bf_id;
             for (key, spec) in specs {
-                let frag =
-                    synth::synthesize_border_fill_full(&base, next_id, &spec.borders, spec.shade);
+                let frag = synth::synthesize_border_fill_full(
+                    &base,
+                    next_id,
+                    &spec.borders,
+                    spec.diagonal.as_ref(),
+                    spec.shade,
+                    spec.image.as_deref(),
+                );
                 // Dedup (#003): reuse an existing pool borderFill identical modulo id.
                 if let Some(existing) = synth::existing_equivalent_id(
                     header0,
@@ -811,22 +866,31 @@ fn build_synth_plan(
     plan
 }
 
-/// A distinct borderFill the emitted content needs: real per-edge borders + optional background.
+/// A distinct borderFill the emitted content needs: real per-edge borders + optional diagonal, background and picture.
 #[derive(Clone)]
 struct BfSpec {
     borders: [Option<CellEdge>; 4],
+    diagonal: Option<CellDiagonal>,
     shade: Option<Color>,
+    /// The `<hc:imgBrush>` of a cell filled with a picture ([`Cell::fill_image`]).
+    image: Option<String>,
 }
 
-/// The spec for a cell/table's border+fill combination, or `None` when it carries neither
+/// The spec for a cell/table's border+diagonal+fill combination, or `None` when it carries none of them
 /// (→ the emitter references the document's default table borderFill, the pre-F2 behavior).
-fn bf_spec(borders: &[Option<CellEdge>; 4], shade: Option<Color>) -> Option<BfSpec> {
-    if borders.iter().all(Option::is_none) && shade.is_none() {
+fn bf_spec(
+    borders: &[Option<CellEdge>; 4],
+    diagonal: Option<CellDiagonal>,
+    shade: Option<Color>,
+) -> Option<BfSpec> {
+    if borders.iter().all(Option::is_none) && diagonal.is_none() && shade.is_none() {
         return None;
     }
     Some(BfSpec {
         borders: *borders,
+        diagonal,
         shade,
+        image: None,
     })
 }
 
@@ -840,7 +904,19 @@ fn cell_bf_spec(cell: &Cell) -> Option<BfSpec> {
             edge.style = LineStyle::None;
         }
     }
-    bf_spec(&borders, cell.shade_color)
+    let image = cell
+        .fill_image
+        .as_ref()
+        .and_then(|im| im.source_xml.clone());
+    if image.is_some() {
+        return Some(BfSpec {
+            borders,
+            diagonal: cell.diagonal,
+            shade: cell.shade_color,
+            image,
+        });
+    }
+    bf_spec(&borders, cell.diagonal, cell.shade_color)
 }
 
 /// Canonical, deterministic key for a [`BfSpec`] — computed from the SAME OWPML tokens the
@@ -858,14 +934,24 @@ fn bf_key(spec: &BfSpec) -> String {
         }
     };
     format!(
-        "L={}|R={}|T={}|B={}|F={}",
+        "L={}|R={}|T={}|B={}|D={}|F={}|I={}",
         edge(&spec.borders[0]),
         edge(&spec.borders[1]),
         edge(&spec.borders[2]),
         edge(&spec.borders[3]),
+        spec.diagonal.map_or_else(
+            || "-".to_string(),
+            |d| format!(
+                "{:?}:{}:{}",
+                d.rays,
+                synth::border_width_token(d.width_px),
+                d.color.to_hex()
+            )
+        ),
         spec.shade
             .map(|c| c.to_hex())
-            .unwrap_or_else(|| "-".to_string())
+            .unwrap_or_else(|| "-".to_string()),
+        spec.image.as_deref().unwrap_or("-")
     )
 }
 
@@ -877,7 +963,7 @@ fn collect_bf_specs(doc: &SemanticDoc) -> BTreeMap<String, BfSpec> {
         for b in blocks {
             match b {
                 Block::Table(t) => {
-                    if let Some(spec) = bf_spec(&t.borders, None) {
+                    if let Some(spec) = bf_spec(&t.borders, None, None) {
                         out.insert(bf_key(&spec), spec);
                     }
                     for c in t.cells.iter().filter(|c| c.active) {
@@ -895,8 +981,8 @@ fn collect_bf_specs(doc: &SemanticDoc) -> BTreeMap<String, BfSpec> {
                 Block::Paragraph(p) => {
                     for r in &p.runs {
                         for inl in &r.content {
-                            if let Inline::Note(nr) = inl {
-                                walk(&nr.body, out);
+                            for body in inline_bodies(inl) {
+                                walk(body, out);
                             }
                         }
                     }
@@ -981,7 +1067,7 @@ fn emits_table(doc: &SemanticDoc) -> bool {
                 .runs
                 .iter()
                 .flat_map(|r| &r.content)
-                .any(|i| matches!(i, Inline::Note(nr) if walk(&nr.body))),
+                .any(|i| inline_bodies(i).into_iter().any(walk)),
         })
     }
     doc.sections
@@ -1325,11 +1411,21 @@ fn patch_section_blocks(
     let mut dirty: Vec<(usize, EmitBlock)> = Vec::new();
     let mut pending_pb = false;
     let mut pending_marks = String::new(); // page-number controls of a dropped anchor paragraph (#360)
+    let mut hosted = 0; // tables already written in their paragraph
     for (bi, b) in sec.blocks.iter().enumerate() {
+        if hosted > 0 {
+            hosted -= 1;
+            continue;
+        }
         if tables_in_place.contains(&bi) {
             continue;
         }
         if !dirty_appended(b) {
+            continue;
+        }
+        if let Some((para, tables)) = host_paragraph(&sec.blocks, bi) {
+            dirty.push((bi, para));
+            hosted = tables;
             continue;
         }
         if let Block::Paragraph(p) = b {
@@ -1343,9 +1439,7 @@ fn patch_section_blocks(
         if let EmitBlock::Table(t) = &mut eb {
             t.page_break = std::mem::take(&mut pending_pb);
             t.holder_marks = std::mem::take(&mut pending_marks);
-            t.holder_para = t
-                .holder_para
-                .or_else(|| dropped_anchor_shape(&sec.blocks, bi));
+            t.take_dropped_anchor(&sec.blocks, bi);
         }
         dirty.push((bi, eb));
     }
@@ -1448,6 +1542,7 @@ fn patch_section_blocks(
                 style,
                 runs,
                 page_break,
+                ..
             } => {
                 // Resolve a named style (if any): styleIDRef + the style's default para/char refs.
                 let style_ref = style.as_deref().and_then(|n| plan.style_map.get(n));
@@ -1509,29 +1604,6 @@ fn patch_section_blocks(
                 piece.push_str(&tbl.holder_marks);
                 emit_table(&mut piece, tid, tbl, &body_ctx, &mut next_id);
                 piece.push_str("<hp:t></hp:t></hp:run></hp:p>");
-            }
-            EmitBlock::Image {
-                image,
-                para_shape,
-                char_shape,
-            } => {
-                let pid = next_id;
-                let picid = next_id + 1;
-                next_id += 2;
-                emit_pic(
-                    &mut piece,
-                    pid,
-                    picid,
-                    image,
-                    &pref(*para_shape),
-                    &cref(*char_shape),
-                );
-            }
-            EmitBlock::Equation(eq) => {
-                let pid = next_id;
-                let eqid = next_id + 1;
-                next_id += 2;
-                emit_equation(&mut piece, pid, eqid, eq, base_para_ref, &plain_ref);
             }
         }
         if i == 0 && merge_stub && merge_first_block_into_stub(&mut s, &piece) {
@@ -2317,28 +2389,11 @@ fn build_table_patch(
         bf_ref: &plan.bf_ref,
         wide_blank_is_element: plan.wide_blank_is_element,
     };
-    // Same projection as project_block's Table arm (054) — kept inline because the in-place lane
-    // re-emits from a &Table, not a &Block.
     let et = EmitTable {
-        rows: t.rows.max(1),
-        cols: t.cols.max(1),
-        cells: placed_cells(t),
-        col_widths: t.col_widths.clone(),
-        row_heights: t.row_heights.clone(),
-        padding: t.padding,
-        outer_margin: emit_outer_margin(t),
-        bf_key: bf_spec(&t.borders, None).map(|s| bf_key(&s)),
-        page_break: false, // in-place re-emit stays inside the original wrapper <hp:p>
-        fixed_row_heights: t.fixed_row_heights,
-        header_off: table_emit_props(t).1,
-        title_cells_known: t.title_cells_known,
+        // The original wrapper `<hp:p>` and its run stay.
+        holder_para: None,
         holder_char: None,
-        holder_marks: String::new(),
-        holder_para: None, // in-place re-emit stays inside the original holder <hp:p>
-        treat_as_char: table_emit_props(t).0,
-        float: t.float_placement.clone(),
-        tbl_page_break: table_emit_props(t).2,
-        caption: t.caption.as_ref().map(EmitCaption::of),
+        ..EmitTable::of(t)
     };
     let tid = *next_id;
     *next_id += 1;
@@ -3168,13 +3223,46 @@ fn merge_first_block_into_stub(s: &mut String, piece: &str) -> bool {
 
     // Insert the body before the STUB's own close tag — found by DEPTH scan, because the stub can
     // contain nested <hp:p> by then (a spliced header/footer ctrl carries a subList of paragraphs;
-    // naively taking the first </hp:p> would inject the body into that subList). The stub's own
-    // empty run stays (zero-width; contributes no text).
+    // naively taking the first </hp:p> would inject the body into that subList).
     let Some(close) = paragraph_close_at(s, new_open_end) else {
         return false;
     };
-    s.insert_str(close, body);
+    let own = stub_runs_beside(&s[new_open_end..close], first_attr(body, "charPrIDRef"));
+    s.replace_range(new_open_end..close, &(own + body));
     true
+}
+
+/// The stub's runs once real content (whose first character is `char_ref`) joins its paragraph. A line is as tall as its
+/// largest character and a run without text counts, so the section setup and the page number take that
+/// character. The stub's line record is the blank page's: one record in a document without any reads as "Hangul
+/// laid this out".
+fn stub_runs_beside(stub: &str, char_ref: Option<&str>) -> String {
+    let stub = strip_linesegarray(stub);
+    let Some(char_ref) = char_ref else {
+        return stub;
+    };
+    let mut out = String::with_capacity(stub.len());
+    let (mut rest, mut nested) = (stub.as_str(), 0usize);
+    while let Some(start) = rest.find('<') {
+        let Some(end) = rest[start..].find('>').map(|i| start + i + 1) else {
+            break;
+        };
+        let tag = &rest[start..end];
+        out.push_str(&rest[..start]);
+        // The paragraphs of a header or footer keep their own.
+        if tag.starts_with("<hp:subList") && !tag.ends_with("/>") {
+            nested += 1;
+        } else if tag == "</hp:subList>" {
+            nested = nested.saturating_sub(1);
+        }
+        if nested == 0 && tag.starts_with("<hp:run ") {
+            out.push_str(&synth::set_attr(tag, "charPrIDRef", char_ref));
+        } else {
+            out.push_str(tag);
+        }
+        rest = &rest[end..];
+    }
+    out + rest
 }
 
 /// Byte offset of the `</hp:p>` closing the paragraph whose open tag ends at `from` — depth-scans
@@ -3598,23 +3686,26 @@ struct PlacedCell {
     /// OWPML 제목 셀 as parsed ([`Cell::header`]) — written back as is for a source table
     /// ([`EmitTable::title_cells_known`]).
     header: bool,
+    /// [`Cell::attrs`].
+    attrs: Option<Box<CellAttrs>>,
 }
 
-/// One piece of a paragraph's run sequence, in document order. `Text` is a formatted text run;
-/// `Ctrl` is verbatim run-level control XML (e.g. `<hp:ctrl><hp:fieldBegin…/></hp:ctrl>` or a
-/// footnote/endnote marker) emitted inside its own `<hp:run>`. (SEAM A: lets inline markers ride
-/// the same emit path as text — a Text-only paragraph emits byte-identically to before.)
+/// One `<hp:run>`: its char_shape index (`None` = the paragraph has no run to take it from) and what it holds. A line is as
+/// tall as its largest character, so a run holding an object or a control keeps its character too.
+type EmitRun = (Option<usize>, RunPiece);
+
+/// What an [`EmitRun`] holds, in document order. `Ctrl` is verbatim run-level control XML (e.g.
+/// `<hp:ctrl><hp:fieldBegin…/></hp:ctrl>`); the objects need a unique element id or the emit context, so they are
+/// rendered at emit time.
 enum RunPiece {
-    /// (text, char_shape index) → `<hp:run charPrIDRef=…><hp:t>text</hp:t></hp:run>`.
-    Text(String, usize),
-    /// Verbatim run-body XML → `<hp:run charPrIDRef="0">{xml}</hp:run>`.
+    Text(String),
     Ctrl(String),
-    /// An INLINE 수식 (a run-level `<hp:equation>` beside text) — needs a unique element id, so it is
-    /// rendered at emit time like [`RunPiece::Note`], not pre-rendered.
     Equation(EquationRef),
-    /// An INLINE 그림 (a run-level `<hp:pic>` beside text). Image-ONLY paragraphs still use
-    /// [`EmitBlock::Image`]; mixed hosts (issue 82) must not drop their text.
     Image(ImageRef),
+    /// A table that stands in this paragraph beside its text or another table ([`Table::host_offset`]).
+    Table(Box<EmitTable>),
+    /// A 도형 of a document without XML ([`ShapeRef::markup`]); its text boxes are emitted like a note's body.
+    Shape(EmitShape),
     /// A foot/endnote whose body is emitted (via `emit_cell_content`) into a `<hp:subList>` inside
     /// the note ctrl — needs the emit context, so it's rendered at emit time, not pre-rendered.
     Note {
@@ -3625,6 +3716,42 @@ enum RunPiece {
         inst: u32,
         body: Vec<EmitBlock>,
     },
+}
+
+/// A shape's markup with its text box body and members projected ([`emit_blocks`]).
+struct EmitShape {
+    markup: ShapeMarkup,
+    body: Vec<EmitBlock>,
+    members: Vec<EmitShape>,
+}
+
+impl EmitShape {
+    /// `None` when a part has no markup: the shape came from an HWPX, whose own XML carries it.
+    fn of(shape: &ShapeRef) -> Option<Self> {
+        Some(EmitShape {
+            markup: shape.markup.as_deref()?.clone(),
+            body: shape
+                .text_box
+                .as_ref()
+                .map_or_else(Vec::new, |t| emit_blocks(&t.body)),
+            members: shape
+                .children
+                .iter()
+                .map(EmitShape::of)
+                .collect::<Option<_>>()?,
+        })
+    }
+
+    fn write(&self, out: &mut String, ctx: &BodyCtx, next_id: &mut u64) {
+        out.push_str(&self.markup.head);
+        if !self.body.is_empty() {
+            emit_cell_content(out, &self.body, ctx, next_id);
+        }
+        for member in &self.members {
+            member.write(out, ctx, next_id);
+        }
+        out.push_str(&self.markup.tail);
+    }
 }
 
 /// A table ready to emit, carrying every captured real value (issue 054, F2): per-column widths,
@@ -3657,6 +3784,8 @@ struct EmitTable {
     /// 높이를 HWPX 로 내보내면 그 사실이 사라졌다 — 다시 열면 행이 내용만큼 자라 쪽수가 늘었다
     /// (`roundtrip_pages`: benchmark1 18쪽 → 19쪽). 아는 것을 적어야 왕복이 성립한다.
     fixed_row_heights: bool,
+    /// [`Table::page_foot_height`] → the table's own `<hp:sz height>`; `None` = the sum of its rows.
+    object_height: Option<i32>,
     /// A-3: the header row was explicitly turned off (`Table::repeat_header_off`) → `repeatHeader="0"`
     /// and no `header="1"` cells. False keeps the legacy header first row.
     header_off: bool,
@@ -3716,16 +3845,29 @@ impl EmitCaption {
 fn table_emit_props(t: &Table) -> (bool, bool, &'static str) {
     let o = &t.props_override;
     (
-        o.treat_as_char.or(t.treat_as_char).unwrap_or(true),
+        o.treat_as_char
+            .or(t.treat_as_char)
+            .unwrap_or(t.flow_placement.is_none()),
         // A source table writes its own `repeatHeader` back (`0` stays `0`).
         o.repeat_header
             .map(|on| !on)
             .unwrap_or(t.repeat_header_off || (t.title_cells_known && !t.repeat_first_row)),
-        o.page_break.map(TablePageBreak::token).unwrap_or("CELL"),
+        o.page_break
+            .or(t.page_break)
+            .map_or("CELL", TablePageBreak::token),
     )
 }
 
-/// A dirty block ready to serialize: a paragraph, a table, or an embedded image.
+/// The `<hp:pos>` an emitted table writes: its place over the text, or — unless it goes out 글자처럼 취급 — the one a
+/// binary table has in the text flow.
+fn emit_placement(t: &Table) -> Option<TableFloat> {
+    t.float_placement
+        .clone()
+        .or_else(|| t.flow_placement.clone().filter(|_| !table_emit_props(t).0))
+}
+
+/// A dirty block ready to serialize. A paragraph holds its pictures, equations and shapes in its runs, so a line keeps
+/// the paragraph's alignment, page break and character size whatever stands in it.
 enum EmitBlock {
     /// `page_break` = the paragraph's 쪽 나누기 앞에서 (`hp:p pageBreak`): the lift captures it from
     /// the .hwp (forced chapter-heading breaks — how gov templates paginate), and dropping it on
@@ -3735,19 +3877,12 @@ enum EmitBlock {
     Para {
         para_shape: usize,
         style: Option<String>,
-        runs: Vec<RunPiece>,
+        runs: Vec<EmitRun>,
         page_break: bool,
+        /// [`Paragraph::line_records`] — a cell paragraph's only.
+        lines: Vec<LineRecord>,
     },
     Table(Box<EmitTable>),
-    /// An image, emitted as a `<hp:pic>` wrapped in its own paragraph ([`pic_xml`]). The paragraph and its
-    /// run keep their own shapes (#696) — the line a picture stands in is spaced and aligned by them.
-    Image {
-        image: ImageRef,
-        para_shape: usize,
-        char_shape: usize,
-    },
-    /// A 수식, emitted as `<hp:equation>` wrapped in its own paragraph (the script is verbatim).
-    Equation(EquationRef),
 }
 
 /// Whether a block is a dirty *APPENDED* block (false if untouched OR if it is an in-place-edited
@@ -3766,98 +3901,16 @@ fn dirty_appended(b: &Block) -> bool {
 /// Project a `Block` to an `EmitBlock` UNCONDITIONALLY (the dirty gate lives in [`dirty_emit`]).
 /// Used for cell content, which is always emitted in full when its enclosing table is — recursing
 /// into nested tables.
-fn paragraph_has_visible_text(p: &Paragraph) -> bool {
-    p.runs.iter().flat_map(|r| &r.content).any(|i| match i {
-        // U+FFFC is the picture/equation control placeholder, not author text.
-        Inline::Text(t) => t.chars().any(|c| c != '\u{FFFC}' && !c.is_whitespace()),
-        _ => false,
-    })
-}
-
 fn project_block(b: &Block) -> EmitBlock {
     match b {
-        // Image-ONLY paragraph (no author text) → EmitBlock::Image. Mixed hosts — a picture
-        // control riding on a real text paragraph (issue 82 .hwp lift) — fall through to Para
-        // so the text is not dropped ("사용자 콘텐츠 삭제 금지"). Same guard as equations.
-        Block::Paragraph(p)
-            if p.runs
-                .iter()
-                .flat_map(|r| &r.content)
-                .any(|i| matches!(i, Inline::Image(_)))
-                && !paragraph_has_visible_text(p) =>
-        {
-            let (im, char_shape) = p
-                .runs
-                .iter()
-                .flat_map(|r| r.content.iter().map(|i| (i, r.char_shape)))
-                .find_map(|(i, shape)| match i {
-                    Inline::Image(im) => Some((im, shape)),
-                    _ => None,
-                })
-                .expect("guard guarantees an image");
-            EmitBlock::Image {
-                image: im.clone(),
-                para_shape: p.para_shape,
-                char_shape,
-            }
-        }
-        // An equation-ONLY paragraph → EmitBlock::Equation (also before the text path). The .hwp lift
-        // emits every 수식 as its own object paragraph, so this is its shape.
-        //
-        // ⚠️ The "no visible text" guard is load-bearing since the HWPX parser started reading
-        // `<hp:equation>`: there a 수식 sits INSIDE a run next to real text, and this branch keeps only
-        // the equation — a mixed paragraph would silently lose its text ("사용자 콘텐츠 삭제 금지").
-        // Mixed paragraphs fall through to the Para path, where `para_runs` emits the equation as an
-        // inline ctrl piece in document order, so nothing is dropped either way.
-        Block::Paragraph(p)
-            if p.runs
-                .iter()
-                .flat_map(|r| &r.content)
-                .any(|i| matches!(i, Inline::Equation(_)))
-                && !p
-                    .runs
-                    .iter()
-                    .flat_map(|r| &r.content)
-                    .any(|i| matches!(i, Inline::Text(t) if !t.trim().is_empty())) =>
-        {
-            let eq = p
-                .runs
-                .iter()
-                .flat_map(|r| &r.content)
-                .find_map(|i| match i {
-                    Inline::Equation(eq) => Some(eq),
-                    _ => None,
-                })
-                .expect("guard guarantees an equation");
-            EmitBlock::Equation(eq.clone())
-        }
         Block::Paragraph(p) => EmitBlock::Para {
             para_shape: p.para_shape,
             style: p.style_name.clone(),
             runs: para_runs(p),
             page_break: p.page_break_before,
+            lines: p.line_records.clone(),
         },
-        Block::Table(t) => EmitBlock::Table(Box::new(EmitTable {
-            rows: t.rows.max(1),
-            cols: t.cols.max(1),
-            cells: placed_cells(t),
-            col_widths: t.col_widths.clone(),
-            row_heights: t.row_heights.clone(),
-            padding: t.padding,
-            outer_margin: emit_outer_margin(t),
-            bf_key: bf_spec(&t.borders, None).map(|s| bf_key(&s)),
-            page_break: false, // set by emit_blocks when an elided anchor carried a break
-            fixed_row_heights: t.fixed_row_heights,
-            header_off: table_emit_props(t).1,
-            title_cells_known: t.title_cells_known,
-            holder_para: t.holder_para_shape,
-            holder_char: t.holder_char_shape,
-            holder_marks: String::new(),
-            treat_as_char: table_emit_props(t).0,
-            float: t.float_placement.clone(),
-            tbl_page_break: table_emit_props(t).2,
-            caption: t.caption.as_ref().map(EmitCaption::of),
-        })),
+        Block::Table(t) => EmitBlock::Table(Box::new(EmitTable::of(t))),
     }
 }
 
@@ -3876,7 +3929,17 @@ fn emit_blocks(blocks: &[Block]) -> Vec<EmitBlock> {
     let mut out = Vec::new();
     let mut pending_pb = false;
     let mut pending_marks = String::new(); // page-number controls of a dropped anchor paragraph (#360)
+    let mut hosted = 0; // tables already written in their paragraph
     for (i, b) in blocks.iter().enumerate() {
+        if hosted > 0 {
+            hosted -= 1;
+            continue;
+        }
+        if let Some((para, tables)) = host_paragraph(blocks, i) {
+            out.push(para);
+            hosted = tables;
+            continue;
+        }
         if let Block::Paragraph(p) = b {
             if is_pure_table_anchor(p) {
                 pending_pb |= p.page_break_before;
@@ -3888,23 +3951,138 @@ fn emit_blocks(blocks: &[Block]) -> Vec<EmitBlock> {
         if let EmitBlock::Table(t) = &mut eb {
             t.page_break = std::mem::take(&mut pending_pb);
             t.holder_marks = std::mem::take(&mut pending_marks);
-            t.holder_para = t.holder_para.or_else(|| dropped_anchor_shape(blocks, i));
+            t.take_dropped_anchor(blocks, i);
         }
         out.push(eb);
     }
     out
 }
 
-/// the para shape of the pure anchor paragraph that hosts table `blocks[i]` (dropped on emit): the
+/// Characters of a run's text as [`Table::host_offset`] counts them: U+FFFC marks an object, not text.
+fn text_len(text: &str) -> usize {
+    text.chars().filter(|c| *c != '\u{FFFC}').count()
+}
+
+/// `text` split after its first `at` characters ([`text_len`]).
+fn split_text(text: &str, at: usize) -> (&str, &str) {
+    let mut passed = 0;
+    for (i, c) in text.char_indices() {
+        if passed == at {
+            return text.split_at(i);
+        }
+        passed += usize::from(c != '\u{FFFC}');
+    }
+    (text, "")
+}
+
+/// Paragraph `blocks[i]` with the tables that stand in it beside its text or each other ([`Table::host_offset`]), and how
+/// many blocks after it those are. `None` when it hosts no such table.
+fn host_paragraph(blocks: &[Block], i: usize) -> Option<(EmitBlock, usize)> {
+    let Block::Paragraph(p) = &blocks[i] else {
+        return None;
+    };
+    let tables: Vec<(usize, &Block)> = blocks[i + 1..]
+        .iter()
+        .map_while(|b| match b {
+            Block::Table(t) => t.host_offset.map(|at| (at, b)),
+            Block::Paragraph(_) => None,
+        })
+        .collect();
+    if tables.is_empty() {
+        return None;
+    }
+    let count = tables.len();
+    let mut tables = tables.into_iter().peekable();
+    let mut runs = Vec::new();
+    let mut passed = 0; // text characters written so far
+    let place = |b: &Block| match project_block(b) {
+        EmitBlock::Table(t) => (t.holder_char, RunPiece::Table(t)),
+        EmitBlock::Para { .. } => unreachable!("a table block projects to a table"),
+    };
+    for (shape, piece) in para_runs(p) {
+        let RunPiece::Text(text) = piece else {
+            runs.push((shape, piece));
+            continue;
+        };
+        let mut rest = text.as_str();
+        while let Some((at, table)) =
+            tables.next_if(|(at, _)| *at <= passed || *at < passed + text_len(rest))
+        {
+            let (head, tail) = split_text(rest, at.saturating_sub(passed));
+            if !head.is_empty() {
+                passed += text_len(head);
+                runs.push((shape, RunPiece::Text(head.to_string())));
+            }
+            rest = tail;
+            runs.push(place(table));
+        }
+        passed += text_len(rest);
+        if !rest.is_empty() || text.is_empty() {
+            runs.push((shape, RunPiece::Text(rest.to_string())));
+        }
+    }
+    runs.extend(tables.map(|(_, table)| place(table)));
+    Some((
+        EmitBlock::Para {
+            para_shape: p.para_shape,
+            style: p.style_name.clone(),
+            runs,
+            page_break: p.page_break_before,
+            lines: Vec::new(),
+        },
+        count,
+    ))
+}
+
+impl EmitTable {
+    fn of(t: &Table) -> Self {
+        EmitTable {
+            rows: t.rows.max(1),
+            cols: t.cols.max(1),
+            cells: placed_cells(t),
+            col_widths: t.col_widths.clone(),
+            row_heights: t.row_heights.clone(),
+            padding: t.padding,
+            outer_margin: emit_outer_margin(t),
+            bf_key: bf_spec(&t.borders, None, None).map(|s| bf_key(&s)),
+            page_break: false, // set by emit_blocks when an elided anchor carried a break
+            fixed_row_heights: t.fixed_row_heights,
+            object_height: t.page_foot_height.filter(|_| !t.geometry_edited),
+            header_off: table_emit_props(t).1,
+            title_cells_known: t.title_cells_known,
+            holder_para: t.holder_para_shape,
+            holder_char: t.holder_char_shape,
+            holder_marks: String::new(),
+            treat_as_char: table_emit_props(t).0,
+            float: emit_placement(t),
+            tbl_page_break: table_emit_props(t).2,
+            caption: t.caption.as_ref().map(EmitCaption::of),
+        }
+    }
+
+    /// The wrapper of table `blocks[i]` takes the shapes of the anchor paragraph it stands in for: Hangul spaces
+    /// the table's line by that paragraph's line spacing and character size. Shapes the table names itself win.
+    fn take_dropped_anchor(&mut self, blocks: &[Block], i: usize) {
+        if self.holder_para.is_some() {
+            return;
+        }
+        if let Some((para, char_shape)) = dropped_anchor_shape(blocks, i) {
+            self.holder_para = Some(para);
+            self.holder_char = self.holder_char.or(char_shape);
+        }
+    }
+}
+
+/// the para and char shape of the pure anchor paragraph that hosts table `blocks[i]` (dropped on emit): the
 /// `.hwp` order puts it before the run of tables (`[앵커, 표, 표…]`), the HWPX parser after (`[표, 표…, 앵커]`,
 /// provenance Hwpx). `None` = no such anchor (the wrapper keeps the base ref).
-fn dropped_anchor_shape(blocks: &[Block], i: usize) -> Option<usize> {
+fn dropped_anchor_shape(blocks: &[Block], i: usize) -> Option<(usize, Option<usize>)> {
     let pure = |b: &Block, hwpx: bool| match b {
         Block::Paragraph(p)
             if is_pure_table_anchor(p)
                 && (p.provenance.source == Some(SourceFormat::Hwpx)) == hwpx =>
         {
-            Some(p.para_shape)
+            Some((p.para_shape, p.runs.first().map(|r| r.char_shape)))
         }
         _ => None,
     };
@@ -3981,6 +4159,48 @@ fn bake_stored_line_rows(blocks: &mut [Block]) {
     }
 }
 
+/// Forget the line records ([`Paragraph::line_records`]) of cells an op changed before the conversion — the text, or the
+/// width it wraps at. Runs before every block is marked dirty, like [`bake_stored_line_rows`].
+fn drop_stale_line_records(blocks: &mut [Block]) {
+    fn walk(blocks: &mut [Block], stale: bool) {
+        for b in blocks {
+            match b {
+                Block::Paragraph(p) if stale => p.line_records.clear(),
+                Block::Paragraph(_) => {}
+                Block::Table(t) => {
+                    let reflowed = stale || t.widths_reflowed() || t.geometry_edited;
+                    for c in &mut t.cells {
+                        let stale = reflowed || c.any_dirty();
+                        walk(&mut c.blocks, stale);
+                    }
+                }
+            }
+        }
+    }
+    walk(blocks, false);
+}
+
+/// The `<hp:linesegarray>` of a paragraph's line records.
+fn line_records_xml(records: &[LineRecord]) -> String {
+    let mut xml = String::from("<hp:linesegarray>");
+    for l in records {
+        xml.push_str(&format!(
+            "<hp:lineseg textpos=\"{}\" vertpos=\"{}\" vertsize=\"{}\" textheight=\"{}\" baseline=\"{}\" spacing=\"{}\" horzpos=\"{}\" horzsize=\"{}\" flags=\"{}\"/>",
+            l.text_pos,
+            l.vert_pos,
+            l.vert_size,
+            l.text_height,
+            l.baseline,
+            l.spacing,
+            l.horz_pos,
+            l.horz_size,
+            l.flags
+        ));
+    }
+    xml.push_str("</hp:linesegarray>");
+    xml
+}
+
 /// Project a table's ACTIVE cells to [`PlacedCell`]s, recursively projecting each cell's content.
 fn placed_cells(t: &Table) -> Vec<PlacedCell> {
     t.cells
@@ -4003,101 +4223,69 @@ fn placed_cells(t: &Table) -> Vec<PlacedCell> {
             // 쓰므로(`place::cell_boxes`) 화면·저장 바이트가 어긋나지 않는다.
             width: (!t.geometry_edited).then_some(cell.width).flatten(),
             header: cell.header,
+            attrs: cell.attrs.clone(),
         })
         .collect()
 }
 
-/// A paragraph's run sequence as ordered [`RunPiece`]s. Each run's text inlines collapse into one
-/// `Text` piece (byte-identical to before). Inline markers (fields/notes, added in later phases)
-/// flush the pending text and push a `Ctrl` piece in document order; Image/Equation are handled at
-/// the block level (own paragraph) so they don't appear here.
-fn para_runs(p: &Paragraph) -> Vec<RunPiece> {
-    let has_marker = |r: &Run| {
-        r.content.iter().any(|i| {
-            matches!(
-                i,
-                Inline::FieldBegin(_)
-                    | Inline::FieldEnd(_)
-                    | Inline::Bookmark(_)
-                    | Inline::Note(_)
-                    | Inline::Equation(_)
-                    | Inline::Image(_)
-            )
-        })
-    };
-    let mut out: Vec<RunPiece> = p
+/// A paragraph's runs in document order. The text of a run stays one piece until an object or a control interrupts it.
+fn para_runs(p: &Paragraph) -> Vec<EmitRun> {
+    let holds_object = p
+        .runs
+        .iter()
+        .flat_map(|r| &r.content)
+        .any(|i| matches!(i, Inline::Equation(_) | Inline::Image(_)));
+    let first = p.runs.first().map(|r| r.char_shape);
+    let mut out: Vec<EmitRun> = p
         .page_number_marks
         .iter()
-        .map(|m| RunPiece::Ctrl(page_mark_xml(m)))
+        .map(|m| (first, RunPiece::Ctrl(page_mark_xml(m))))
         .collect();
     for r in &p.runs {
-        // Common case (no inline markers): collapse the run's text into one piece — byte-identical.
-        if !has_marker(r) {
-            let text: String = r
-                .content
-                .iter()
-                .filter_map(|i| {
-                    if let Inline::Text(t) = i {
-                        Some(t.as_str())
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            out.push(RunPiece::Text(text, r.char_shape));
-            continue;
-        }
-        // Marker run: walk content in order, flushing text segments + emitting Ctrl markers.
+        let shape = Some(r.char_shape);
+        let start = out.len();
         let mut text = String::new();
-        let flush = |text: &mut String, out: &mut Vec<RunPiece>| {
-            if !text.is_empty() {
-                out.push(RunPiece::Text(std::mem::take(text), r.char_shape));
-            }
-        };
         for inl in &r.content {
-            match inl {
-                Inline::Text(t) => text.push_str(t),
-                Inline::FieldBegin(m) => {
-                    flush(&mut text, &mut out);
-                    out.push(RunPiece::Ctrl(field_begin_xml(m)));
+            let piece = match inl {
+                // U+FFFC is the placeholder of a picture or an equation, not author text.
+                Inline::Text(t) if holds_object => {
+                    text.extend(t.chars().filter(|c| *c != '\u{FFFC}'));
+                    continue;
                 }
-                Inline::FieldEnd(id) => {
-                    flush(&mut text, &mut out);
-                    out.push(RunPiece::Ctrl(field_end_xml(*id)));
+                Inline::Text(t) => {
+                    text.push_str(t);
+                    continue;
                 }
-                // A 수식 sitting INSIDE a run next to text (how OWPML — and now our HWPX parser —
-                // carries it). Emitted in document order as its own `<hp:run>` so the text around it
-                // survives; an equation-ONLY paragraph never reaches here (project_block's own arm).
-                Inline::Equation(eq) => {
-                    flush(&mut text, &mut out);
-                    out.push(RunPiece::Equation(eq.clone()));
-                }
-                Inline::Image(im) => {
-                    flush(&mut text, &mut out);
-                    out.push(RunPiece::Image(im.clone()));
-                }
-                Inline::Bookmark(name) => {
-                    flush(&mut text, &mut out);
-                    out.push(RunPiece::Ctrl(format!(
-                        "<hp:ctrl><hp:bookmark name=\"{}\"/></hp:ctrl>",
-                        xml_escape(name)
-                    )));
-                }
-                Inline::Note(nr) => {
-                    flush(&mut text, &mut out);
-                    out.push(RunPiece::Note {
-                        kind: nr.kind,
-                        number: nr.number,
-                        prefix: nr.prefix_char,
-                        suffix: nr.suffix_char,
-                        inst: nr.inst_id,
-                        body: emit_blocks(&nr.body),
-                    });
-                }
-                _ => {}
+                Inline::FieldBegin(m) => RunPiece::Ctrl(field_begin_xml(m)),
+                Inline::FieldEnd(id) => RunPiece::Ctrl(field_end_xml(*id)),
+                Inline::Bookmark(name) => RunPiece::Ctrl(format!(
+                    "<hp:ctrl><hp:bookmark name=\"{}\"/></hp:ctrl>",
+                    xml_escape(name)
+                )),
+                Inline::Equation(eq) => RunPiece::Equation(eq.clone()),
+                Inline::Image(im) => RunPiece::Image(im.clone()),
+                Inline::Shape(s) => match EmitShape::of(s) {
+                    Some(shape) => RunPiece::Shape(shape),
+                    None => continue,
+                },
+                Inline::Note(nr) => RunPiece::Note {
+                    kind: nr.kind,
+                    number: nr.number,
+                    prefix: nr.prefix_char,
+                    suffix: nr.suffix_char,
+                    inst: nr.inst_id,
+                    body: emit_blocks(&nr.body),
+                },
+                _ => continue,
+            };
+            if !text.is_empty() {
+                out.push((shape, RunPiece::Text(std::mem::take(&mut text))));
             }
+            out.push((shape, piece));
         }
-        flush(&mut text, &mut out);
+        if !text.is_empty() || out.len() == start {
+            out.push((shape, RunPiece::Text(text)));
+        }
     }
     out
 }
@@ -4140,6 +4328,7 @@ fn emit_cell_content(out: &mut String, blocks: &[EmitBlock], ctx: &BodyCtx, next
                 para_shape,
                 runs,
                 page_break,
+                lines,
                 ..
             } => {
                 let pid = *next_id;
@@ -4148,6 +4337,10 @@ fn emit_cell_content(out: &mut String, blocks: &[EmitBlock], ctx: &BodyCtx, next
                 // 문단간격 drive the cell's measured height (054 round-trip stability).
                 let para_ref = (ctx.pref)(*para_shape);
                 emit_paragraph(out, pid, &para_ref, "0", runs, *page_break, ctx, next_id);
+                if !lines.is_empty() {
+                    // After the runs, before the paragraph closes.
+                    out.insert_str(out.len() - "</hp:p>".len(), &line_records_xml(lines));
+                }
             }
             EmitBlock::Table(tbl) => {
                 // A nested table lives inside a wrapping <hp:p><hp:run>…</hp:run></hp:p>.
@@ -4168,54 +4361,10 @@ fn emit_cell_content(out: &mut String, blocks: &[EmitBlock], ctx: &BodyCtx, next
                 emit_table(out, tid, tbl, ctx, next_id);
                 out.push_str("<hp:t></hp:t></hp:run></hp:p>");
             }
-            EmitBlock::Image {
-                image,
-                para_shape,
-                char_shape,
-            } => {
-                let pid = *next_id;
-                let picid = *next_id + 1;
-                *next_id += 2;
-                emit_pic(
-                    out,
-                    pid,
-                    picid,
-                    image,
-                    &(ctx.pref)(*para_shape),
-                    &(ctx.cref)(*char_shape),
-                );
-            }
-            EmitBlock::Equation(eq) => {
-                let pid = *next_id;
-                let eqid = *next_id + 1;
-                *next_id += 2;
-                emit_equation(out, pid, eqid, eq, base_para_ref, ctx.plain_ref);
-            }
         }
     }
 }
 
-/// Emit an embedded image as an inline (`treatAsChar`) `<hp:pic>` wrapped in its own `<hp:p>`. The
-/// `<hc:img binaryItemIDRef="{bin_ref}">` links to the manifest `<opf:item id="{bin_ref}">` whose
-/// href is the `BinData/{bin_ref}.{kind}` part. orgSz=curSz=display size with identity scale, so the
-/// image renders at its stored display size; crop/wrap/anchor/rotation are v2.1+.
-#[allow(clippy::too_many_arguments)]
-fn emit_pic(
-    out: &mut String,
-    pid: u64,
-    picid: u64,
-    image: &ImageRef,
-    base_para_ref: &str,
-    plain_ref: &str,
-) {
-    out.push_str(&format!(
-        "<hp:p id=\"{pid}\" paraPrIDRef=\"{base_para_ref}\" styleIDRef=\"0\" pageBreak=\"0\" columnBreak=\"0\" merged=\"0\"><hp:run charPrIDRef=\"{plain_ref}\">{}<hp:t></hp:t></hp:run></hp:p>",
-        pic_xml(picid, image)
-    ));
-}
-
-/// The bare `<hp:pic …>…</hp:pic>` element (no paragraph/run wrapper) — shared by the
-/// own-paragraph emitter above and the INLINE run piece (a picture beside text, issue 82).
 /// The `<hp:pic>` of a picture written from the model: its original markup at the model's size when it has one
 /// (a moved picture, #697), else a plain one.
 fn pic_xml(picid: u64, image: &ImageRef) -> String {
@@ -4241,26 +4390,9 @@ fn pic_xml(picid: u64, image: &ImageRef) -> String {
     )
 }
 
-/// Emit a 수식 as an inline (`treatAsChar`) `<hp:equation>` wrapped in its own `<hp:p>`. The HWP
-/// equation script is the SAME markup as OWPML's `<hp:script>`, so it round-trips verbatim (only
-/// XML-escaped). Child order is sz→pos→outMargin→script (verified against a real Hancom equation);
-/// empty font/version fall back to Hancom's defaults.
-fn emit_equation(
-    out: &mut String,
-    pid: u64,
-    eqid: u64,
-    eq: &EquationRef,
-    base_para_ref: &str,
-    plain_ref: &str,
-) {
-    out.push_str(&format!(
-        "<hp:p id=\"{pid}\" paraPrIDRef=\"{base_para_ref}\" styleIDRef=\"0\" pageBreak=\"0\" columnBreak=\"0\" merged=\"0\"><hp:run charPrIDRef=\"{plain_ref}\">{}<hp:t></hp:t></hp:run></hp:p>",
-        equation_xml(eqid, eq)
-    ));
-}
-
-/// The bare `<hp:equation …>…</hp:equation>` element (no paragraph/run wrapper) — shared by the
-/// own-paragraph emitter above and the INLINE run piece (a 수식 beside text, the HWPX shape).
+/// The `<hp:equation>` of a 수식. The HWP equation script is the SAME markup as OWPML's `<hp:script>`, so it round-trips
+/// verbatim (only XML-escaped). Child order is sz→pos→outMargin→script (verified against a real Hancom
+/// equation); empty font/version fall back to Hancom's defaults.
 fn equation_xml(eqid: u64, eq: &EquationRef) -> String {
     let w = eq.width.max(1);
     let h = eq.height.max(1);
@@ -4318,7 +4450,7 @@ fn emit_paragraph(
     id: u64,
     para_ref: &str,
     style_ref: &str,
-    pieces: &[RunPiece],
+    runs: &[EmitRun],
     page_break: bool,
     ctx: &BodyCtx,
     next_id: &mut u64,
@@ -4327,36 +4459,37 @@ fn emit_paragraph(
     out.push_str(&format!(
         "<hp:p id=\"{id}\" paraPrIDRef=\"{para_ref}\" styleIDRef=\"{style_ref}\" pageBreak=\"{pb}\" columnBreak=\"0\" merged=\"0\">"
     ));
-    if pieces.is_empty() {
+    if runs.is_empty() {
         out.push_str("<hp:run charPrIDRef=\"0\"><hp:t></hp:t></hp:run>");
     }
-    for piece in pieces {
+    for (shape, piece) in runs {
+        let char_ref = shape.map_or_else(|| "0".to_string(), ctx.cref);
+        out.push_str(&format!("<hp:run charPrIDRef=\"{char_ref}\">"));
         match piece {
-            RunPiece::Text(text, idx) => out.push_str(&format!(
-                "<hp:run charPrIDRef=\"{}\"><hp:t>{}</hp:t></hp:run>",
-                (ctx.cref)(*idx),
+            RunPiece::Text(text) => out.push_str(&format!(
+                "<hp:t>{}</hp:t>",
                 TextWriter::fresh(ctx.wide_blank_is_element).xml(text)
             )),
-            RunPiece::Ctrl(xml) => {
-                out.push_str(&format!("<hp:run charPrIDRef=\"0\">{xml}</hp:run>"));
-            }
+            RunPiece::Ctrl(xml) => out.push_str(xml),
             RunPiece::Equation(eq) => {
-                let eqid = *next_id;
+                out.push_str(&equation_xml(*next_id, eq));
                 *next_id += 1;
-                out.push_str(&format!(
-                    "<hp:run charPrIDRef=\"{}\">{}<hp:t></hp:t></hp:run>",
-                    ctx.plain_ref,
-                    equation_xml(eqid, eq)
-                ));
+                out.push_str("<hp:t></hp:t>");
             }
             RunPiece::Image(im) => {
-                let picid = *next_id;
+                out.push_str(&pic_xml(*next_id, im));
                 *next_id += 1;
-                out.push_str(&format!(
-                    "<hp:run charPrIDRef=\"{}\">{}<hp:t></hp:t></hp:run>",
-                    ctx.plain_ref,
-                    pic_xml(picid, im)
-                ));
+                out.push_str("<hp:t></hp:t>");
+            }
+            RunPiece::Shape(shape) => {
+                shape.write(out, ctx, next_id);
+                out.push_str("<hp:t></hp:t>");
+            }
+            RunPiece::Table(table) => {
+                let tid = *next_id;
+                *next_id += 1;
+                emit_table(out, tid, table, ctx, next_id);
+                out.push_str("<hp:t></hp:t>");
             }
             RunPiece::Note {
                 kind,
@@ -4371,13 +4504,14 @@ fn emit_paragraph(
                     NoteKind::End => "endNote",
                 };
                 out.push_str(&format!(
-                    "<hp:run charPrIDRef=\"0\"><hp:ctrl><hp:{tag} number=\"{number}\" prefixChar=\"{prefix}\" suffixChar=\"{suffix}\" instId=\"{inst}\">\
+                    "<hp:ctrl><hp:{tag} number=\"{number}\" prefixChar=\"{prefix}\" suffixChar=\"{suffix}\" instId=\"{inst}\">\
 <hp:subList id=\"\" textDirection=\"HORIZONTAL\" lineWrap=\"BREAK\" vertAlign=\"TOP\" linkListIDRef=\"0\" linkListNextIDRef=\"0\" textWidth=\"0\" textHeight=\"0\" hasTextRef=\"0\" hasNumRef=\"0\">"
                 ));
                 emit_cell_content(out, body, ctx, next_id);
-                out.push_str(&format!("</hp:subList></hp:{tag}></hp:ctrl></hp:run>"));
+                out.push_str(&format!("</hp:subList></hp:{tag}></hp:ctrl>"));
             }
         }
+        out.push_str("</hp:run>");
     }
     out.push_str("</hp:p>");
 }
@@ -4438,7 +4572,9 @@ fn emit_table(out: &mut String, tid: u64, t: &EmitTable, ctx: &BodyCtx, next_id:
         }
         (r..end).map(rh_of).sum()
     };
-    let height = (0..rows).map(rh_of).sum::<u64>();
+    let height = t
+        .object_height
+        .map_or_else(|| (0..rows).map(rh_of).sum::<u64>(), |h| h.max(0) as u64);
     let w = w_total; // table box width = sum of column widths
                      // Outer margins: unknown (editor tables) → the legacy 283 box. See `emit_outer_margin`.
     let [oml, omr, omt, omb] = t.outer_margin.map_or([283; 4], |m| m.map(|v| v.max(0)));
@@ -4522,9 +4658,17 @@ fn emit_table(out: &mut String, tid: u64, t: &EmitTable, ctx: &BodyCtx, next_id:
             // Cell padding: its OWN margins when declared (hasMargin="1"), else the table default.
             let has_margin = if cell.padding.is_some() { "1" } else { "0" };
             let [cml, cmr, cmt, cmb] = cell.padding.unwrap_or([iml, imr, imt, imb]);
+            let attrs = cell.attrs.as_deref().cloned().unwrap_or_default();
+            let (name, protect, editable) = (
+                xml_escape(&attrs.name).replace('"', "&quot;"),
+                u8::from(attrs.protect),
+                u8::from(attrs.editable),
+            );
+            let (direction, wrap, align) =
+                (attrs.text_direction, attrs.line_wrap, attrs.vert_align);
             out.push_str(&format!(
-                "<hp:tc name=\"\" header=\"{header}\" hasMargin=\"{has_margin}\" protect=\"0\" editable=\"0\" dirty=\"0\" borderFillIDRef=\"{cellbf}\">\
-<hp:subList id=\"\" textDirection=\"HORIZONTAL\" lineWrap=\"BREAK\" vertAlign=\"CENTER\" linkListIDRef=\"0\" linkListNextIDRef=\"0\" textWidth=\"0\" textHeight=\"0\" hasTextRef=\"0\" hasNumRef=\"0\">"
+                "<hp:tc name=\"{name}\" header=\"{header}\" hasMargin=\"{has_margin}\" protect=\"{protect}\" editable=\"{editable}\" dirty=\"0\" borderFillIDRef=\"{cellbf}\">\
+<hp:subList id=\"\" textDirection=\"{direction}\" lineWrap=\"{wrap}\" vertAlign=\"{align}\" linkListIDRef=\"0\" linkListNextIDRef=\"0\" textWidth=\"0\" textHeight=\"0\" hasTextRef=\"0\" hasNumRef=\"0\">"
             ));
             // The cell's full content — paragraphs AND nested tables, recursively.
             emit_cell_content(out, &cell.content, ctx, next_id);
@@ -4752,85 +4896,56 @@ mod tests {
         })
     }
 
-    /// .hwp lift 의 수식은 **자기 문단 하나**(object_paragraph)라 `EmitBlock::Equation` 으로 나간다 —
-    /// 예전 그대로. 반면 HWPX 는 수식이 런 안에서 텍스트 **옆에** 산다: 그 문단까지 Equation 으로
-    /// 뭉개면 텍스트가 조용히 사라진다("사용자 콘텐츠 삭제 금지"). 두 모양을 모두 잠근다.
+    /// 수식 · 그림은 글이 있든 없든 문단의 런 안에서 제 차례에 나간다: 옆의 글도, 둘째 그림도, 문단 모양 · 쪽 나눔 · 글자 크기도 남는다.
+    /// U+FFFC 는 개체의 자리표시라 글로 나가지 않는다.
     #[test]
-    fn equation_only_paragraph_emits_as_object_mixed_one_keeps_its_text() {
-        // (a) 수식만 있는 문단 → 전용 오브젝트 문단(.hwp 경로, 바이트동일 유지).
-        let only = para_with(vec![Inline::Equation(eq_ref("1 over 2"))]);
-        assert!(matches!(project_block(&only), EmitBlock::Equation(_)));
-
-        // (b) 텍스트 + 수식 섞인 문단(HWPX 모양) → 일반 문단 + 인라인 수식 조각.
-        let mixed = para_with(vec![
-            Inline::Text("앞".into()),
-            Inline::Equation(eq_ref("a over b")),
-            Inline::Text("뒤".into()),
-        ]);
-        let EmitBlock::Para { runs, .. } = project_block(&mixed) else {
-            panic!("섞인 문단은 Para 로 나가야 한다");
-        };
-        let texts: String = runs
-            .iter()
-            .filter_map(|p| match p {
-                RunPiece::Text(t, _) => Some(t.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(texts, "앞뒤", "수식 옆 텍스트가 살아 있어야 한다");
-        assert_eq!(
-            runs.iter()
-                .filter(|p| matches!(p, RunPiece::Equation(_)))
-                .count(),
-            1,
-            "수식도 인라인 조각으로 함께 나가야 한다"
-        );
-    }
-
-    fn img_ref() -> ImageRef {
-        ImageRef {
+    fn objects_ride_in_the_runs_of_their_paragraph() {
+        let img_ref = || ImageRef {
             bin_ref: "image1".into(),
             width: 4000,
             height: 3000,
             ..Default::default()
-        }
-    }
-
-    /// Issue 82: a picture riding on a text host must not become EmitBlock::Image (that drops
-    /// the text). Image-only paragraphs keep the dedicated object path.
-    #[test]
-    fn image_only_paragraph_emits_as_object_mixed_one_keeps_its_text() {
-        let only = para_with(vec![Inline::Image(img_ref())]);
-        assert!(matches!(project_block(&only), EmitBlock::Image { .. }));
-
-        let placeholder = para_with(vec![
-            Inline::Text("\u{FFFC}".into()),
-            Inline::Image(img_ref()),
-        ]);
-        assert!(
-            matches!(project_block(&placeholder), EmitBlock::Image { .. }),
-            "U+FFFC 자리표시만 있는 호스트는 그림 전용 문단으로 나간다"
-        );
-
-        let mixed = para_with(vec![Inline::Text("본문".into()), Inline::Image(img_ref())]);
-        let EmitBlock::Para { runs, .. } = project_block(&mixed) else {
-            panic!("텍스트+그림 호스트는 Para 로 나가야 한다");
         };
-        let texts: String = runs
-            .iter()
-            .filter_map(|p| match p {
-                RunPiece::Text(t, _) => Some(t.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(texts, "본문", "그림 옆 텍스트가 살아 있어야 한다");
-        assert_eq!(
+        let pieces = |content: Vec<Inline>| -> String {
+            let block = Block::Paragraph(Paragraph {
+                para_shape: 4,
+                page_break_before: true,
+                runs: vec![Run {
+                    char_shape: 7,
+                    content,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+            let EmitBlock::Para {
+                para_shape: 4,
+                page_break: true,
+                runs,
+                ..
+            } = project_block(&block)
+            else {
+                panic!("문단 모양과 쪽 나눔이 남아야 한다");
+            };
             runs.iter()
-                .filter(|p| matches!(p, RunPiece::Image(_)))
-                .count(),
-            1,
-            "그림도 인라인 조각으로 함께 나가야 한다"
-        );
+                .map(|(shape, piece)| {
+                    assert_eq!(*shape, Some(7));
+                    match piece {
+                        RunPiece::Text(t) => t.clone(),
+                        RunPiece::Equation(eq) => format!("[{}]", eq.script),
+                        RunPiece::Image(_) => "[그림]".into(),
+                        _ => "?".into(),
+                    }
+                })
+                .collect()
+        };
+        let eq = || Inline::Equation(eq_ref("1 over 2"));
+        let img = || Inline::Image(img_ref());
+        let text = |t: &str| Inline::Text(t.into());
+        assert_eq!(pieces(vec![eq()]), "[1 over 2]");
+        assert_eq!(pieces(vec![text("앞"), eq(), text("뒤")]), "앞[1 over 2]뒤");
+        assert_eq!(pieces(vec![text("\u{FFFC}"), img()]), "[그림]");
+        assert_eq!(pieces(vec![img(), img(), eq()]), "[그림][그림][1 over 2]");
+        assert_eq!(pieces(vec![text("본문"), img()]), "본문[그림]");
     }
 
     /// 섞인 문단이 실제 XML 로 나갈 때 텍스트와 `<hp:equation>` 이 **둘 다** 있어야 한다
@@ -5135,6 +5250,32 @@ mod tests {
             vec![Some(7), Some(7), None],
             "HWPX 순서"
         );
+        // 글자 모양도 앵커의 것 — 한컴이 그 크기로 표 아래 간격을 정한다.
+        let sized = |shape: usize, char_shape: usize| {
+            let Block::Paragraph(mut p) = anchor(shape, SourceFormat::Hwp5) else {
+                unreachable!()
+            };
+            p.runs = vec![Run {
+                char_shape,
+                ..Default::default()
+            }];
+            Block::Paragraph(p)
+        };
+        let chars: Vec<Option<usize>> = emit_blocks(&[
+            sized(3, 21),
+            table(None),
+            text(),
+            table(None),
+            sized(5, 22),
+            table(Some(8)),
+        ])
+        .into_iter()
+        .filter_map(|b| match b {
+            EmitBlock::Table(t) => Some(t.holder_char),
+            _ => None,
+        })
+        .collect();
+        assert_eq!(chars, vec![Some(21), None, None]);
         // 칸 안 표도 같은 함수를 지난다.
         let cell_table = Table {
             rows: 1,
@@ -6279,6 +6420,77 @@ mod tests {
         );
     }
 
+    /// A converted document brings its 글머리표: one definition for the paragraphs that share it, and each
+    /// paragraph's own level and tick. The template header has no bullet pool.
+    #[test]
+    fn from_scratch_keeps_the_bullets_of_its_paragraphs() {
+        let tick = Bullet {
+            mark: "☐".into(),
+            checked_mark: "☑".into(),
+            checkable: true,
+            ..Default::default()
+        };
+        let dot = Bullet {
+            mark: "<●>".into(),
+            text_offset: 300,
+            text_offset_percent: false,
+            auto_indent: false,
+            ..Default::default()
+        };
+        let bullets =
+            [(&tick, 0, false), (&tick, 0, true), (&dot, 2, false)].map(|(def, level, checked)| {
+                ParaBullet {
+                    def: def.clone(),
+                    level,
+                    checked,
+                }
+            });
+        let mut doc = SemanticDoc::default();
+        doc.para_shapes.push(ParaShape::default());
+        doc.para_shapes.extend(bullets.iter().map(|b| ParaShape {
+            bullet: Some(Box::new(b.clone())),
+            ..Default::default()
+        }));
+        doc.sections.push(Section {
+            blocks: (0..4)
+                .map(|para_shape| {
+                    Block::Paragraph(Paragraph {
+                        para_shape,
+                        runs: vec![Run {
+                            content: vec![Inline::Text(format!("문단 {para_shape}"))],
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    })
+                })
+                .collect(),
+            ..Default::default()
+        });
+        let out = serialize(&doc).unwrap();
+        assert!(crate::export::validate_open_safety(&out).ok);
+        let header = Package::open(&out)
+            .and_then(|p| p.read_part("Contents/header.xml"))
+            .unwrap();
+        let header = String::from_utf8(header).unwrap();
+        assert!(header.contains("<hh:bullets itemCnt=\"2\">"));
+        assert!(header.find("</hh:bullets>") < header.find("<hh:paraProperties"));
+
+        let again = parse_semantic(&out).unwrap();
+        let read: Vec<_> = again.sections[0]
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Paragraph(p) => {
+                    Some(again.para_shapes[p.para_shape].bullet.as_deref().cloned())
+                }
+                Block::Table(_) => None,
+            })
+            .collect();
+        let [a, b, c] = bullets;
+        // The template's own first paragraph comes before the document's.
+        assert_eq!(read, [None, None, Some(a), Some(b), Some(c)]);
+    }
+
     #[test]
     fn from_scratch_header_splices_after_secpr() {
         let mut doc = SemanticDoc::default();
@@ -6328,6 +6540,20 @@ mod tests {
         assert!(
             sec0.contains(r#"applyPageType="BOTH""#) && sec0.contains("머리말텍스트"),
             "header body text emitted"
+        );
+    }
+
+    /// The first paragraph is as tall as its own character: the blank page's line record goes, and the runs of the
+    /// section setup and the page number take that character. The header's paragraphs keep theirs.
+    #[test]
+    fn the_stub_takes_the_character_of_the_first_content() {
+        let stub = r#"<hs:sec><hp:p id="0" paraPrIDRef="0" styleIDRef="0" pageBreak="0"><hp:run charPrIDRef="0"><hp:secPr id=""/><hp:ctrl><hp:header id="1"><hp:subList id=""><hp:p id="2"><hp:run charPrIDRef="0"><hp:t>머리</hp:t></hp:run></hp:p></hp:subList></hp:header></hp:ctrl></hp:run><hp:run charPrIDRef="0"><hp:t/></hp:run><hp:linesegarray><hp:lineseg textpos="0" vertsize="1000"/></hp:linesegarray><hp:run charPrIDRef="0"><hp:ctrl><hp:pageNum pos="BOTTOM_CENTER"/></hp:ctrl></hp:run></hp:p></hs:sec>"#;
+        let mut s = stub.to_string();
+        let piece = r#"<hp:p id="9" paraPrIDRef="3" styleIDRef="0" pageBreak="0"><hp:run charPrIDRef="7"><hp:t></hp:t></hp:run></hp:p>"#;
+        assert!(merge_first_block_into_stub(&mut s, piece));
+        assert_eq!(
+            s,
+            r#"<hs:sec><hp:p id="0" paraPrIDRef="3" styleIDRef="0" pageBreak="0"><hp:run charPrIDRef="7"><hp:secPr id=""/><hp:ctrl><hp:header id="1"><hp:subList id=""><hp:p id="2"><hp:run charPrIDRef="0"><hp:t>머리</hp:t></hp:run></hp:p></hp:subList></hp:header></hp:ctrl></hp:run><hp:run charPrIDRef="7"><hp:t/></hp:run><hp:run charPrIDRef="7"><hp:ctrl><hp:pageNum pos="BOTTOM_CENTER"/></hp:ctrl></hp:run><hp:run charPrIDRef="7"><hp:t></hp:t></hp:run></hp:p></hs:sec>"#
         );
     }
 

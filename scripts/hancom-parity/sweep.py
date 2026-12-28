@@ -590,7 +590,7 @@ def summarize(results: list[dict]) -> tuple[dict, str]:
         ts = table_structure(r.get("visual_pages", []))
         mark = "" if r["cand_pages"] == r["ref_pages"] else (" ▲" if r["cand_pages"] > r["ref_pages"] else " ▼")
         lc = r.get("layout_check") or {}
-        lc_cell = (f"{lc.get('our_pages', '–')}/{lc.get('oracle_pages', '–')} · "
+        lc_cell = (f"{lc.get('our_pages', '–')}/{lc.get('rhwp_pages', '–')} · "
                    f"{_fmt(lc.get('line_exact_pct'), 1)}/{_fmt(lc.get('cell_exact_pct'), 1)}"
                    if lc.get("score_kind") == "scorable" or "our_pages" in lc else "–")
         lines.append(

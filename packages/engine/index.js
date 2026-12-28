@@ -255,6 +255,14 @@ export class HwpDoc {
       return s == null ? null : JSON.parse(s);
     });
   }
+  /** The tick box (확인란 글머리표) under (x,y) in own-render px — `{section, block, path, para, checked, x, y, w,
+   *  h}` with the address `SetParagraphShape` takes — or `null` (018). */
+  tickBoxAt(page, x, y) {
+    return this.#call((r) => {
+      const s = r.tickBoxAt(page, x, y);
+      return s == null ? null : JSON.parse(s);
+    });
+  }
   /** Cell-addressed caret, geometry half (issue 053): the caret rect `{page, x, top, height}` (own-render
    *  px + the owning page) at char `offset` of the `para`-th editor paragraph of cell `(row, col)` of the
    *  table block at `(section, block)`, or `null` when the address doesn't resolve (018). A PAST-END

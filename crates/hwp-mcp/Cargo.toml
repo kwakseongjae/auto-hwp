@@ -73,6 +73,8 @@ hwp-model = { workspace = true }
 # Issue 050: the image-insert HWPX round-trip test inspects the exported package (BinData part + section
 # `binaryItemIDRef`) to PROVE the inserted image is embedded. Dev-only (no impact on the wasm lib / ship).
 hwp-hwpx = { workspace = true }
+# tick_boxes: reads the placed marks.
+hwp-typeset = { workspace = true }
 base64 = "0.21"
 # pool_shape_identity: rebuilds a corpus package with variant header entries (dev-only).
 zip = { workspace = true }

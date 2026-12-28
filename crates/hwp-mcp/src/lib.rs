@@ -1924,6 +1924,7 @@ pub enum Intent {
     /// field optional, at least one required. Only this paragraph changes: export clones its ORIGINAL
     /// paraPr and patches just these attributes (other paragraphs sharing it keep their id). One undo
     /// unit. Layout does not read `keep_with_next`/`widow_orphan` yet (values are written + exported).
+    /// `checked` ticks or clears the paragraph's tick box (확인란 글머리표 ☐ → ☑); a paragraph without one refuses.
     SetParagraphShape {
         section: usize,
         block: usize,
@@ -1939,6 +1940,8 @@ pub enum Intent {
         /// Percent (≥ 1).
         #[serde(default)]
         line_spacing_pct: Option<u32>,
+        #[serde(default)]
+        checked: Option<bool>,
         /// #490 — the paragraph of a table cell instead: the cell this path reaches, and its block `para`.
         /// Both or neither.
         #[serde(default)]
@@ -4152,6 +4155,7 @@ fn apply_at_revision(
             page_break_before,
             align,
             line_spacing_pct,
+            checked,
             path,
             para,
         } => {
@@ -4161,6 +4165,7 @@ fn apply_at_revision(
                 page_break_before,
                 align: align.map(ParaAlign::to_model),
                 line_spacing_pct,
+                checked,
             };
             let op = match (path.filter(|p| !p.is_empty()), para) {
                 (Some(path), Some(para)) => hwp_ops::Op::SetCellParagraphShape {

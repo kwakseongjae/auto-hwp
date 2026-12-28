@@ -93,6 +93,8 @@ pub struct BorderFillDef {
     pub diagonal: Option<CellDiagonal>,
     /// True if ANY edge draws a visible line (a `line_type` other than 선없음).
     pub has_border: bool,
+    /// The picture the cell is filled with: its `binaryItemIDRef` and the whole `<hc:imgBrush>`.
+    pub image: Option<(String, String)>,
 }
 
 impl SemanticDoc {
@@ -475,6 +477,10 @@ pub struct Paragraph {
     /// [`source_line_metrics`], this is never consulted by layout, line breaking, pagination, paint,
     /// or editing. It contains no text offset, flag bits, glyph, font, or binary provenance.
     pub source_line_geometry: Vec<SourceLineGeometry>,
+    /// EXPORT ONLY: the line records of a binary `.hwp` table-cell paragraph of plain text, written back as its
+    /// `<hp:linesegarray>` — the reopened file then breaks the cell where Hangul did ([`Paragraph::stored_lines`]).
+    /// Empty for every other paragraph.
+    pub line_records: Vec<LineRecord>,
     /// RENDER-IR ONLY (#645, never serialized): the lines Hangul stored for an HWPX **table-cell**
     /// paragraph (`<hp:lineseg>` text and box geometry), kept only when the paragraph is
     /// plain text (no control, object, tab or other inline control — so `textpos` is a character index).
@@ -519,6 +525,20 @@ pub struct StoredLine {
     pub vertical_size: HwpUnit,
     /// The stored advance after the line (`spacing`, HWPUNIT).
     pub spacing: HwpUnit,
+}
+
+/// One line of [`Paragraph::line_records`] — the fields of `<hp:lineseg>`, `text_pos` in UTF-16 units, sizes in HWPUNIT.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LineRecord {
+    pub text_pos: u32,
+    pub vert_pos: HwpUnit,
+    pub vert_size: HwpUnit,
+    pub text_height: HwpUnit,
+    pub baseline: HwpUnit,
+    pub spacing: HwpUnit,
+    pub horz_pos: HwpUnit,
+    pub horz_size: HwpUnit,
+    pub flags: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -699,13 +719,13 @@ pub enum Inline {
 /// text-box paragraphs (`<hp:drawText><hp:subList>`), which are NOT body paragraphs (issue 80: they
 /// stay out of the section's paragraph stream and the stored-layout pairing).
 ///
-/// Carried, not yet consumed: typesetting, painting, caret offsets, text extraction and editing all
-/// ignore it, so adding it changed no output. The host paragraph is never `simple`, so a save re-emits
-/// the shape's original XML verbatim — this struct is never serialized.
+/// The host paragraph is never `simple`, so a save re-emits the shape's original XML verbatim; a document without
+/// XML (a converted `.hwp`) writes [`ShapeRef::markup`].
 #[derive(Clone, Debug, Default)]
 pub struct ShapeRef {
     pub kind: ShapeKind,
-    /// Box size (`<hp:sz>`, HWPUNIT). For a member of a group, the current size (`<hp:curSz>`).
+    /// Box size (`<hp:sz>`, HWPUNIT). For a member of a group, the current size (`<hp:curSz>`) — its place and size as
+    /// drawn are [`ShapeRef::group_box`].
     pub width: HwpUnit,
     pub height: HwpUnit,
     /// Placement (`<hp:pos>`): a 글자처럼 취급 shape is one inline atom of the host line; otherwise it
@@ -721,8 +741,9 @@ pub struct ShapeRef {
     pub text_wrap: String,
     /// `<hp:outMargin>` — left, right, top, bottom.
     pub out_margin: [HwpUnit; 4],
-    /// A group member's position inside its group (`<hp:offset>`).
-    pub offset: (HwpUnit, HwpUnit),
+    /// A group member's box — x, y, width, height — inside its outermost group ([`group_member_box`]). `None` = not a
+    /// member, or a turned one.
+    pub group_box: Option<[HwpUnit; 4]>,
     /// Outline (`<hp:lineShape>`): `None` style means no stroke. Width in HWPUNIT.
     pub line_color: Option<crate::types::Color>,
     pub line_width: HwpUnit,
@@ -733,6 +754,66 @@ pub struct ShapeRef {
     pub text_box: Option<TextBox>,
     /// The members of a group (`ShapeKind::Container`).
     pub children: Vec<ShapeRef>,
+    /// The element for a document with no XML of its own (a binary `.hwp`). `None` = the host paragraph's
+    /// original XML carries the shape.
+    pub markup: Option<Box<ShapeMarkup>>,
+}
+
+/// An OWPML shape element cut where its text box's paragraphs and its members go: `head` + body + members +
+/// `tail`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShapeMarkup {
+    pub head: String,
+    pub tail: String,
+    /// `BinData` references of the pictures drawn by the markup.
+    pub images: Vec<String>,
+}
+
+/// Where a group member of the original size `size` (`<hp:orgSz>`) lands inside its outermost group: `transforms` are
+/// its `<hp:renderingInfo>` matrices in the file's order (row-major 2×3, outermost first), all applied to
+/// `(0, 0, size)`. `None` when one of them turns it. In all 185 groups of a document corpus the members' boxes
+/// fill exactly the box of the group.
+pub fn group_member_box(
+    transforms: &[[f64; 6]],
+    (width, height): (HwpUnit, HwpUnit),
+) -> Option<[HwpUnit; 4]> {
+    let (mut scale, mut shift) = ([1.0, 1.0], [0.0, 0.0]);
+    for &[a, b, dx, c, d, dy] in transforms {
+        if b.abs() > 1e-3 || c.abs() > 1e-3 {
+            return None;
+        }
+        shift = [shift[0] + scale[0] * dx, shift[1] + scale[1] * dy];
+        scale = [scale[0] * a, scale[1] * d];
+    }
+    let (w, h) = (scale[0] * f64::from(width), scale[1] * f64::from(height));
+    // A mirrored member has a negative size.
+    let rect = [
+        shift[0] + w.min(0.0),
+        shift[1] + h.min(0.0),
+        w.abs(),
+        h.abs(),
+    ];
+    Some(rect.map(|v| v.round() as HwpUnit))
+}
+
+impl ShapeRef {
+    /// The shapes a group draws, in drawing order: its members, and those of the groups inside it.
+    pub fn members(&self) -> Vec<&ShapeRef> {
+        self.children
+            .iter()
+            .flat_map(|c| match c.kind {
+                ShapeKind::Container => c.members(),
+                _ => vec![c],
+            })
+            .collect()
+    }
+
+    /// Every block list inside the shape: its text box, and its members' text boxes.
+    pub fn bodies(&self) -> Vec<&[Block]> {
+        let own = self.text_box.iter().map(|t| t.body.as_slice());
+        own.chain(self.children.iter().flat_map(ShapeRef::bodies))
+            .collect()
+    }
 }
 
 /// What kind of 도형. Kinds without their own variant keep the OWPML element name.
@@ -928,6 +1009,17 @@ pub struct Table {
     /// LAYOUT READS THIS (#544, `hwp_typeset::table_floats_over_text`): such a table takes no flow height
     /// and is drawn at its `<hp:pos>` against its host paragraph, whose line it leaves in place.
     pub float_placement: Option<TableFloat>,
+    /// EXPORT ONLY: `textWrap` and `<hp:pos>` of a binary `.hwp` table that stands in the text flow without being
+    /// 글자처럼 취급 (`TOP_AND_BOTTOM`, `SQUARE`, …), so the converted file anchors it to its paragraph the same way.
+    /// Layout does not read it: the reopened file's own `<hp:pos>` decides.
+    pub flow_placement: Option<TableFloat>,
+    /// EXPORT ONLY: where a binary `.hwp` table stands in its host paragraph — the block before it, or before the
+    /// other tables of that paragraph — as the count of text characters (U+FFFC excepted) ahead of it. Set when that
+    /// paragraph also has text or a second table, so the converted file keeps them in one `<hp:p>`, in order. `None` =
+    /// the table is alone in its paragraph, or the paragraph is not known.
+    pub host_offset: Option<usize>,
+    /// EXPORT ONLY: `<hp:tbl pageBreak>` of a binary `.hwp` table. `None` = `CELL`.
+    pub page_break: Option<TablePageBreak>,
     /// EXPORT (#483 `SetTableProps`): placement attributes an op set explicitly. The HWPX writer applies
     /// them to the emitted `<hp:tbl pageBreak repeatHeader>` / the table's own `<hp:pos treatAsChar>` —
     /// patched onto the original bytes for a parsed table, at emission for a synthesized or re-emitted
@@ -975,6 +1067,11 @@ pub struct Table {
     /// the stored row heights (rows grown to their lines). See [`Table::grow_fixed_rows`] for when it
     /// caps the growth. `None` for HWPX and floating tables.
     pub stored_object_height: Option<HwpUnit>,
+    /// The height Hangul drew this one-row table at when it is less than the row's own (the object height of a table that is
+    /// not 글자처럼 취급). At the foot of a page Hangul lowers such a row to what is left when its text still fits,
+    /// instead of moving the table: every one-row table of the public corpus saved lower than its cells whose lines do
+    /// not run on to a next page (8 of 8) holds them all. `None` for a table drawn at its rows' height or over pages.
+    pub page_foot_height: Option<HwpUnit>,
     /// 「크기 고정」 — `<hp:sz protect="1">`. Hangul keeps a locked table at its saved size: a row stays at its
     /// declared height even where a cell holds more lines than fit, while the same cell in an unlocked
     /// table grows its row. The saved table heights of the public corpus say so (343 HWPX files: every
@@ -1179,6 +1276,59 @@ pub fn stored_line_extent(lines: impl IntoIterator<Item = (i64, i64)>) -> Option
         lines.iter().map(|&(_, height)| height).sum()
     };
     HwpUnit::try_from(extent.max(0)).ok()
+}
+
+/// The row heights the stored cell heights imply, from `(row, row span, height)` of each cell; 0 = nothing sizes the
+/// row. A file stores no row heights of its own.
+///
+/// 1. a one-row cell gives its row's height;
+/// 2. a merged cell whose rows are all known but one gives that one what is left, until no cell settles another row;
+/// 3. what a merged cell still lacks goes to the last row it covers without a height, else to its last row — not evenly,
+///    which would raise its short rows to the average (#074).
+pub fn rows_from_cell_heights(
+    cells: impl IntoIterator<Item = (usize, usize, HwpUnit)>,
+    rows: usize,
+) -> Vec<HwpUnit> {
+    let mut heights: Vec<HwpUnit> = vec![0; rows];
+    let mut merged: Vec<(std::ops::Range<usize>, HwpUnit)> = Vec::new();
+    for (row, span, height) in cells {
+        if row >= rows || height <= 0 {
+        } else if span <= 1 {
+            heights[row] = heights[row].max(height);
+        } else {
+            merged.push((row..(row + span).min(rows), height));
+        }
+    }
+    merged.sort_by_key(|(covers, _)| covers.len());
+    let lacking = |heights: &[HwpUnit], covers: &std::ops::Range<usize>, height: HwpUnit| {
+        height.saturating_sub(heights[covers.clone()].iter().sum())
+    };
+    let mut settled = true;
+    while std::mem::take(&mut settled) {
+        for (covers, height) in &merged {
+            let mut open = covers.clone().filter(|&r| heights[r] == 0);
+            let (Some(row), None) = (open.next(), open.next()) else {
+                continue;
+            };
+            let left = lacking(&heights, covers, *height);
+            if left > 0 {
+                heights[row] = left;
+                settled = true;
+            }
+        }
+    }
+    for (covers, height) in &merged {
+        let left = lacking(&heights, covers, *height);
+        if left > 0 {
+            let row = covers
+                .clone()
+                .rev()
+                .find(|&r| heights[r] == 0)
+                .unwrap_or(covers.end - 1);
+            heights[row] += left;
+        }
+    }
+    heights
 }
 
 /// True when any block in a cell's body tree is edited — the cell's CONTENT was replaced or changed.
@@ -1844,7 +1994,44 @@ pub struct Cell {
     /// OWPML 제목 셀 (`<hp:tc header="1">`, 셀 속성 「제목 셀」) as parsed — the rows a table's
     /// `repeatHeader` repeats ([`Table::repeats_first_row`]). Re-emitted as written.
     pub header: bool,
+    /// EXPORT ONLY: what the cell says about itself beyond the fields above. `None` = the values of a new cell.
+    pub attrs: Option<Box<CellAttrs>>,
     pub dirty: Dirty,
+}
+
+/// `<hp:tc name protect editable>` and `<hp:subList textDirection lineWrap vertAlign>` (OWPML tokens) — see
+/// [`Cell::attrs`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CellAttrs {
+    /// 셀 필드 이름.
+    pub name: String,
+    pub protect: bool,
+    /// 양식 모드에서 편집 가능.
+    pub editable: bool,
+    pub text_direction: String,
+    /// `BREAK`, or `SQUEEZE` for a cell set to 「한 줄로 입력」.
+    pub line_wrap: String,
+    pub vert_align: String,
+}
+
+impl Default for CellAttrs {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            protect: false,
+            editable: false,
+            text_direction: "HORIZONTAL".to_string(),
+            line_wrap: "BREAK".to_string(),
+            vert_align: "CENTER".to_string(),
+        }
+    }
+}
+
+impl CellAttrs {
+    /// [`Cell::attrs`] of a cell with these values: `None` when they are the ones of a new cell.
+    pub fn boxed(self) -> Option<Box<Self>> {
+        (self != Self::default()).then(|| Box::new(self))
+    }
 }
 
 /// One cell edge's rendered border (a side of the box). Lifted from a borderFill `BorderLine`.
@@ -1874,6 +2061,10 @@ pub enum LineStyle {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CellDiagonal {
     pub kind: DiagonalKind,
+    /// The rays each direction draws, `[slash, backslash]`, as the file's 3-bit codes: 0 = none, 2 = the one
+    /// corner-to-corner line, 3 / 6 / 7 = that line with more rays. Only `kind` is drawn; the codes are kept so a
+    /// file written from this one says what the original did.
+    pub rays: [u8; 2],
     pub color: crate::types::Color,
     /// Stroke width in device px (f64 — same hairline rationale as [`CellEdge::width_px`]).
     pub width_px: f64,
@@ -1886,6 +2077,17 @@ pub enum DiagonalKind {
     Slash,
     BackSlash,
     Cross,
+}
+
+impl DiagonalKind {
+    /// [`CellDiagonal::rays`] of the plain line(s) of this kind.
+    pub fn rays(self) -> [u8; 2] {
+        match self {
+            DiagonalKind::Slash => [2, 0],
+            DiagonalKind::BackSlash => [0, 2],
+            DiagonalKind::Cross => [2, 2],
+        }
+    }
 }
 
 /// How content is distributed across a column zone.
@@ -2000,6 +2202,7 @@ impl Default for Cell {
             height_delta: 0,
             content_edited: false,
             header: false,
+            attrs: None,
             dirty: Dirty::default(),
         }
     }
@@ -2111,7 +2314,8 @@ impl SemanticDoc {
             }
         }
         fn shape(s: &ShapeRef) -> usize {
-            os_str(&s.vert_rel_to)
+            s.markup.as_ref().map_or(0, |m| m.head.len() + m.tail.len())
+                + os_str(&s.vert_rel_to)
                 + os_str(&s.horz_rel_to)
                 + os_str(&s.vert_align)
                 + os_str(&s.horz_align)
@@ -2209,6 +2413,40 @@ impl SemanticDoc {
                 * (size_of::<usize>() + size_of::<u64>())
                 * 3
             + self.char_shape_derived.len() * size_of::<usize>() * 2 * 3
+    }
+}
+
+#[cfg(test)]
+mod row_height_tests {
+    use super::rows_from_cell_heights;
+
+    #[test]
+    fn a_merged_cell_gives_the_one_row_nothing_else_sizes_what_is_left() {
+        // Rows 1 and 2 share a 1,449 cell; row 2 alone is 1,024, so row 1 is 425 — not 1,449 + 425 from the last row.
+        let cells = [(0, 1, 500), (2, 1, 1_024), (1, 2, 1_449), (0, 2, 925)];
+        assert_eq!(rows_from_cell_heights(cells, 3), [500, 425, 1_024]);
+        // One settled row settles the next.
+        let chain = [(0, 1, 100), (0, 2, 300), (1, 2, 500)];
+        assert_eq!(rows_from_cell_heights(chain, 3), [100, 200, 300]);
+        // … also when the merged cell that waits for it is listed first: 300 is not all of row 1.
+        let waits = [(0, 2, 300), (1, 2, 300), (2, 1, 100)];
+        assert_eq!(rows_from_cell_heights(waits, 3), [100, 200, 100]);
+    }
+
+    #[test]
+    fn what_no_row_explains_goes_to_the_last_row() {
+        // Every row is known and the merged cell is taller.
+        assert_eq!(
+            rows_from_cell_heights([(0, 1, 100), (1, 1, 100), (0, 2, 500)], 2),
+            [100, 400]
+        );
+        // Two rows without a height: the last of them, though a known row follows.
+        assert_eq!(
+            rows_from_cell_heights([(2, 1, 100), (0, 3, 500)], 3),
+            [0, 400, 100]
+        );
+        // Out of the table, or no height: nothing.
+        assert_eq!(rows_from_cell_heights([(5, 1, 9), (0, 1, 0)], 2), [0, 0]);
     }
 }
 

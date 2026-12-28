@@ -12,6 +12,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+use crate::shape_markup;
 use hwp_model::prelude::*;
 use rhwp::model::control::Control;
 use rhwp::model::document::Document as RDoc;
@@ -19,9 +20,13 @@ use rhwp::model::page::PageDef;
 use rhwp::model::paragraph::Paragraph as RParagraph;
 use rhwp::model::shape::CaptionDirection as RCaptionDirection;
 use rhwp::model::style::{
-    Alignment, CharShape as RCharShape, ParaShape as RParaShape, UnderlineType,
+    Alignment, Bullet as RBullet, CharShape as RCharShape, HeadType, ParaShape as RParaShape,
+    UnderlineType,
 };
-use rhwp::model::table::Table as RTable;
+use rhwp::model::table::{
+    Cell as RCell, Table as RTable, TablePageBreak as RTablePageBreak, VerticalAlign,
+    CELL_FLAG_EDITABLE_IN_FORM, CELL_FLAG_PROTECT,
+};
 
 /// Parse HWP/HWPX bytes via rhwp and lift into our format-neutral `SemanticDoc`.
 pub fn parse_to_semantic(bytes: &[u8]) -> Result<SemanticDoc> {
@@ -89,7 +94,8 @@ impl<'a> Lifter<'a> {
             out.char_shapes.push(cs);
         }
         for (i, rps) in self.doc.doc_info.para_shapes.iter().enumerate() {
-            let ps = lift_para_shape(rps);
+            let mut ps = lift_para_shape(rps);
+            ps.bullet = lift_bullet(rps, &self.doc.doc_info.bullets).map(Box::new);
             let idx = out.para_shapes.len();
             self.para_id_to_idx.insert(i as u16, idx);
             out.header_pools.para.insert(i as u64, ps.clone());
@@ -187,7 +193,10 @@ impl<'a> Lifter<'a> {
             let inline = match ctrl {
                 Control::Picture(pic) => self.lift_picture(pic).map(Inline::Image),
                 Control::Equation(eq) => Some(Inline::Equation(lift_equation(eq))),
-                Control::Shape(shape) => self.lift_chart(shape).map(Inline::Chart),
+                Control::Shape(shape) => self
+                    .lift_chart(shape)
+                    .map(Inline::Chart)
+                    .or_else(|| self.lift_shape(shape).map(Inline::Shape)),
                 _ => None,
             };
             if let Some(inline) = inline {
@@ -280,9 +289,23 @@ impl<'a> Lifter<'a> {
 
         // Tables remain block-level. Renderable picture/equation/chart controls were already woven
         // into the host run above, in stable source order.
-        for ctrl in &p.controls {
+        let tables = p
+            .controls
+            .iter()
+            .filter(|c| matches!(c, Control::Table(_)))
+            .count();
+        for (index, ctrl) in p.controls.iter().enumerate() {
             match ctrl {
-                Control::Table(t) => blocks.push(Block::Table(self.lift_table(t))),
+                Control::Table(t) => {
+                    let mut table = self.lift_table(t);
+                    if tables > 1 || !text_empty {
+                        let at = positions.get(index).copied().unwrap_or(usize::MAX);
+                        let before = p.text.chars().take(at).filter(|c| *c != '\u{FFFC}');
+                        table.host_offset = Some(before.count());
+                        table.holder_char_shape = self.control_char_shape(p, &positions, index);
+                    }
+                    blocks.push(Block::Table(table));
+                }
                 Control::Form(form) => {
                     if let Some(text) = form_visible_text(form) {
                         append_form_text(blocks, text);
@@ -291,6 +314,33 @@ impl<'a> Lifter<'a> {
                 _ => {}
             }
         }
+    }
+
+    /// The char shape of control `index` of `p`: a control takes 8 UTF-16 units of the paragraph, in the gap before the
+    /// character it stands ahead of.
+    fn control_char_shape(
+        &self,
+        p: &RParagraph,
+        positions: &[usize],
+        index: usize,
+    ) -> Option<usize> {
+        let at = *positions.get(index)?;
+        let ahead = positions[..index]
+            .iter()
+            .rev()
+            .take_while(|p| **p == at)
+            .count();
+        let gap = match at.checked_sub(1) {
+            Some(prev) => p.char_offsets.get(prev)? + p.text.chars().nth(prev)?.len_utf16() as u32,
+            None => 0,
+        };
+        let unit = gap + 8 * ahead as u32;
+        let shape = p
+            .char_shapes
+            .iter()
+            .rfind(|r| r.start_pos <= unit)?
+            .char_shape_id;
+        self.char_id_to_idx.get(&shape).copied()
     }
 
     /// Lift a foot/endnote: recurse its body paragraphs (which may themselves carry tables/images/
@@ -371,6 +421,12 @@ impl<'a> Lifter<'a> {
         Some(bin_ref)
     }
 
+    fn lift_shape(&self, shape: &rhwp::model::shape::ShapeObject) -> Option<ShapeRef> {
+        shape_markup::lift_shape(shape, false, &|paras| self.lift_body(paras), &|id| {
+            self.register_bin(id)
+        })
+    }
+
     /// Lift an OOXML (DrawingML) chart hosted in a drawing shape → `ChartRef` (issue 062-7). v1 handles
     /// ONLY the OOXML path: an `Ole` shape whose bin data is either a directly-injected `Chart/*.xml`
     /// (HWPX, extension "ooxml_chart") or a CFB OLE container carrying `OOXMLChartContents` (HWP5). The
@@ -446,9 +502,16 @@ impl<'a> Lifter<'a> {
             // 빈 줄의 높이는 그 문단의 글자 크기 × 줄간격인데(한컴 실측: 5pt 간격 문단 = 652
             // HWPUNIT = 500×130%), 참조를 버리면 조판기가 10pt(1000) 기본값으로 두 배를 잡는다.
             // HWPX 파서는 이미 빈 run 을 그대로 보존하므로 두 파서의 IR 도 이 쪽이 일치한다.
+            // 글자 모양이 여럿이면(표를 실은 문단: 표 자리와 문단 끝이 다르다) 가장 큰 것 — 한컴은 줄의 높이와 간격을
+            // 그 줄에서 가장 큰 글자로 정한다(저장된 표 줄 4,480개 중 4,479개).
             let idx = p
                 .char_shapes
-                .first()
+                .iter()
+                .rev()
+                .max_by_key(|r| {
+                    let shapes = &self.doc.doc_info.char_shapes;
+                    shapes.get(r.char_shape_id as usize).map(|c| c.base_size)
+                })
                 .and_then(|r| self.char_id_to_idx.get(&r.char_shape_id).copied());
             return match idx {
                 Some(i) => vec![Run {
@@ -579,7 +642,11 @@ impl<'a> Lifter<'a> {
             .map(|c| {
                 let mut blocks = Vec::new();
                 for p in &c.paragraphs {
+                    let at = blocks.len();
                     self.push_paragraph(p, &mut blocks);
+                    if let Some(Block::Paragraph(cell_para)) = blocks.get_mut(at) {
+                        cell_para.line_records = lift_line_records(p);
+                    }
                 }
                 Cell {
                     row: c.row as usize,
@@ -602,6 +669,8 @@ impl<'a> Lifter<'a> {
                         .ok()
                         .filter(|width| *width > 0),
                     stored_line_extent: stored_line_extent(c),
+                    header: c.is_header,
+                    attrs: lift_cell_attrs(c),
                     ..Default::default()
                 }
             })
@@ -666,7 +735,19 @@ impl<'a> Lifter<'a> {
             treat_as_char: lift_table_float(&t.common).map(|_| false),
             // #537 — the object height Hangul drew a 글자처럼 취급 table at.
             stored_object_height: lift_object_height(&t.common),
+            page_foot_height: lift_page_foot_height(t),
             float_placement: lift_table_float(&t.common),
+            flow_placement: lift_table_flow(&t.common),
+            page_break: Some(match t.page_break {
+                RTablePageBreak::None => TablePageBreak::None,
+                // Code 1 is the token `TABLE` and 2 `CELL` — what Hangul writes for them as `.hwpx`; rhwp's names
+                // say the opposite (its HWPX reader maps the tokens to the same codes).
+                RTablePageBreak::CellBreak => TablePageBreak::Table,
+                RTablePageBreak::RowBreak => TablePageBreak::Cell,
+            }),
+            // Without the 제목 셀 flags every converted table repeated its first row on each page it runs over.
+            title_cells_known: true,
+            repeat_first_row: t.repeat_header,
             provenance: Provenance {
                 source: Some(SourceFormat::Hwp5),
                 raw: None,
@@ -709,7 +790,7 @@ impl<'a> Lifter<'a> {
         for (i, b) in bf.borders.iter().enumerate().take(4) {
             out[i] = Some(CellEdge {
                 color: opaque(lift_text_color(b.color)),
-                style: lift_line_style(b.line_type),
+                style: lift_line_style(b.line_type, self.from_hwpx),
                 width_px: border_width_to_px(b.width),
             });
         }
@@ -735,6 +816,7 @@ impl<'a> Lifter<'a> {
         // hairline so a requested-but-zero-width diagonal still draws.
         Some(CellDiagonal {
             kind,
+            rays: [((bf.attr >> 2) & 7) as u8, ((bf.attr >> 5) & 7) as u8],
             color: opaque(lift_text_color(d.color)),
             width_px: border_width_to_px(d.width),
         })
@@ -797,11 +879,9 @@ impl<'a> Lifter<'a> {
             .as_ref()?;
         let bin_ref = self.register_bin(image.bin_data_id)?;
         Some(ImageRef {
+            source_xml: Some(shape_markup::image_brush(image, &bin_ref)),
             bin_ref,
-            width: 0,
-            height: 0,
-            treat_as_char: true,
-            source_xml: None,
+            ..Default::default()
         })
     }
 }
@@ -924,12 +1004,6 @@ fn splice_inline_objects(runs: &mut Vec<Run>, mut objects: Vec<(usize, Inline)>)
     *runs = rebuilt;
 }
 
-/// Per-row MINIMUM-height floors (HWPUNIT) from Hancom's stored cell heights — the min-row-height
-/// mechanism (issue 020). Each cell contributes `height / row_span` to every row it spans (so the sum
-/// over a merged span is preserved), taking the max across cells in a row. `apply_row_overrides` honors
-/// the result as a FLOOR, so content-driven rows are untouched and only genuinely fixed rows grow. A
-/// height of 0 (empty/unsized cell) leaves the row content-sized. See the call site for why this pairs
-/// with the trailing-leading trim to land benchmark1's 18 pages.
 /// #537 — Hangul's stored extent of a cell's lines ([`hwp_model::document::stored_line_extent`]).
 fn stored_line_extent(c: &rhwp::model::table::Cell) -> Option<i32> {
     hwp_model::document::stored_line_extent(
@@ -940,38 +1014,14 @@ fn stored_line_extent(c: &rhwp::model::table::Cell) -> Option<i32> {
     )
 }
 
+/// Per-row heights (HWPUNIT) from Hancom's stored cell heights (issue 020). A row nothing sizes is 0 = content-sized.
 fn stored_row_heights(cells: &[rhwp::model::table::Cell], rows: usize) -> Vec<i32> {
-    let mut row_h = vec![0i32; rows];
-    // ① 한 행짜리 셀이 그 행의 저장 높이를 정한다.
-    for c in cells {
-        let r = c.row as usize;
-        if c.row_span.max(1) == 1 && r < rows && c.height > 0 {
-            row_h[r] = row_h[r].max(c.height as i32);
-        }
-    }
-    // ② 세로 병합 셀은 **덮는 행들의 합이 모자랄 때만** 부족분을 마지막 행에 더한다.
-    //    균등 분배(height/span 을 각 행에 max)는 짧은 행을 평균치까지 부풀린다 — benchmark.hwp
-    //    3쪽 표에서 한컴 실측(rhwp 레이아웃 트리)은 r6=11918 / r7=1845 인데 균등 분배는 둘 다
-    //    6884(=13768÷2)로 깔려 5042 HWPUNIT 과다 예약 → 한 행이 페이지를 넘고, 뒤이은 쪽 나누기
-    //    때문에 한 쪽이 통째로 낭비됐다(이슈 074).
-    let mut spans: Vec<&rhwp::model::table::Cell> = cells
-        .iter()
-        .filter(|c| c.row_span.max(1) > 1 && (c.row as usize) < rows && c.height > 0)
-        .collect();
-    spans.sort_by_key(|c| c.row_span);
-    for c in spans {
-        let start = c.row as usize;
-        let end = (start + c.row_span.max(1) as usize).min(rows);
-        if end <= start {
-            continue;
-        }
-        let sum: i32 = row_h[start..end].iter().sum();
-        let h = c.height as i32;
-        if h > sum {
-            row_h[end - 1] += h - sum;
-        }
-    }
-    row_h
+    hwp_model::document::rows_from_cell_heights(
+        cells
+            .iter()
+            .map(|c| (usize::from(c.row), usize::from(c.row_span), c.height as i32)),
+        rows,
+    )
 }
 
 /// Derive per-column widths (HWPUNIT) from ALL cells, including spanning ones.
@@ -1346,10 +1396,16 @@ fn opaque(c: Color) -> Color {
 /// renderer skips that edge); dash/long-dash → Dashed; dot/circle → Dotted; the double/triple family
 /// → Double; everything else (3D, wave, dash-dot variants) collapses to Solid (we don't draw those
 /// special strokes yet — a solid line is a faithful-enough stand-in vs dropping the edge).
-fn lift_line_style(lt: rhwp::model::style::BorderLineType) -> LineStyle {
+///
+/// rhwp names the binary codes 2 and 3 the wrong way round: 2 is the dotted line and 3 the dashed one (Hangul writes
+/// `DOT` and `DASH` for them when it saves the same document as `.hwpx`). Its HWPX reader goes by the token's name, so
+/// only a `.hwp` needs the two swapped back.
+fn lift_line_style(lt: rhwp::model::style::BorderLineType, from_hwpx: bool) -> LineStyle {
     use rhwp::model::style::BorderLineType as B;
     match lt {
         B::None => LineStyle::None,
+        B::Dash if !from_hwpx => LineStyle::Dotted,
+        B::Dot if !from_hwpx => LineStyle::Dashed,
         B::Dash | B::LongDash => LineStyle::Dashed,
         B::Dot | B::Circle => LineStyle::Dotted,
         B::Double | B::ThinThickDouble | B::ThickThinDouble | B::ThinThickThinTriple => {
@@ -1414,53 +1470,143 @@ fn lift_object_height(c: &rhwp::model::shape::CommonObjAttr) -> Option<HwpUnit> 
         .flatten()
 }
 
+/// [`Table::page_foot_height`]. A cell with a stored line that is not below the one before it ran on to a next page.
+fn lift_page_foot_height(t: &RTable) -> Option<HwpUnit> {
+    let row = t.cells.iter().map(|c| c.height).max()?;
+    let runs_on = |c: &rhwp::model::table::Cell| {
+        let lines: Vec<i32> = c
+            .paragraphs
+            .iter()
+            .flat_map(|p| p.line_segs.iter().map(|l| l.vertical_pos))
+            .collect();
+        lines.windows(2).any(|pair| pair[1] <= pair[0])
+    };
+    (t.row_count == 1
+        && !t.common.treat_as_char
+        && (1..row).contains(&t.common.height)
+        && !t.cells.iter().any(runs_on))
+    .then(|| HwpUnit::try_from(t.common.height).ok())
+    .flatten()
+}
+
 /// Floating placement of a non-inline table whose text wrap lets it overlap the text
 /// (`IN_FRONT_OF_TEXT`/`BEHIND_TEXT`) — see [`Table::float_placement`]. Other tables → `None`.
 /// Offsets are stored HWPUNIT as-is (unlike paragraph margins they are not doubled in HWP5).
 fn lift_table_float(c: &rhwp::model::shape::CommonObjAttr) -> Option<TableFloat> {
-    use rhwp::model::shape::{HorzAlign, HorzRelTo, TextWrap, VertAlign, VertRelTo};
+    lift_placement(c).filter(|p| matches!(p.text_wrap.as_str(), "IN_FRONT_OF_TEXT" | "BEHIND_TEXT"))
+}
+
+/// Placement of the other non-inline tables — see [`Table::flow_placement`].
+fn lift_table_flow(c: &rhwp::model::shape::CommonObjAttr) -> Option<TableFloat> {
+    lift_placement(c)
+        .filter(|p| !matches!(p.text_wrap.as_str(), "IN_FRONT_OF_TEXT" | "BEHIND_TEXT"))
+}
+
+/// `textWrap` and `<hp:pos>` of an object that is not 글자처럼 취급.
+fn lift_placement(c: &rhwp::model::shape::CommonObjAttr) -> Option<TableFloat> {
     if c.treat_as_char {
         return None;
     }
-    let text_wrap = match c.text_wrap {
-        TextWrap::InFrontOfText => "IN_FRONT_OF_TEXT",
-        TextWrap::BehindText => "BEHIND_TEXT",
-        _ => return None,
-    };
     Some(TableFloat {
-        text_wrap: text_wrap.to_string(),
-        vert_rel_to: match c.vert_rel_to {
-            VertRelTo::Paper => "PAPER",
-            VertRelTo::Page => "PAGE",
-            VertRelTo::Para => "PARA",
-        }
-        .to_string(),
-        horz_rel_to: match c.horz_rel_to {
-            HorzRelTo::Paper => "PAPER",
-            HorzRelTo::Page => "PAGE",
-            HorzRelTo::Column => "COLUMN",
-            HorzRelTo::Para => "PARA",
-        }
-        .to_string(),
-        vert_align: match c.vert_align {
-            VertAlign::Top => "TOP",
-            VertAlign::Center => "CENTER",
-            VertAlign::Bottom => "BOTTOM",
-            VertAlign::Inside => "INSIDE",
-            VertAlign::Outside => "OUTSIDE",
-        }
-        .to_string(),
-        horz_align: match c.horz_align {
-            HorzAlign::Left => "LEFT",
-            HorzAlign::Center => "CENTER",
-            HorzAlign::Right => "RIGHT",
-            HorzAlign::Inside => "INSIDE",
-            HorzAlign::Outside => "OUTSIDE",
-        }
-        .to_string(),
+        text_wrap: shape_markup::text_wrap(c.text_wrap).to_string(),
+        vert_rel_to: shape_markup::vert_rel(c.vert_rel_to).to_string(),
+        horz_rel_to: shape_markup::horz_rel(c.horz_rel_to).to_string(),
+        vert_align: shape_markup::vert_align(c.vert_align).to_string(),
+        horz_align: shape_markup::horz_align(c.horz_align).to_string(),
         vert_offset: c.vertical_offset as HwpUnit,
         horz_offset: c.horizontal_offset as HwpUnit,
         z_order: c.z_order,
+    })
+}
+
+/// [`Paragraph::line_records`] of a paragraph whose text is all it holds: a control would take units of the paragraph
+/// that the converted one may not have.
+fn lift_line_records(p: &RParagraph) -> Vec<LineRecord> {
+    let units: usize = p.text.chars().map(char::len_utf16).sum();
+    let plain = p.controls.is_empty()
+        && p.char_count as usize == units + 1
+        && !p
+            .text
+            .chars()
+            .any(|c| (c < ' ' && c != '\n') || c == '\u{FFFC}');
+    if !plain {
+        return Vec::new();
+    }
+    p.line_segs
+        .iter()
+        .map(|l| LineRecord {
+            text_pos: l.text_start,
+            vert_pos: l.vertical_pos,
+            vert_size: l.line_height,
+            text_height: l.text_height,
+            baseline: l.baseline_distance,
+            spacing: l.line_spacing,
+            horz_pos: l.column_start,
+            horz_size: l.segment_width,
+            flags: l.tag,
+        })
+        .collect()
+}
+
+/// [`Cell::attrs`] of a decoded cell.
+fn lift_cell_attrs(c: &RCell) -> Option<Box<CellAttrs>> {
+    let flag = |bit: u16| c.list_header_width_ref & bit != 0;
+    CellAttrs {
+        name: c.field_name.clone().unwrap_or_default(),
+        protect: flag(CELL_FLAG_PROTECT),
+        editable: flag(CELL_FLAG_EDITABLE_IN_FORM),
+        text_direction: match c.text_direction {
+            0 => "HORIZONTAL",
+            1 => "VERTICAL",
+            _ => "VERTICALALL",
+        }
+        .to_string(),
+        vert_align: match c.vertical_align {
+            VerticalAlign::Top => "TOP",
+            VerticalAlign::Center => "CENTER",
+            VerticalAlign::Bottom => "BOTTOM",
+        }
+        .to_string(),
+        ..Default::default()
+    }
+    .boxed()
+}
+
+/// The 글머리표 of a paragraph shape. HWP5 keeps `확인란` in bit 5 of the head attributes and the checked mark
+/// at bytes 23–24 of the record (after the 5-byte picture info); the decoder's field starts one byte early.
+fn lift_bullet(p: &RParaShape, bullets: &[RBullet]) -> Option<ParaBullet> {
+    if p.head_type != HeadType::Bullet {
+        return None;
+    }
+    let b = bullets.get(usize::from(p.numbering_id).checked_sub(1)?)?;
+    let checked_mark = b
+        .raw_data
+        .as_deref()
+        .and_then(|raw| raw.get(23..25))
+        .and_then(|at| char::from_u32(u32::from(u16::from_le_bytes([at[0], at[1]]))));
+    Some(ParaBullet {
+        def: Bullet {
+            mark: b.bullet_char.to_string(),
+            checked_mark: checked_mark
+                .filter(|c| *c > ' ')
+                .map(String::from)
+                .unwrap_or_default(),
+            checkable: (b.attr >> 5) & 1 == 1,
+            picture: b.image_bullet > 0 || b.bullet_char == '\u{FFFF}',
+            align: match b.attr & 0x03 {
+                1 => HorizontalAlign::Center,
+                2 => HorizontalAlign::Right,
+                _ => HorizontalAlign::Left,
+            },
+            use_inst_width: (b.attr >> 2) & 1 == 1,
+            auto_indent: (b.attr >> 3) & 1 == 1,
+            width_adjust: i32::from(b.width_adjust),
+            text_offset: i32::from(b.text_distance),
+            text_offset_percent: (b.attr >> 4) & 1 == 0,
+            char_pr: (b.char_shape_id != u32::MAX).then_some(b.char_shape_id),
+        },
+        level: p.para_level,
+        checked: false,
     })
 }
 
@@ -1483,6 +1629,15 @@ fn lift_table_float(c: &rhwp::model::shape::CommonObjAttr) -> Option<TableFloat>
 /// 문서라 같은 문단 비교가 아니었다.) 탭 위치도 이진에서 2배지만 lift 가 탭 정의를 옮기지 않으므로
 /// 여기서 다룰 것이 없다.
 fn lift_para_shape(p: &RParaShape) -> ParaShape {
+    // 외톨이줄 보호 · 다음 문단과 함께 · 문단 보호 · 문단 앞에서 항상 쪽 나눔: the reader puts an HWPX
+    // `breakSetting` in `attr2` bits 5..=8; a .hwp record has them in `attr1` bits 16..=19.
+    let kept = |bit: u32| {
+        if p.break_latin_word.is_some() {
+            (p.attr2 >> (5 + bit)) & 1 == 1
+        } else {
+            (p.attr1 >> (16 + bit)) & 1 == 1
+        }
+    };
     let fix = |v: i32| v / 2;
     use rhwp::model::style::LineSpacingType as RLst;
     ParaShape {
@@ -1532,8 +1687,10 @@ fn lift_para_shape(p: &RParaShape) -> ParaShape {
         } else {
             LineBreakNonLatin::KeepWord
         },
-        // attr1 bit 19 = "쪽 나누기 앞에서" (page-break-before) — needed for faithful pagination.
-        page_break_before: (p.attr1 >> 19) & 1 == 1,
+        widow_orphan: kept(0),
+        keep_with_next: kept(1),
+        keep_lines: kept(2),
+        page_break_before: kept(3),
         ..Default::default()
     }
 }
@@ -1541,6 +1698,50 @@ fn lift_para_shape(p: &RParaShape) -> ParaShape {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A `HWPTAG_BULLET` record as Hangul writes it: a tick box keeps its checked mark in the last two bytes,
+    /// and only a paragraph whose head is a 글머리표 names the pool (from 1).
+    #[test]
+    fn a_tick_box_is_lifted_from_the_bullet_record() {
+        let record = |attr: u8, mark: char, checked: u16| {
+            let mut raw = vec![attr, 0, 0, 0, 0, 0, 50, 0, 0xFF, 0xFF, 0xFF, 0xFF];
+            raw.extend((mark as u32 as u16).to_le_bytes());
+            raw.extend([0; 9]);
+            raw.extend(checked.to_le_bytes());
+            RBullet {
+                attr: u32::from(attr),
+                text_distance: 50,
+                char_shape_id: u32::MAX,
+                bullet_char: mark,
+                raw_data: Some(raw),
+                ..Default::default()
+            }
+        };
+        let pool = [record(0x08, '●', 0), record(0x28, '☐', 0x2611)];
+        let shape = |head_type, numbering_id| RParaShape {
+            head_type,
+            numbering_id,
+            para_level: 1,
+            ..Default::default()
+        };
+        let tick = lift_bullet(&shape(HeadType::Bullet, 2), &pool).expect("bullet");
+        assert!(tick.is_tick_box() && !tick.checked);
+        assert_eq!((tick.mark(), tick.level), (Some("☐"), 1));
+        assert_eq!(tick.def.checked_mark, "☑");
+        assert!(tick.def.auto_indent && tick.def.text_offset_percent);
+        assert_eq!((tick.def.text_offset, tick.def.char_pr), (50, None));
+
+        let plain = lift_bullet(&shape(HeadType::Bullet, 1), &pool).expect("bullet");
+        assert!(!plain.is_tick_box());
+        assert_eq!(
+            (plain.mark(), plain.def.checked_mark.as_str()),
+            (Some("●"), "")
+        );
+
+        assert_eq!(lift_bullet(&shape(HeadType::Number, 1), &pool), None);
+        assert_eq!(lift_bullet(&shape(HeadType::Bullet, 0), &pool), None);
+        assert_eq!(lift_bullet(&shape(HeadType::Bullet, 3), &pool), None);
+    }
 
     /// #466: rhwp holds paragraph margins/spacing (and non-PERCENT line spacing) at 2× HWPUNIT for
     /// BOTH sources — the HWP5 record as stored, HWPX after rhwp doubles `hp:case`. The IR is
@@ -1829,6 +2030,16 @@ mod tests {
     }
 
     #[test]
+    fn a_hwp_line_code_two_is_dotted_and_three_dashed() {
+        use rhwp::model::style::BorderLineType as B;
+        // rhwp reads the binary codes 2 / 3 as `Dash` / `Dot`, and the HWPX tokens DASH / DOT as named.
+        assert_eq!(lift_line_style(B::Dash, false), LineStyle::Dotted);
+        assert_eq!(lift_line_style(B::Dot, false), LineStyle::Dashed);
+        assert_eq!(lift_line_style(B::Dash, true), LineStyle::Dashed);
+        assert_eq!(lift_line_style(B::Dot, true), LineStyle::Dotted);
+    }
+
+    #[test]
     fn text_color_unpacks_bgr_not_rgb() {
         // rhwp ColorRef is 0x00BBGGRR (NOT RGB): red=0x000000FF, blue=0x00FF0000, green=0x0000FF00.
         assert_eq!(
@@ -1960,6 +2171,218 @@ mod tests {
             vec![("ABCDE".to_string(), true), ("FGHIJ".to_string(), false)],
             "boundaries at stream units 8 and 13 are chars 0 and 5"
         );
+    }
+
+    /// 글상자 · 묶음 · 선은 바꾼 파일에 제 요소로 남고, 다시 열면 같은 크기 · 자리 · 글이다. 쓰지 못하는 도형이 든 묶음은 일부만 남기지
+    /// 않는다.
+    #[test]
+    fn shapes_survive_the_conversion_with_their_text() {
+        use rhwp::model::document::{Document, Section};
+        use rhwp::model::paragraph::Paragraph as RPara;
+        use rhwp::model::shape::{
+            CommonObjAttr, CurveShape, DrawingObjAttr, GroupShape, LineShape, RectangleShape,
+            ShapeComponentAttr, ShapeObject, TextBox as RTextBox, TextWrap,
+        };
+        use rhwp::model::style::{Fill, FillType, ShapeBorderLine, SolidFill};
+
+        let common = |width, height, treat_as_char| CommonObjAttr {
+            width,
+            height,
+            treat_as_char,
+            text_wrap: TextWrap::TopAndBottom,
+            instance_id: width,
+            ..Default::default()
+        };
+        let rect = |width, height, x, text: Option<&str>| {
+            ShapeObject::Rectangle(RectangleShape {
+                common: common(width, height, true),
+                drawing: DrawingObjAttr {
+                    shape_attr: ShapeComponentAttr {
+                        offset_x: x,
+                        original_width: width,
+                        original_height: height,
+                        current_width: width,
+                        current_height: height,
+                        ..Default::default()
+                    },
+                    border_line: ShapeBorderLine {
+                        color: 0x0000FF,
+                        width: 33,
+                        attr: 1,
+                        ..Default::default()
+                    },
+                    fill: Fill {
+                        fill_type: FillType::Solid,
+                        solid: Some(SolidFill {
+                            background_color: 0xFF0000,
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                    text_box: text.map(|t| RTextBox {
+                        margin_left: 283,
+                        paragraphs: vec![RPara {
+                            text: t.into(),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                x_coords: [0, width as i32, width as i32, 0],
+                y_coords: [0, 0, height as i32, height as i32],
+                ..Default::default()
+            })
+        };
+        let group = |children| {
+            ShapeObject::Group(GroupShape {
+                common: common(9_000, 2_000, false),
+                children,
+                ..Default::default()
+            })
+        };
+        let line = ShapeObject::Line(LineShape {
+            common: common(5_000, 100, false),
+            drawing: DrawingObjAttr {
+                border_line: ShapeBorderLine {
+                    attr: 3 | 1 << 16,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let shapes = vec![
+            rect(40_000, 3_000, 0, Some("제목 <상자>")),
+            group(vec![
+                rect(4_000, 2_000, 0, None),
+                rect(5_000, 2_000, 4_000, Some("안")),
+            ]),
+            line,
+            group(vec![
+                rect(1_000, 1_000, 0, None),
+                ShapeObject::Curve(CurveShape::default()),
+            ]),
+        ];
+        let mut doc = Document::default();
+        doc.sections.push(Section {
+            paragraphs: vec![RPara {
+                text: "본문".into(),
+                controls: shapes
+                    .into_iter()
+                    .map(|s| Control::Shape(Box::new(s)))
+                    .collect(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+
+        let lifted = Lifter::new(&doc).run();
+        let file = hwp_hwpx::serialize::serialize(&lifted).expect("written and open-safe");
+        let again = hwp_hwpx::parse::parse_semantic(&file).expect("reopened");
+        let found = |doc: &SemanticDoc| -> Vec<ShapeRef> {
+            doc.sections[0]
+                .blocks
+                .iter()
+                .filter_map(|b| match b {
+                    Block::Paragraph(p) => Some(p),
+                    Block::Table(_) => None,
+                })
+                .flat_map(|p| p.runs.iter().flat_map(|r| &r.content))
+                .filter_map(|i| match i {
+                    Inline::Shape(s) => Some(s.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let text = |s: &ShapeRef| -> String {
+            s.bodies()
+                .into_iter()
+                .flatten()
+                .filter_map(|b| match b {
+                    Block::Paragraph(p) => Some(p),
+                    Block::Table(_) => None,
+                })
+                .flat_map(|p| p.runs.iter().flat_map(|r| &r.content))
+                .filter_map(|i| match i {
+                    Inline::Text(t) => Some(t.as_str()),
+                    _ => None,
+                })
+                .collect()
+        };
+        for shapes in [found(&lifted), found(&again)] {
+            let kinds: Vec<_> = shapes.iter().map(|s| s.kind.clone()).collect();
+            let line = ShapeKind::Other("line".into());
+            assert_eq!(kinds, [ShapeKind::Rect, ShapeKind::Container, line]);
+            let title = &shapes[0];
+            assert_eq!((title.width, title.height), (40_000, 3_000));
+            assert!(title.treat_as_char);
+            assert_eq!(text(title), "제목 <상자>");
+            assert_eq!(title.text_box.as_ref().unwrap().margin[0], 283);
+            assert_eq!(title.fill.map(|c| c.to_hex()).as_deref(), Some("#0000FF"));
+            assert_eq!(
+                title.line_color.map(|c| c.to_hex()).as_deref(),
+                Some("#FF0000")
+            );
+            let members: Vec<_> = shapes[1]
+                .children
+                .iter()
+                .map(|c| (c.width, c.group_box, text(c)))
+                .collect();
+            assert_eq!(
+                members,
+                [
+                    (4_000, Some([0, 0, 4_000, 2_000]), String::new()),
+                    (5_000, Some([4_000, 0, 5_000, 2_000]), "안".into())
+                ]
+            );
+            assert!(!shapes[1].treat_as_char && !shapes[2].treat_as_char);
+            assert_eq!(shapes[2].line_style, LineStyle::Dashed);
+        }
+        let line = found(&lifted).remove(2).markup.unwrap().head;
+        for said in [
+            r#"style="DASH""#,
+            r#"headStyle="NORMAL""#,
+            r#"tailStyle="ARROW""#,
+        ] {
+            assert!(line.contains(said), "{said}: {line}");
+        }
+        assert!(again.plain_text().contains("본문"));
+    }
+
+    /// 표만 실은 문단은 표 자리와 문단 끝의 글자 모양이 다를 수 있다. 줄의 간격은 그 가운데 큰 글자가 정한다.
+    #[test]
+    fn a_table_host_keeps_the_largest_character_of_its_line() {
+        use rhwp::model::document::{Document, Section};
+        use rhwp::model::paragraph::{CharShapeRef, Paragraph as RPara};
+
+        let mut doc = Document::default();
+        doc.doc_info.char_shapes = [500, 1500, 1000]
+            .map(|base_size| RCharShape {
+                base_size,
+                ..Default::default()
+            })
+            .to_vec();
+        doc.sections.push(Section {
+            paragraphs: vec![RPara {
+                char_shapes: [(0, 0), (8, 1), (16, 2)]
+                    .map(|(start_pos, char_shape_id)| CharShapeRef {
+                        start_pos,
+                        char_shape_id,
+                    })
+                    .to_vec(),
+                controls: vec![Control::Table(Box::default())],
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let semantic = Lifter::new(&doc).run();
+        let Block::Paragraph(host) = &semantic.sections[0].blocks[0] else {
+            panic!("host paragraph")
+        };
+        assert!(host.is_table_anchor);
+        assert_eq!(host.runs.len(), 1);
+        assert_eq!(semantic.char_shapes[host.runs[0].char_shape].height, 1500);
     }
 
     #[test]
@@ -2344,6 +2767,32 @@ mod tests {
             })
             .count();
         assert_eq!(paint_equations, 44);
+    }
+
+    /// 외톨이줄 보호 · 다음 문단과 함께 · 문단 보호 · 문단 앞에서 항상 쪽 나눔 — .hwp 는 attr1, HWPX 는 attr2 에 담긴다.
+    #[test]
+    fn page_flags_are_lifted_from_where_each_format_keeps_them() {
+        for bit in 0..4 {
+            let hwp = RParaShape {
+                attr1: 1 << (16 + bit),
+                ..Default::default()
+            };
+            let hwpx = RParaShape {
+                attr2: 1 << (5 + bit),
+                break_latin_word: Some("KEEP_WORD".into()),
+                ..Default::default()
+            };
+            for raw in [hwp, hwpx] {
+                let ps = lift_para_shape(&raw);
+                let flags = [
+                    ps.widow_orphan,
+                    ps.keep_with_next,
+                    ps.keep_lines,
+                    ps.page_break_before,
+                ];
+                assert_eq!(flags, std::array::from_fn(|i| i == bit), "bit {bit}");
+            }
+        }
     }
 
     /// #610: rhwp `ParaShape` 의 줄 나눔 기준(HWP5 attr1 비트 · HWPX `break_latin_word`)을

@@ -1138,17 +1138,10 @@ fn enrich_blocks(blocks: &mut [Block]) {
 
 // ---- HWPX edit/export (rhwp-free; the round-trip moat) ----
 
-/// The honest fidelity notice for an HWP5→HWPX conversion — what is preserved vs still pending.
-/// Surface this whenever a binary `.hwp` was converted so users aren't surprised by the gaps.
-pub const HWP5_CONVERSION_NOTICE: &str = "HWP5(.hwp) → HWPX 변환: 본문 텍스트, 글자 서식\
-    (굵게/기울임/크기/색/밑줄/취소선), 글꼴(스크립트별), 표(중첩·병합 셀 포함), 페이지 크기·여백·방향, \
-    다중 구역, 이미지, 위·아래첨자가 보존됩니다. 아직 지원 안 됨: 문단 번호/글머리표(자동), 수식/도형, \
-    머리말/꼬리말.";
-
 /// Open ANY supported document as an editable, HWPX-serializable `SemanticDoc`, reporting whether a
 /// binary→HWPX conversion happened. A binary HW5 (`.hwp`) is lifted via rhwp (needs `--features
 /// rhwp`) and serializes through the from-scratch synthesis path; an HWPX parses normally.
-/// `was_converted` is true for `.hwp`/`.hwp3` so callers can surface [`HWP5_CONVERSION_NOTICE`].
+/// `was_converted` is true for `.hwp`/`.hwp3` so callers can surface what was lost ([`conversion_losses`]).
 pub fn open_as_hwpx(bytes: &[u8]) -> Result<(SemanticDoc, bool)> {
     let was_converted = matches!(
         Engine::detect(bytes),
@@ -1456,6 +1449,10 @@ pub fn page_count(bytes: &[u8]) -> Result<u32> {
 pub fn render_page_svg(bytes: &[u8], page: u32) -> Result<String> {
     hwp_rhwp::render_page_svg(bytes, page)
 }
+
+/// What a `.hwp` → HWPX conversion dropped, by kind ([`hwp_rhwp::conversion_losses`]).
+#[cfg(feature = "rhwp")]
+pub use hwp_rhwp::{conversion_losses, Loss};
 
 /// Score OUR layout engine (line-breaking + pagination) against Hancom's actual layout — the
 /// linesegs rhwp parses out of the original `.hwp`. The measurable oracle for the layout engine.
@@ -2436,12 +2433,20 @@ mod inplace_tests {
         assert!(header.contains(&want), "header must declare {want}");
 
         let reopened = Engine::open(&out).unwrap();
-        let norm = |s: &str| s.split_whitespace().collect::<String>();
-        assert_eq!(
-            norm(&reopened.plain_text()),
-            norm(&original),
-            "all sections round-trip, no duplication"
-        );
+        // Line by line, in any order: a table that shares a paragraph with text is read before that text in HWPX and
+        // after it in the lift.
+        let lines = |s: &str| {
+            let mut lines: Vec<String> = s
+                .lines()
+                .map(|line| line.split_whitespace().collect())
+                .filter(|line: &String| !line.is_empty())
+                .collect();
+            lines.sort();
+            lines
+        };
+        let (before, after) = (lines(&original), lines(&reopened.plain_text()));
+        assert!(before.len() > 100);
+        assert!(before == after, "all sections round-trip, no duplication");
         let _ = std::fs::write(std::env::temp_dir().join("multi-converted.hwpx"), &out);
     }
 
@@ -2510,10 +2515,7 @@ mod inplace_tests {
         ))
         .unwrap();
         let (doc, was_converted) = open_as_hwpx(&hwp).unwrap();
-        assert!(
-            was_converted,
-            ".hwp must be flagged as a conversion (for the fidelity notice)"
-        );
+        assert!(was_converted, ".hwp must be flagged as a conversion");
         assert!(
             !doc.plain_text().trim().is_empty(),
             "lifted content present"
@@ -2522,7 +2524,6 @@ mod inplace_tests {
             validate_hwpx(&serialize_hwpx(&doc).unwrap()).ok,
             "converts to an open-safe HWPX"
         );
-        assert!(!HWP5_CONVERSION_NOTICE.is_empty());
     }
 
     /// Phase 1: undo restores the doc bit-for-bit (the byte-stability moat), redo replays it.

@@ -29,7 +29,7 @@ HWP/HWPX 는 문서를 저장할 때 **한글 자신이 계산한 조판 결과�
 
 `external/rhwp`(MIT)는 바이너리 `.hwp`(HWP5)를 읽는 상류 파서다. 생산 live 조판·렌더·PDF는
 항상 우리 IR에서 나오며, 이 문서에서는 rhwp의 저장 lineseg·원본 레이어를 **read-only oracle**로만
-쓴다(정확한 예외는 `RHWP-FORK-GOVERNANCE.md`). 쪽수 대조의 "한컴(rhwp)" 열과 HWPX 파서 파리티
+쓴다(정확한 예외는 `RHWP-FORK-GOVERNANCE.md`). 쪽수 대조의 "rhwp" 열과 HWPX 파서 파리티
 테스트의 기준선이 여기서 나온다.
 
 ### ③ 서로 다른 두 경로의 상호 대조
@@ -48,9 +48,9 @@ HWP/HWPX 는 문서를 저장할 때 **한글 자신이 계산한 조판 결과�
 
 ### 2.1 쪽수 게이트 (하드 게이트)
 
-우리 조판기가 낸 쪽수 == 한컴 쪽수. ±1 완충 없음.
+우리 조판기가 낸 쪽수 == rhwp 가 센 쪽수(이 세 문서는 한컴 쪽수와도 같다). ±1 완충 없음.
 
-| 문서 | 우리 | 한컴(rhwp) | 판정 |
+| 문서 | 우리 | rhwp | 판정 |
 |---|---|---|---|
 | `benchmarks/benchmark.hwp` | 8 | 8 | 일치 |
 | `benchmarks/benchmark1.hwp` | 18 | 18 | 일치 |
@@ -175,7 +175,7 @@ for b in benchmark benchmark1 benchmark2; do
 done
 ```
 
-기대: `쪽수 우리 8 · 한컴(rhwp) 8 (일치)` / `18 · 18 (일치)` / `24 · 24 (일치)`.
+기대: `쪽수 우리 8 · rhwp 8 (일치)` / `18 · 18 (일치)` / `24 · 24 (일치)`.
 
 ### 4.2 본문 줄바꿈 + 셀 lineseg (한 커맨드에 둘 다 나온다)
 
@@ -236,7 +236,7 @@ scripts/verify-local.sh --full   # + wasm 재빌드 · 캐럿 교차검증 · JS
 1. **한컴 네이티브 참값 오라클은 미완이다.** 정답지는 "한글이 파일에 저장해 둔 값" + "rhwp 파싱"
    이지, 한글을 실행시켜 얻은 결과가 아니다. Windows COM nightly 레인은 이슈 075 로 열려 있다.
 2. **HWPX 입력의 절대 쪽수는 아직 정답이 아니다.** `layout-check benchmarks/benchmark1.hwpx` 는
-   우리 22쪽 vs 한컴(rhwp) 25쪽으로 갈린다(같은 커맨드로 직접 확인 가능). §2.5 파리티와 HWPX 관련
+   우리 22쪽 vs rhwp 25쪽으로 갈린다(같은 커맨드로 직접 확인 가능). §2.5 파리티와 HWPX 관련
    게이트는 **회귀를 잠그는 장치**이지 참값 주장이 아니다. 이슈 074 에서 네 갈래(본문 상자 여백·
    세로 병합 셀 균등분배·ragged 표·`stored_row_heights` 바닥)를, 080 에서 두 갈래(명시적 쪽 나누기
    `<hp:p pageBreak>` 누락·`noAdjust="1"` 표 행 높이 과다 예약)를 해소했다. `benchmark1.hwpx` 의

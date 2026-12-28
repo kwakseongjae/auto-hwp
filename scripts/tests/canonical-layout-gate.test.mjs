@@ -13,7 +13,7 @@ function validReport(name) {
     score_kind: "scorable",
     verdict: "match",
     our_pages: requirement.pages,
-    oracle_pages: requirement.pages,
+    rhwp_pages: requirement.pages,
     page_match: true,
     body_paragraphs_with_oracle: requirement.bodyOracleMin,
     body_paragraphs_missing_oracle: 0,
@@ -65,10 +65,10 @@ test("rejects unscorable output instead of treating it as zero or a match", () =
 
 test("rejects 7==7 even when layout-check says match", () => {
   const reports = validReports();
-  Object.assign(reports[0], { our_pages: 7, oracle_pages: 7 });
+  Object.assign(reports[0], { our_pages: 7, rhwp_pages: 7 });
   const errors = canonicalLayoutGateErrors(reports);
   assert.ok(errors.some((error) => error.includes("our_pages must be exactly 8")));
-  assert.ok(errors.some((error) => error.includes("oracle_pages must be exactly 8")));
+  assert.ok(errors.some((error) => error.includes("rhwp_pages must be exactly 8")));
 });
 
 test("rejects line accuracy below 98.9 percent", () => {

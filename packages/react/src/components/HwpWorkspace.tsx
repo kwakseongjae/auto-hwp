@@ -3275,13 +3275,22 @@ export function HwpWorkspace(props: HwpWorkspaceProps) {
         // pointerUp ↔ drillInto race where the slower one overwrote the newer one's drill state.
         await selectionSettle;
         if (!editingOn || dragged || !isCurrent()) return;
+        // A click on a tick box turns it on or off. It is no text: no caret, and no editor on a double click.
+        if (canEdit && !c.shift && !editorRef.current) {
+          try {
+            if (await core.edit.toggleTickBoxAt(c.page, c.x, c.y)) return;
+          } catch (e) {
+            onTrap(e, msg.workspace.recoveredRetry);
+            return;
+          }
+        }
         if (doubleClick) await handleDoubleClick(c, curBeforeUp, isCurrent);
         else await placeCaretAt(c); // 053: plain click → cell/body text caret (a miss clears it)
       };
 
       enqueuePointerUp(settle);
     },
-    [core, editingOn, adapter, onTrap, handleDoubleClick, placeCaretAt, enqueuePointerUp, msg],
+    [core, editingOn, canEdit, adapter, onTrap, handleDoubleClick, placeCaretAt, enqueuePointerUp, msg],
   );
 
   const onPointerUp = useCallback(

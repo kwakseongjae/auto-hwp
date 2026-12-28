@@ -583,6 +583,7 @@ fn decode_cell_diagonal(s: &str) -> Option<CellDiagonal> {
     let width_px = it.next().and_then(|w| w.parse().ok()).unwrap_or(1.0);
     Some(CellDiagonal {
         kind,
+        rays: kind.rays(),
         color,
         width_px,
     })
@@ -1008,6 +1009,7 @@ fn parse_para(el: &JsxElement) -> Result<Paragraph> {
         runs,
         source_line_metrics: Vec::new(),
         source_line_geometry: Vec::new(),
+        line_records: Vec::new(),
         stored_lines: Vec::new(),
         // #690 — byte ranges into the original section XML; like `Table::src_span` the project does not carry them.
         cell_source: None,
@@ -1201,6 +1203,9 @@ fn parse_table(el: &JsxElement) -> Result<Table> {
         split_over_tall_cells: false,
         repeat_first_row: false,
         title_cells_known: false,
+        flow_placement: None,
+        host_offset: None,
+        page_break: None,
         repeat_header_off: false,
         structure_edited: false,
         height_delta: 0,
@@ -1214,6 +1219,7 @@ fn parse_table(el: &JsxElement) -> Result<Table> {
         // Render-IR only (HWPX auto-fit floor) — the JSX surface never carries it (defaults empty).
         stored_row_heights: Vec::new(),
         stored_object_height: None,
+        page_foot_height: None,
         // Render-IR only (HWPX `<hp:sz protect>`), like the fixed-height flag below.
         size_locked: false,
         // Render-IR only (HWPX `noAdjust="1"`) — a JSX table's row heights stay FLOORS (이슈 080).
@@ -1345,6 +1351,7 @@ fn parse_cell(el: &JsxElement) -> Result<Cell> {
         height_delta: 0,
         content_edited: false,
         header: false,
+        attrs: None,
         dirty: Dirty(el.attrs.contains_key("data-dirty")),
     })
 }

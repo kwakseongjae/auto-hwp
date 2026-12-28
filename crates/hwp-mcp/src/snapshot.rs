@@ -296,7 +296,7 @@ impl Snapshot {
             s.horz_offset,
             &s.text_wrap,
             s.out_margin,
-            s.offset,
+            s.group_box,
             s.line_color.map(rgba),
             s.line_width,
             s.line_style as u8,
@@ -344,6 +344,13 @@ impl Snapshot {
             self.image(i);
         }
         self.edges(&c.borders);
+        self.add(c.attrs.as_ref().map(|a| {
+            (
+                &a.name,
+                (a.protect, a.editable),
+                (&a.text_direction, &a.line_wrap, &a.vert_align),
+            )
+        }));
         self.add(
             c.diagonal
                 .map(|d| (d.kind as u8, rgba(d.color), d.width_px.to_bits())),

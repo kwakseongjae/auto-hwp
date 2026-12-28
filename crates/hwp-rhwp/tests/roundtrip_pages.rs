@@ -56,6 +56,77 @@ fn page_counts(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> (usize, us
     (naive, placed)
 }
 
+/// The reopened file laid out without the spacing of its table lines (`Table::in_host_line`): the rhwp lift does not
+/// carry that spacing (the strict HWP5 parser owns it), so only then do its page counts compare with the lift's.
+fn page_counts_as_lifted(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> (usize, usize) {
+    let mut doc = doc.clone();
+    for block in doc.sections.iter_mut().flat_map(|s| &mut s.blocks) {
+        if let Block::Table(t) = block {
+            t.in_host_line = false;
+        }
+    }
+    page_counts(&doc, fonts)
+}
+
+/// Every cell of the document, tables inside cells included, in order.
+fn cells(doc: &SemanticDoc) -> Vec<&Cell> {
+    fn walk<'a>(blocks: &'a [Block], out: &mut Vec<&'a Cell>) {
+        for b in blocks {
+            if let Block::Table(t) = b {
+                for c in t.cells.iter().filter(|c| c.active) {
+                    out.push(c);
+                    walk(&c.blocks, out);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for s in &doc.sections {
+        walk(&s.blocks, &mut out);
+    }
+    out
+}
+
+/// The slanted end of a heading band is a cell's diagonal: the converted file has it on the same cells, and shading
+/// such a cell afterwards leaves it there. Every edge keeps its line, dashed ones included.
+#[test]
+fn converted_hwpx_keeps_diagonals_and_edge_lines() {
+    let mut diagonals = 0;
+    for name in ["benchmark.hwp", "benchmark1.hwp", "benchmark2.hwp"] {
+        let path = format!("{}/../../benchmarks/{name}", env!("CARGO_MANIFEST_DIR"));
+        let doc = parse(&std::fs::read(&path).unwrap_or_else(|e| panic!("read {path}: {e}")));
+        let hwpx = hwp_hwpx::serialize::serialize(&doc).expect("serialize to HWPX");
+        let mut reopened = reopen_hwpx(&hwpx);
+        let (before, after) = (cells(&doc), cells(&reopened));
+        assert_eq!(before.len(), after.len(), "{name}");
+        for (b, a) in before.iter().zip(&after) {
+            assert_eq!(b.diagonal, a.diagonal, "{name} ({}, {})", b.row, b.col);
+            for (x, y) in b.borders.iter().zip(&a.borders) {
+                assert_eq!(x.map(|e| e.style), y.map(|e| e.style), "{name}");
+            }
+        }
+        diagonals += after.iter().filter(|c| c.diagonal.is_some()).count();
+
+        for section in &mut reopened.sections {
+            for block in &mut section.blocks {
+                let Block::Table(t) = block else { continue };
+                for cell in t.cells.iter_mut().filter(|c| c.diagonal.is_some()) {
+                    cell.shade_color = Color::from_hex("#DDEBF7");
+                    cell.dirty.mark();
+                    t.dirty.mark();
+                    section.dirty.mark();
+                }
+            }
+        }
+        let shaded = hwp_hwpx::serialize::serialize(&reopened).expect("serialize the shading");
+        let shaded = reopen_hwpx(&shaded);
+        for (b, a) in before.iter().zip(cells(&shaded)) {
+            assert_eq!(b.diagonal, a.diagonal, "{name} after shading");
+        }
+    }
+    assert!(diagonals > 0, "the benchmarks have cells with a diagonal");
+}
+
 fn roundtrip_preserves_pages(name: &str) {
     let path = format!("{}/../../benchmarks/{name}", env!("CARGO_MANIFEST_DIR"));
     let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("read {path}: {e}"));
@@ -246,7 +317,7 @@ fn converted_hwpx_keeps_table_captions() {
         let reopened = reopen_hwpx(&hwpx);
         assert_eq!(captions(&reopened), before, "{rel}: 다시 연 캡션");
         assert_eq!(
-            page_counts(&reopened, &fonts),
+            page_counts_as_lifted(&reopened, &fonts),
             page_counts(&orig, &fonts),
             "{rel}: 쪽 수"
         );
@@ -463,7 +534,7 @@ fn converted_hwpx_keeps_rows_grown_for_stored_lines() {
         let reopened = reopen_hwpx(&hwpx);
         if pages {
             assert_eq!(
-                page_counts(&reopened, &fonts),
+                page_counts_as_lifted(&reopened, &fonts),
                 page_counts(&orig, &fonts),
                 "{rel}: 쪽 수"
             );

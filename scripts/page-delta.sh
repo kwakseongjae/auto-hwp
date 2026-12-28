@@ -40,12 +40,12 @@ rows = json.load(open(sys.argv[1]))
 total = scored = match = 0
 gaps = []
 for r in rows:
-    ours, hancom = r.get("our_pages"), r.get("oracle_pages")
+    ours, rhwp = r.get("our_pages"), r.get("rhwp_pages")
     # 오라클(저장 lineseg)이 없는 문서는 **0점이 아니라 채점 불가**다.
-    if not ours or not hancom:
+    if not ours or not rhwp:
         continue
     scored += 1
-    delta = ours - hancom
+    delta = ours - rhwp
     total += abs(delta)
     if delta == 0:
         match += 1

@@ -20,10 +20,11 @@ export type EditTarget =
   /** Text/format of ONE table cell (`SetTableCellRuns`, `SetTableCell`, `SetTableCellShade`), or the shape of a
    *  paragraph in it (`SetParagraphShape` with `path`). With `para` it asks about that one line of the cell (counted
    *  as in `blockRuns`): a text range stops before a line that is not editable, as it does before such a paragraph of
-   *  the body. Only the caret asks so; an Intent always comes without it. */
-  | { kind: "cell"; section: number; block: number; row: number; col: number; path?: CellAddr[]; para?: number; intent: string }
-  /** Text/format of ONE body paragraph (`SetParagraphRuns`, `SplitParagraph`, `MergeParagraph`, …). */
-  | { kind: "paragraph"; section: number; block: number; intent: string }
+   *  the body. Only the caret asks so; an Intent always comes without it. `tick`: the Intent only turns a tick box
+   *  (확인란 글머리표) on or off — a policy can allow that and nothing else of `SetParagraphShape`. */
+  | { kind: "cell"; section: number; block: number; row: number; col: number; path?: CellAddr[]; para?: number; tick?: true; intent: string }
+  /** Text/format of ONE body paragraph (`SetParagraphRuns`, `SplitParagraph`, `MergeParagraph`, …). `tick` as for a cell. */
+  | { kind: "paragraph"; section: number; block: number; tick?: true; intent: string }
   /** Structure at/around a block: delete/move/insert blocks, table rows/columns/sizes, images,
    *  cell-range formatting. `block` is null for an append/insert without a position. For a block put into or
    *  taken out of a table cell, `block` is the top-level table and `path` the cell. */
@@ -88,6 +89,14 @@ const BLOCK_AT_INDEX = new Set([
 const BLOCK_IN_CELL = new Set(["InsertTableAt", "InsertImage", "DeleteNestedBlock"]);
 const BLOCK_MOVE = new Set(["MoveBlock", "MoveImage"]);
 
+const SHAPE_ADDRESS = new Set(["intent", "section", "block", "path", "para"]);
+
+/** `tick` for a `SetParagraphShape` that sets `checked` and nothing beside it. */
+const tickOnly = (intent: Intent): { tick?: true } => {
+  const sets = Object.keys(intent).filter((k) => !SHAPE_ADDRESS.has(k) && intent[k] !== undefined);
+  return sets.length === 1 && typeof intent.checked === "boolean" ? { tick: true } : {};
+};
+
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
 /** The edit targets an Intent touches (`[]` for a read-only Intent). Unknown Intents map to a
@@ -123,10 +132,13 @@ export function intentTargets(intent: Intent): EditTarget[] {
   const path = Array.isArray(intent.path) ? (intent.path as CellAddr[]) : [];
   if (path.length > 0 && name === "SetParagraphShape") {
     const { row, col } = path[path.length - 1];
-    return [{ kind: "cell", section, block: path[0].block, row, col, ...(path.length > 1 ? { path } : {}), intent: name }];
+    return [{ kind: "cell", section, block: path[0].block, row, col, ...(path.length > 1 ? { path } : {}), ...tickOnly(intent), intent: name }];
   }
   if (path.length > 0 && BLOCK_IN_CELL.has(name)) return [{ kind: "block", section, block: path[0].block, path, intent: name }];
-  if (PARAGRAPH.has(name)) return [{ kind: "paragraph", section, block: num(intent.block) ?? 0, intent: name }];
+  if (PARAGRAPH.has(name)) {
+    const tick = name === "SetParagraphShape" ? tickOnly(intent) : {};
+    return [{ kind: "paragraph", section, block: num(intent.block) ?? 0, ...tick, intent: name }];
+  }
   if (BLOCK_AT_INDEX.has(name)) return [{ kind: "block", section, block: num(intent.index) ?? num(intent.block), intent: name }];
   if (name === "SetTableProps") {
     // #483 — a nested table (`path` + `index` inside the parent cell) is guarded as the TOP-LEVEL table

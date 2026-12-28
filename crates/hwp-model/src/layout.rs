@@ -28,6 +28,8 @@ pub enum BreakReason {
     SectionStart,
     /// 표를 쪼개지 않기로 해서 통째로 넘겼다 (`keep_together`).
     KeepTogether,
+    /// 「다음 문단과 함께」 묶음이 남은 자리에 안 들어가 묶음째 넘겼다.
+    KeepWithNext,
     /// 캡션과 표를 떼지 않기로 해서 넘겼다.
     CaptionKeep,
     /// 줄 하나가 남은 자리에 안 들어갔다.

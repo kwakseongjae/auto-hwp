@@ -2173,6 +2173,7 @@ dependencies = [
  "hwp-model",
  "hwp-ops",
  "hwp-session",
+ "hwp-typeset",
  "schemars 0.8.22",
  "serde",
  "serde_json",

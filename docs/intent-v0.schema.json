@@ -3210,6 +3210,18 @@
         },
         {
           "properties": {
+            "checked": {
+              "not": {
+                "type": "null"
+              }
+            }
+          },
+          "required": [
+            "checked"
+          ]
+        },
+        {
+          "properties": {
             "keep_with_next": {
               "not": {
                 "type": "null"
@@ -3257,7 +3269,7 @@
           ]
         }
       ],
-      "description": "(`keep_with_next`) · 외톨이줄 보호 (`widow_orphan`) · 문단 앞에서 항상 쪽 나눔 (`page_break_before`, the shared paraPr flag — not the per-paragraph hard break) · `align` · `line_spacing_pct`. Every field optional, at least one required. Only this paragraph changes: export clones its ORIGINAL paraPr and patches just these attributes (other paragraphs sharing it keep their id). One undo unit. Layout does not read `keep_with_next`/`widow_orphan` yet (values are written + exported).",
+      "description": "(`keep_with_next`) · 외톨이줄 보호 (`widow_orphan`) · 문단 앞에서 항상 쪽 나눔 (`page_break_before`, the shared paraPr flag — not the per-paragraph hard break) · `align` · `line_spacing_pct`. Every field optional, at least one required. Only this paragraph changes: export clones its ORIGINAL paraPr and patches just these attributes (other paragraphs sharing it keep their id). One undo unit. Layout does not read `keep_with_next`/`widow_orphan` yet (values are written + exported). `checked` ticks or clears the paragraph's tick box (확인란 글머리표 ☐ → ☑); a paragraph without one refuses.",
       "properties": {
         "align": {
           "anyOf": [
@@ -3276,6 +3288,13 @@
           "maximum": 4294967295,
           "minimum": 0.0,
           "type": "integer"
+        },
+        "checked": {
+          "default": null,
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "intent": {
           "enum": [
@@ -4162,7 +4181,7 @@
       ],
       [
         "SetParagraphShape",
-        "patch at least one paragraph property. Line spacing is a positive percentage. For a paragraph in a cell give path and para together"
+        "patch at least one paragraph property. Line spacing is a positive percentage. checked ticks or clears a paragraph's tick box. For a paragraph in a cell give path and para together"
       ],
       [
         "SetParagraphRuns",

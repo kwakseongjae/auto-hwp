@@ -89,7 +89,7 @@ rhwp 를 떼기 전까지 그 코드는 사용자 입력을 받는다. 떼는 �
 
 - 게이트 도구(`layout-check` · `--page-starts` · 표 행 감사 · 태그 집계)를 자체 추출 구조체 입력으로.
 - 무조건 dev-dependency 셋 정리.
-- **쪽 수 게이트의 정답을 rhwp 의 재계산에서 떼기**: 지금 게이트의 「oracle_pages」 는 rhwp 가 다시 계산한 쪽 수다(`hwp_rhwp::page_count`, `crates/hwp-rhwp/src/lib.rs`). 상류 0.9.2 로 올려 보니 같은 파일이 18 → 19 · 24 → 25 쪽이 되어 게이트가 깨졌다(줄 수 지표는 변하지 않음). 정답을 한컴이 저장한 쪽 정보 · 한컴 PDF 쪽 수로 옮겨야 rhwp 버전과 무관해진다.
+- **쪽 수 게이트의 정답을 rhwp 의 재계산에서 떼기**: 지금 게이트의 「rhwp_pages」 는 rhwp 가 다시 계산한 쪽 수다(`hwp_rhwp::page_count`, `crates/hwp-rhwp/src/lib.rs`). 상류 0.9.2 로 올려 보니 같은 파일이 18 → 19 · 24 → 25 쪽이 되어 게이트가 깨졌다(줄 수 지표는 변하지 않음). 정답을 한컴이 저장한 쪽 정보 · 한컴 PDF 쪽 수로 옮겨야 rhwp 버전과 무관해진다.
 - **끝난 조건**: 서브모듈 없이 `cargo test --workspace` 와 CI 통과. rhwp 는 선택적 대조 명령(없으면 건너뜀)으로만.
 
 ## 4. 순서

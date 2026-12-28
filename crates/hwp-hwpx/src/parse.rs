@@ -139,6 +139,9 @@ fn resolve_bin_data(pkg: &Package, doc: &mut SemanticDoc) {
     let mut refs: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for sec in &doc.sections {
         collect_image_refs(&sec.blocks, &mut refs);
+        for deco in &sec.decorations {
+            collect_image_refs(&deco.blocks, &mut refs);
+        }
     }
     if refs.is_empty() {
         return;
@@ -173,7 +176,7 @@ fn resolve_bin_data(pkg: &Package, doc: &mut SemanticDoc) {
     }
 }
 
-/// Collect the `bin_ref` of every `Inline::Image` (recursing into tables + note bodies).
+/// Collect the `bin_ref` of every `Inline::Image` and cell picture fill (recursing into tables + note bodies).
 fn collect_image_refs(blocks: &[Block], out: &mut std::collections::BTreeSet<String>) {
     for b in blocks {
         match b {
@@ -192,7 +195,11 @@ fn collect_image_refs(blocks: &[Block], out: &mut std::collections::BTreeSet<Str
             }
             Block::Table(t) => {
                 for c in &t.cells {
+                    out.extend(c.fill_image.as_ref().map(|im| im.bin_ref.clone()));
                     collect_image_refs(&c.blocks, out);
+                }
+                if let Some(caption) = &t.caption {
+                    collect_image_refs(&caption.blocks, out);
                 }
             }
         }
@@ -484,6 +491,8 @@ struct TblFrame {
     cur_cell_sz: Option<(i32, i32)>,
     /// The in-progress cell's `hasMargin="1"` flag (its `<hp:cellMargin>` is its OWN padding).
     cur_cell_has_margin: bool,
+    /// The open cell's own `<hp:subList>` was read (a later one belongs to a caption or a note in it).
+    cur_cell_text_seen: bool,
     /// The in-progress cell's `<hp:cellMargin left right top bottom>` (HWPUNIT).
     cur_cell_margin: Option<[i32; 4]>,
     /// Stored cell lineseg `vertpos` continuity. A decrease means Hancom continued this cell on a
@@ -496,6 +505,10 @@ struct TblFrame {
     /// The table's own `<hp:pos>` (its first, before any cell) was seen — later ones belong to a caption's
     /// or a cell's objects.
     pos_seen: bool,
+    /// The table's own `<hp:sz height>`.
+    object_height: HwpUnit,
+    /// A cell's stored line is not below the one before it: the cell ran on to a next page.
+    lines_start_over: bool,
     /// #643 — the table's own `<hp:pos treatAsChar="1">`: it sits IN its host paragraph's line.
     inline: bool,
     /// #543 — open-도형 depth (`shapes.len()`) when this table opened: a `<hp:caption>` at this depth, outside
@@ -520,12 +533,15 @@ impl TblFrame {
             cur_cell_border: None,
             cur_cell_sz: None,
             cur_cell_has_margin: false,
+            cur_cell_text_seen: false,
             cur_cell_margin: None,
             cur_cell_last_vert: None,
             cur_cell_page_segments: 0,
             text_wrap: String::new(),
             z_order: 0,
             pos_seen: false,
+            object_height: 0,
+            lines_start_over: false,
             inline: false,
             shapes_depth: 0,
             caption: None,
@@ -564,6 +580,9 @@ struct ShapeAccum {
     shape: ShapeRef,
     /// `<hp:curSz>` — a group member's size (it carries no `<hp:sz>`).
     cur_size: Option<(HwpUnit, HwpUnit)>,
+    /// `<hp:orgSz>` and the matrices of `<hp:renderingInfo>`, in order ([`group_member_box`]).
+    org_size: Option<(HwpUnit, HwpUnit)>,
+    transforms: Vec<[f64; 6]>,
     /// Element depth below the shape element: the shape's own properties (`<hp:sz>`, `<hp:pos>`, …)
     /// are depth 0; anything deeper (a caption's or the text box's content) is not the shape's.
     depth: usize,
@@ -587,6 +606,8 @@ impl ShapeAccum {
                 ..Default::default()
             },
             cur_size: None,
+            org_size: None,
+            transforms: Vec::new(),
             depth: 0,
             in_text_box: false,
             in_fill: false,
@@ -617,12 +638,7 @@ impl ShapeAccum {
                     attr_i32(e, b"height").unwrap_or(0),
                 ))
             }
-            b"offset" => {
-                s.offset = (
-                    attr_i32(e, b"x").unwrap_or(0),
-                    attr_i32(e, b"y").unwrap_or(0),
-                )
-            }
+            b"orgSz" => self.org_size = attr_i32(e, b"width").zip(attr_i32(e, b"height")),
             b"pos" => {
                 s.treat_as_char = attr_usize(e, b"treatAsChar") == Some(1);
                 s.vert_rel_to = attr_str(e, b"vertRelTo").unwrap_or_default();
@@ -688,6 +704,13 @@ fn observe_shape(
             };
             match (acc.depth, e.local_name().as_ref()) {
                 (0, _) => acc.own_property(e),
+                (1, b"transMatrix" | b"scaMatrix" | b"rotMatrix") => {
+                    let at = |name: &[u8]| attr_str(e, name).and_then(|v| v.parse().ok());
+                    let names: [&[u8]; 6] = [b"e1", b"e2", b"e3", b"e4", b"e5", b"e6"];
+                    let identity = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+                    acc.transforms
+                        .push(std::array::from_fn(|i| at(names[i]).unwrap_or(identity[i])));
+                }
                 (1, b"textMargin") if acc.in_text_box => {
                     if let Some(tb) = acc.shape.text_box.as_mut() {
                         tb.margin = edges(e);
@@ -705,9 +728,15 @@ fn observe_shape(
                 let Some(Some(acc)) = shapes.pop() else {
                     return;
                 };
-                let shape = acc.finish();
+                let group_box = acc
+                    .org_size
+                    .and_then(|size| group_member_box(&acc.transforms, size));
+                let mut shape = acc.finish();
                 match shapes.last_mut() {
-                    Some(Some(parent)) if !parent.in_text_box => parent.shape.children.push(shape),
+                    Some(Some(parent)) if !parent.in_text_box => {
+                        shape.group_box = group_box;
+                        parent.shape.children.push(shape);
+                    }
                     _ => push_pending(paras, Inline::Shape(shape)),
                 }
                 return;
@@ -882,10 +911,10 @@ struct ParaAccum {
     empty_run: Option<Option<String>>,
     /// #645 — the paragraph's stored `<hp:lineseg>` (`textpos` · `horzpos` · `horzsize`), in order.
     stored_lines: Vec<StoredLine>,
-    /// #645 — an inline control character (`<hp:tab/>` · `<hp:fwSpace/>` · `<hp:nbSpace/>` ·
-    /// `<hp:lineBreak/>`) was read: Hangul's `textpos` counts some of these in more than one unit, so the
-    /// stored line starts are not character indices and are not kept.
-    inline_ctrl: bool,
+    /// #645 — a `<hp:tab/>` was read: Hangul's `textpos` counts a tab in more than one unit, so the stored line starts
+    /// are not character indices and are not kept. `<hp:fwSpace/>`, `<hp:nbSpace/>` and `<hp:lineBreak/>` are one
+    /// unit, like any character.
+    has_tab: bool,
     /// #690 — `Some` for a table-cell paragraph and a top-level one: its non-text elements so far.
     cell: Option<CellParaAccum>,
     /// #643 — whether the LAST table this paragraph hosts (outside any table) sits in its line
@@ -1410,6 +1439,30 @@ pub(crate) fn parse_section(
                         }
                     }
                     b"t" => in_t = true,
+                    b"subList"
+                        if tbls
+                            .last()
+                            .is_some_and(|f| f.cell.is_some() && !f.cur_cell_text_seen) =>
+                    {
+                        if let Some(f) = tbls.last_mut() {
+                            f.cur_cell_text_seen = true;
+                            if let Some(c) = f.cell.as_mut() {
+                                let mut attrs =
+                                    c.attrs.take().map_or_else(Default::default, |a| *a);
+                                for (value, name) in [
+                                    (&mut attrs.text_direction, &b"textDirection"[..]),
+                                    (&mut attrs.line_wrap, b"lineWrap"),
+                                    (&mut attrs.vert_align, b"vertAlign"),
+                                ] {
+                                    if let Some(v) = attr_str(&e, name) {
+                                        *value = v;
+                                    }
+                                }
+                                c.attrs = attrs.boxed();
+                            }
+                        }
+                        mark_not_simple(&mut paras);
+                    }
                     b"tbl" => {
                         // Depth counter (#014): `tbls.len()` IS the current table-nesting depth.
                         // Reject before pushing the level that would exceed the cap.
@@ -1461,7 +1514,15 @@ pub(crate) fn parse_section(
                             // OWPML 제목 셀 — the rows `repeatHeader` repeats (`Table::repeats_first_row`).
                             if let Some(c) = f.cell.as_mut() {
                                 c.header = attr_flag(&e, b"header").unwrap_or(false);
+                                c.attrs = CellAttrs {
+                                    name: attr_str(&e, b"name").unwrap_or_default(),
+                                    protect: attr_flag(&e, b"protect").unwrap_or(false),
+                                    editable: attr_flag(&e, b"editable").unwrap_or(false),
+                                    ..Default::default()
+                                }
+                                .boxed();
                             }
+                            f.cur_cell_text_seen = false;
                             f.cur_cell_sz = None;
                             f.cur_cell_margin = None;
                             f.cur_cell_last_vert = None;
@@ -1713,6 +1774,7 @@ pub(crate) fn parse_section(
                 b"sz" => {
                     if let Some(f) = tbls.last_mut().filter(|f| f.cell.is_none() && !f.pos_seen) {
                         f.table.size_locked = attr_flag(&e, b"protect").unwrap_or(false);
+                        f.object_height = attr_i32(&e, b"height").unwrap_or(0);
                     }
                     mark_not_simple(&mut paras);
                 }
@@ -1800,6 +1862,8 @@ pub(crate) fn parse_section(
                             } else if frame.cur_cell_last_vert.is_some_and(|last| vert < last) {
                                 frame.cur_cell_page_segments += 1;
                             }
+                            frame.lines_start_over |=
+                                frame.cur_cell_last_vert.is_some_and(|last| vert <= last);
                             frame.cur_cell_last_vert = Some(vert);
                         }
                     }
@@ -1931,15 +1995,13 @@ pub(crate) fn parse_section(
                                 .any(|i| matches!(i, Inline::Text(s) if !s.trim().is_empty()))
                         });
                         // #645 — keep Hangul's stored lines only for a plain-text table-cell paragraph:
-                        // no control · object (`simple`) and no inline control character, so `textpos`
-                        // counts characters. Every other paragraph lays out live.
+                        // no control · object (`simple`) and no tab, so `textpos` counts characters. Every other paragraph lays out live.
                         let in_cell = tbls.last().is_some_and(|f| f.cell.is_some());
-                        let stored_lines =
-                            if in_cell && p.simple && !p.inline_ctrl && !p.hosts_table {
-                                std::mem::take(&mut p.stored_lines)
-                            } else {
-                                Vec::new()
-                            };
+                        let stored_lines = if in_cell && p.simple && !p.has_tab && !p.hosts_table {
+                            std::mem::take(&mut p.stored_lines)
+                        } else {
+                            Vec::new()
+                        };
                         // #643 — 본문의 빈 표 호스트 문단이 표를 제 줄에 싣고(글자처럼 취급) 한컴이 그 줄의 간격을 저장했으면,
                         // 그 간격을 표 뒤 간격으로 싣는다(`Table::source_anchor_spacing_after` — .hwp 가 저장 줄 증거로 싣는
                         // 같은 칸이라 조판 세 걸음이 이미 표 뒤에 더한다). 한컴은 본문 표 호스트 줄 다음 블록을
@@ -2108,6 +2170,11 @@ pub(crate) fn parse_section(
                                 c.shade_color = bf.shade;
                                 c.has_border = bf.has_border;
                                 c.diagonal = bf.diagonal;
+                                c.fill_image = bf.image.as_ref().map(|(bin_ref, brush)| ImageRef {
+                                    bin_ref: bin_ref.clone(),
+                                    source_xml: Some(brush.clone()),
+                                    ..Default::default()
+                                });
                             }
                             if f.cur_cell_has_margin {
                                 c.padding = f.cur_cell_margin;
@@ -2164,6 +2231,15 @@ pub(crate) fn parse_section(
                             } else {
                                 f.table.stored_row_heights = stored;
                             }
+                        }
+                        let row = f.geoms.iter().map(|g| g.height).max().unwrap_or(0);
+                        if f.table.rows == 1
+                            && f.pos_seen
+                            && !f.inline
+                            && (1..row).contains(&f.object_height)
+                            && !f.lines_start_over
+                        {
+                            f.table.page_foot_height = Some(f.object_height);
                         }
                         // The table's OWN outline borderFill (표 외곽 테두리).
                         if let Some(bf) = f.border_ref.and_then(|id| borders.get(&id)) {
@@ -2290,7 +2366,7 @@ fn read_page_number_control(
 /// A no-op when no run is open (a stray control char outside `<hp:run>`), which OWPML does not produce.
 fn push_inline_char(paras: &mut [ParaAccum], ch: char) {
     if let Some(p) = paras.last_mut() {
-        p.inline_ctrl = true;
+        p.has_tab |= ch == '\t';
         if let Some((_, t)) = p.cur_run.as_mut() {
             t.push(ch);
         }
@@ -2484,37 +2560,13 @@ fn derive_col_widths_hwpx(geoms: &[CellGeom], cols: usize) -> Vec<i32> {
         .collect()
 }
 
-/// Per-row minimum-height floors (HWPUNIT) from stored cell heights (issue #196 Batch C). Each cell
-/// contributes `height / row_span` to every row it spans, max across cells — honored as a FLOOR by
-/// `hwp_typeset::apply_row_overrides`. Mirrors the .hwp lift's `stored_row_heights` (a 0 leaves the
-/// row content-sized).
+/// Per-row minimum-height floors (HWPUNIT) from stored cell heights (issue #196 Batch C) — honored as a FLOOR by
+/// `hwp_typeset::apply_row_overrides` (a 0 leaves the row content-sized).
 fn stored_row_heights_hwpx(geoms: &[CellGeom], rows: usize) -> Vec<i32> {
-    let mut row_h = vec![0i32; rows];
-    // ① 한 행짜리 셀이 그 행의 저장 높이를 정한다.
-    for g in geoms {
-        if g.row_span.max(1) == 1 && g.row < rows && g.height > 0 {
-            row_h[g.row] = row_h[g.row].max(g.height);
-        }
-    }
-    // ② 세로 병합 셀은 덮는 행들의 합이 모자랄 때만 부족분을 마지막 행에 더한다 — 균등 분배
-    //    (height/span 를 모든 행에 max)는 짧은 행을 평균치까지 부풀린다(이슈 074, 실측: 한컴은
-    //    r6=11921/r7=1845 인데 균등 분배는 둘 다 6884 로 깔아 5042 HWPUNIT 과다).
-    let mut spans: Vec<&CellGeom> = geoms
-        .iter()
-        .filter(|g| g.row_span.max(1) > 1 && g.row < rows && g.height > 0)
-        .collect();
-    spans.sort_by_key(|g| g.row_span);
-    for g in spans {
-        let end = (g.row + g.row_span.max(1)).min(rows);
-        if end <= g.row {
-            continue;
-        }
-        let sum: i32 = row_h[g.row..end].iter().sum();
-        if g.height > sum {
-            row_h[end - 1] += g.height - sum;
-        }
-    }
-    row_h
+    hwp_model::document::rows_from_cell_heights(
+        geoms.iter().map(|g| (g.row, g.row_span, g.height)),
+        rows,
+    )
 }
 
 /// Mark the innermost in-progress paragraph as non-re-emittable (it has structural children), and
@@ -3687,8 +3739,8 @@ pub(crate) mod tests {
         assert_eq!(flags, vec![false, true, false]);
     }
 
-    /// #645 · #659 — 칸 안 문단은 한컴 저장 줄(글 시작 · 가로/세로 상자 · 줄 간격)을 싣는다. 글만 든 문단만 — 탭 같은 인라인
-    /// 제어 글자 · 개체가 든 문단과 본문 문단은 싣지 않는다(`textpos` 가 글자 번호가 아니거나 · 본문은 이 규칙 밖).
+    /// #645 · #659 — 칸 안 문단은 한컴 저장 줄(글 시작 · 가로/세로 상자 · 줄 간격)을 싣는다. 글만 든 문단만 — 탭 ·
+    /// 개체가 든 문단과 본문 문단은 싣지 않는다(`textpos` 가 글자 번호가 아니거나 · 본문은 이 규칙 밖).
     #[test]
     fn cell_paragraphs_carry_hangul_stored_lines_only_when_plain_text() {
         let seg = |pos: u32, size: i32| {
@@ -3747,7 +3799,7 @@ pub(crate) mod tests {
             ]
         );
         assert!(lines[1].is_empty(), "탭이 든 문단");
-        assert!(lines[2].is_empty(), "전각 공백 제어가 든 문단");
+        assert_eq!(lines[2].len(), 1, "전각 공백은 한 글자로 센다");
         let body: Vec<&Paragraph> = blocks
             .iter()
             .filter_map(|b| match b {
@@ -3900,8 +3952,8 @@ pub(crate) mod tests {
             BorderFillDef {
                 borders: [Some(edge); 4],
                 shade: Some(Color::from_hex("#D8D8D8").unwrap()),
-                diagonal: None,
                 has_border: true,
+                ..Default::default()
             },
         );
         let xml = r#"<hs:sec xmlns:hs="s" xmlns:hp="p"><hp:p><hp:run><hp:tbl rowCnt="1" colCnt="1" borderFillIDRef="2"><hp:tr><hp:tc borderFillIDRef="5"><hp:subList><hp:p><hp:run><hp:t>A</hp:t></hp:run></hp:p></hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="1000" height="500"/></hp:tc></hp:tr></hp:tbl></hp:run></hp:p></hs:sec>"#;
@@ -3934,9 +3986,7 @@ pub(crate) mod tests {
         };
         BorderFillDef {
             borders: [Some(none_edge); 4],
-            shade: None,
-            diagonal: None,
-            has_border: false,
+            ..Default::default()
         }
     }
 
@@ -3948,6 +3998,24 @@ pub(crate) mod tests {
                 _ => None,
             })
             .expect("table")
+    }
+
+    /// A one-row table saved lower than its cell was lowered at the foot of a page — unless its text ran on to the next
+    /// (the stored lines start over) or it stands in a line (글자처럼 취급).
+    #[test]
+    fn a_one_row_table_saved_lower_than_its_cell_was_lowered_at_the_page_foot() {
+        let drawn = |object: i32, inline: u8, second_line: i32| {
+            let xml = format!(
+                r#"<hs:sec xmlns:hs="s" xmlns:hp="p"><hp:p><hp:run><hp:tbl rowCnt="1" colCnt="1" textWrap="TOP_AND_BOTTOM"><hp:sz width="1000" height="{object}"/><hp:pos treatAsChar="{inline}" vertRelTo="PARA" vertOffset="0"/><hp:tr><hp:tc><hp:subList><hp:p><hp:run><hp:t>AB</hp:t></hp:run><hp:linesegarray><hp:lineseg textpos="0" vertpos="0" vertsize="100"/><hp:lineseg textpos="1" vertpos="{second_line}" vertsize="100"/></hp:linesegarray></hp:p></hp:subList><hp:cellAddr colAddr="0" rowAddr="0"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="1000" height="900"/></hp:tc></hp:tr></hp:tbl></hp:run></hp:p></hs:sec>"#
+            );
+            let mut blocks = Vec::new();
+            parse_section(&xml, &mut blocks, &mut Vec::new(), &Default::default()).unwrap();
+            find_table(&blocks).page_foot_height
+        };
+        assert_eq!(drawn(700, 0, 160), Some(700));
+        assert_eq!(drawn(900, 0, 160), None, "at its row's height");
+        assert_eq!(drawn(700, 1, 160), None, "in a line");
+        assert_eq!(drawn(700, 0, 0), None, "ran on to the next page");
     }
 
     /// BORDER RECOVERY: a table whose cells ALL reference an all-NONE borderFill (the stripped-
@@ -3990,9 +4058,8 @@ pub(crate) mod tests {
             2u64,
             BorderFillDef {
                 borders: [Some(real_edge); 4],
-                shade: None,
-                diagonal: None,
                 has_border: true,
+                ..Default::default()
             },
         ); // genuine border
            // Cell A = borderless (bf 1), cell B = real border (bf 2) → the table is a genuine design.
@@ -4846,7 +4913,8 @@ pub(crate) mod tests {
     fn a_group_keeps_its_members_and_their_text_boxes() {
         let xml = sec(concat!(
             r#"<hp:p id="1"><hp:run><hp:container textWrap="TOP_AND_BOTTOM">"#,
-            r#"<hp:rect><hp:offset x="100" y="200"/><hp:curSz width="4000" height="1000"/>"#,
+            r#"<hp:rect><hp:offset x="100" y="200"/><hp:orgSz width="2000" height="2000"/><hp:curSz width="4000" height="1000"/>"#,
+            r#"<hp:renderingInfo><hc:transMatrix e1="1" e2="0" e3="100" e4="0" e5="1" e6="200"/><hc:scaMatrix e1="2" e2="0" e3="-60" e4="0" e5="0.5" e6="0"/><hc:rotMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/></hp:renderingInfo>"#,
             r#"<hp:drawText><hp:subList><hp:p><hp:run><hp:t>멤버 글</hp:t></hp:run></hp:p></hp:subList></hp:drawText></hp:rect>"#,
             r#"<hp:ellipse><hp:curSz width="500" height="500"/></hp:ellipse>"#,
             r#"<hp:sz width="4218" height="4218"/><hp:pos treatAsChar="1" vertRelTo="PARA" horzRelTo="PARA"/>"#,
@@ -4864,7 +4932,8 @@ pub(crate) mod tests {
         assert_eq!((g.width, g.height, g.treat_as_char), (4218, 4218, true));
         assert_eq!(g.children.len(), 2);
         let m = &g.children[0];
-        assert_eq!((m.offset, m.width, m.height), ((100, 200), 4000, 1000));
+        assert_eq!((m.width, m.height), (4000, 1000));
+        assert_eq!(m.group_box, Some([40, 200, 4000, 1000]));
         let body = &m.text_box.as_ref().expect("멤버 글상자").body;
         assert!(para_text(body).contains("멤버 글"));
         assert_eq!(g.children[1].kind, ShapeKind::Other("ellipse".into()));

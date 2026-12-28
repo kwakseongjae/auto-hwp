@@ -172,6 +172,7 @@ fn enclosed_coverage(bytes: &[u8], index: u32) -> HashSet<char> {
     };
     ENCLOSED_RANGES
         .iter()
+        .chain(&[BALLOT_BOXES])
         .flat_map(|&(lo, hi)| (lo as u32..=hi as u32).filter_map(char::from_u32))
         .filter(|&ch| face.glyph_index(ch).is_some())
         .collect()
@@ -232,6 +233,10 @@ const ENCLOSED_RANGES: &[(char, char)] = &[
     ('\u{2776}', '\u{2793}'), // Dingbat circled — ❶❷
     ('\u{3200}', '\u{32FF}'), // Enclosed CJK Letters and Months — ㈀㈎㉠㉮㊀㋀
 ];
+
+/// 확인란 ☐ ☑ ☒ — the bundled faces and the fallback subset have none of them; [`paint_ballot_box`] draws the
+/// ones the chosen face lacks.
+const BALLOT_BOXES: (char, char) = ('\u{2610}', '\u{2612}');
 
 /// 이 글자를 폴백 얼굴로 그려야 하는가.
 pub(crate) fn is_enclosed_glyph(ch: char) -> bool {
@@ -1697,6 +1702,58 @@ fn sniff_image(bytes: &[u8]) -> Option<krilla::image::Image> {
     }
 }
 
+/// Draw ☐ ☑ ☒ as lines, in the proportions of Hangul's own glyph (a Hangul PDF at 720 dpi: a 0.78 em box 0.09 em
+/// from the origin, standing 0.02 em below the baseline, with a 0.04 em line). Without this the box of a form is
+/// missing from the PDF: no bundled face has the characters.
+fn paint_ballot_box(
+    surface: &mut krilla::surface::Surface,
+    x: f64,
+    baseline: f64,
+    ch: char,
+    size: f64,
+    color: Color,
+) {
+    let at = |dx: f64, up: f64| (pt(x + dx * size), pt(baseline - up * size));
+    let mut stroke = |points: &[(f64, f64)], close: bool, width: f64| {
+        let mut pb = PathBuilder::new();
+        for (i, &(dx, up)) in points.iter().enumerate() {
+            let (px, py) = at(dx, up);
+            if i == 0 {
+                pb.move_to(px, py);
+            } else {
+                pb.line_to(px, py);
+            }
+        }
+        if close {
+            pb.close();
+        }
+        let Some(path) = pb.finish() else { return };
+        surface.set_fill(None);
+        surface.set_stroke(Some(Stroke {
+            paint: rgb_of(color).into(),
+            width: pt(width * size),
+            opacity: NormalizedF32::ONE,
+            ..Default::default()
+        }));
+        surface.draw_path(&path);
+    };
+    // The middle of the line; its outer edge is the box above.
+    let (left, right, bottom, top) = (0.11, 0.85, 0.0, 0.73);
+    stroke(
+        &[(left, bottom), (right, bottom), (right, top), (left, top)],
+        true,
+        0.04,
+    );
+    match ch {
+        '\u{2611}' => stroke(&[(0.24, 0.40), (0.42, 0.17), (0.74, 0.62)], false, 0.07),
+        '\u{2612}' => {
+            stroke(&[(0.24, 0.13), (0.72, 0.60)], false, 0.06);
+            stroke(&[(0.24, 0.60), (0.72, 0.13)], false, 0.06);
+        }
+        _ => {}
+    }
+}
+
 /// Paint ONE glyph as real text at its exact baseline position. We own the x (each glyph is drawn at
 /// its placed advance), so per-glyph drawing keeps the kerning faithful to our layout. When no font is
 /// available, fall back to a small stub box so the glyph slot stays visible. Whitespace draws nothing.
@@ -1795,6 +1852,13 @@ fn paint_glyph(
             } else {
                 f.enclosed_cover.body.contains(&ch)
             };
+            if cluster.is_none()
+                && (BALLOT_BOXES.0..=BALLOT_BOXES.1).contains(&ch)
+                && !chosen_covers_enclosed
+            {
+                paint_ballot_box(surface, x, y, ch, size, color);
+                return;
+            }
             let face = match (&f.enclosed, cluster) {
                 // 클러스터(옛한글 자모 조합)는 통째로 shaping 되므로 건드리지 않는다.
                 // **고른 얼굴이 이미 그릴 수 있으면 뺏지 않는다** — 뺏으면 그 문서의 서체가
@@ -3234,6 +3298,71 @@ mod tests {
             scaled_italic_text.contains("0.75 0 "),
             "scaled italic glyph keeps sx=0.75 in composed CTM"
         );
+    }
+
+    /// ☐ ☑ ☒ are drawn as lines when the face has no glyph for them (no bundled face has): one box, and the
+    /// mark in it. A character the face has stays text.
+    #[test]
+    fn a_ballot_box_no_face_has_is_drawn_as_lines() {
+        let bytes = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/fonts/NanumGothic-Regular.ttf"
+        ))
+        .expect("bundled face");
+        assert!(!enclosed_coverage(&bytes, 0).contains(&'☐'));
+        let embed = EmbedFont {
+            font: Font::new(bytes.into(), 0).expect("face"),
+            ..EmbedFont::discover().expect("bundled faces")
+        };
+        let embed = EmbedFont {
+            enclosed_cover: EnclosedCoverage::default(),
+            ..embed
+        };
+        let content = |ch: char| -> String {
+            let tree = PageLayerTree {
+                schema_version: hwp_model::layout::PAINT_SCHEMA_VERSION,
+                width: 20_000.0,
+                height: 20_000.0,
+                ops: vec![PaintOp::Glyph {
+                    x: 10_000.0,
+                    y: 10_000.0,
+                    ch,
+                    size: 1_000.0,
+                    color: Color::default(),
+                    bold: false,
+                    italic: false,
+                    font: None,
+                    cluster: None,
+                    scale_x: 1.0,
+                    ink_dx: 0.0,
+                }],
+            };
+            let mut document = Document::new_with(krilla::SerializeSettings {
+                compress_content_streams: false,
+                ..Default::default()
+            });
+            lower_tree_to_page(
+                &mut document,
+                &tree,
+                &SemanticDoc::default(),
+                Some(&embed),
+                0,
+            );
+            String::from_utf8_lossy(&document.finish().expect("finish")).into_owned()
+        };
+        // Line widths in pt: the box 0.04 em, the tick 0.07 em, each stroke of the cross 0.06 em.
+        let widths = |pdf: &str| {
+            let words: Vec<&str> = pdf.split_whitespace().collect();
+            ["0.4", "0.7", "0.6"].map(|w| words.windows(2).filter(|p| *p == [w, "w"]).count())
+        };
+        assert_eq!(widths(&content('☐')), [1, 0, 0]);
+        assert_eq!(widths(&content('☑')), [1, 1, 0]);
+        assert!(widths(&content('☒'))[2] >= 1);
+        assert!(
+            !content('☐').contains(" Tf"),
+            "no text is drawn for the box"
+        );
+        assert!(content('가').contains(" Tf"));
     }
 
     /// #638 — `PaintOp::Glyph.ink_dx` moves the glyph's drawn origin and nothing else: a glyph at x = 100pt

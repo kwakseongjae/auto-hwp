@@ -3,7 +3,7 @@
 #
 # 하는 일: benchmarks/local/ 에 넣어 둔 .hwp/.hwpx 를 전수로 `layout-check` 에 통과시켜
 #          "우리 조판 vs 한컴이 파일에 저장해 둔 실제 레이아웃(lineseg)" 격차 표를 뽑는다.
-#          쪽수·본문 줄수·셀 줄수 세 축이며, 격차가 큰 순으로 정렬해 이슈에 붙일 수 있는
+#          쪽수(rhwp 가 센 값)·본문 줄수·셀 줄수 세 축이며, 격차가 큰 순으로 정렬해 이슈에 붙일 수 있는
 #          마크다운 블록까지 만들어 준다.
 #
 # ── 프라이버시 (읽고 시작하세요) ────────────────────────────────────────────────
@@ -98,7 +98,7 @@ ensure_bin
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
-ROWS="$TMP/rows.tsv"                     # sortkey \t 판정 \t 우리쪽 \t 한컴쪽 \t Δ \t 문단 \t 줄정확 \t 줄±1 \t 셀정확 \t 구조 \t 파일
+ROWS="$TMP/rows.tsv"                     # sortkey \t 판정 \t 우리쪽 \t rhwp쪽 \t Δ \t 문단 \t 줄정확 \t 줄±1 \t 셀정확 \t 구조 \t 파일
 : > "$ROWS"
 
 echo "대상 $N 건 · 정답지 = 파일에 저장된 한/글 lineseg (설치본 불필요)"
@@ -152,7 +152,7 @@ sort -rn -k1,1 "$ROWS" > "$SORTED"
 
 # ── 표 출력 (파일명을 마지막에 둬서 한글 폭 때문에 정렬이 깨지지 않게 한다) ───────────
 printf '%-10s %6s %6s %5s %6s %8s %8s %8s  %s\n' \
-  "판정" "우리쪽" "한컴쪽" "Δ쪽" "문단" "줄정확%" "줄±1%" "셀정확%" "파일"
+  "판정" "우리쪽" "rhwp쪽" "Δ쪽" "문단" "줄정확%" "줄±1%" "셀정확%" "파일"
 printf '%s\n' "───────────────────────────────────────────────────────────────────────────────"
 while IFS=$'\t' read -r sort verdict ours theirs d paras exact w1 cexact struct name; do
   printf '%-8s %6s %6s %5s %6s %8s %8s %8s  %s\n' \
@@ -192,7 +192,7 @@ if [ -n "$GAPS" ]; then
   echo ""
   echo "──────── 아래를 복사해 이슈(layout-gap 템플릿)에 붙이세요 ────────"
   echo ""
-  echo "| # | 판정 | 우리 쪽 | 한컴 쪽 | Δ | 문단 | 줄 정확% | 줄 ±1% | 셀 정확% | 구조 |"
+  echo "| # | 판정 | 우리 쪽 | rhwp 쪽 | Δ | 문단 | 줄 정확% | 줄 ±1% | 셀 정확% | 구조 |"
   echo "|---|---|---:|---:|---:|---:|---:|---:|---:|---|"
   k=0
   while IFS=$'\t' read -r sort verdict ours theirs d paras exact w1 cexact struct name; do

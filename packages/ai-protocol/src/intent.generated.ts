@@ -33,7 +33,7 @@ export const descriptions: Record<string, string> = {
   "TableDeleteCols": "# TableDeleteCols — DESTRUCTIVE. Explicit request only. Delete count columns from the given offset, leave at least one\n  { \"intent\": \"TableDeleteCols\", \"section\": uint, \"index\": uint, \"path\"?: CellStep[]|null, \"at\": uint, \"count\": positive int }",
   "SetTableRowHeights": "# SetTableRowHeights — one minimum height per row in HWPUNIT, 0 = content-sized\n  { \"intent\": \"SetTableRowHeights\", \"section\": uint, \"index\": uint, \"heights\": uint[] }",
   "SetTableProps": "# SetTableProps — patch at least one table property. For a nested table, path reaches the parent cell\n  { \"intent\": \"SetTableProps\", \"section\": uint, \"index\": uint, \"path\"?: CellStep[]|null, \"page_break\"?: TablePageBreakArg|null, \"repeat_header\"?: boolean|null, \"treat_as_char\"?: boolean|null }",
-  "SetParagraphShape": "# SetParagraphShape — patch at least one paragraph property. Line spacing is a positive percentage. For a paragraph in a cell give path and para together\n  { \"intent\": \"SetParagraphShape\", \"section\": uint, \"block\": uint, \"path\"?: CellStep[]|null, \"align\"?: ParaAlign|null, \"keep_with_next\"?: boolean|null, \"line_spacing_pct\"?: positive int|null, \"page_break_before\"?: boolean|null, \"para\"?: uint|null, \"widow_orphan\"?: boolean|null }",
+  "SetParagraphShape": "# SetParagraphShape — patch at least one paragraph property. Line spacing is a positive percentage. checked ticks or clears a paragraph's tick box. For a paragraph in a cell give path and para together\n  { \"intent\": \"SetParagraphShape\", \"section\": uint, \"block\": uint, \"path\"?: CellStep[]|null, \"align\"?: ParaAlign|null, \"checked\"?: boolean|null, \"keep_with_next\"?: boolean|null, \"line_spacing_pct\"?: positive int|null, \"page_break_before\"?: boolean|null, \"para\"?: uint|null, \"widow_orphan\"?: boolean|null }",
   "SetParagraphRuns": "# SetParagraphRuns — replace a paragraph with styled runs\n  { \"intent\": \"SetParagraphRuns\", \"section\": uint, \"block\": uint, \"runs\": RunSpec[] }",
   "TableMergeCells": "# TableMergeCells — merge an inclusive rectangle of unit cells. Only the top left may contain content\n  { \"intent\": \"TableMergeCells\", \"section\": uint, \"index\": uint, \"r0\": uint, \"c0\": uint, \"r1\": uint, \"c1\": uint }",
   "TableSplitCell": "# TableSplitCell — split a merged origin into unit cells. Content stays at the top left\n  { \"intent\": \"TableSplitCell\", \"section\": uint, \"index\": uint, \"row\": uint, \"col\": uint }",
@@ -420,6 +420,7 @@ export const validators: Record<string, c.Check> = {
     "block": c.integer(0, 4294967295),
     "path": c.nullable(c.array(checkCellStep)),
     "align": c.nullable(checkParaAlign),
+    "checked": c.nullable(c.boolean),
     "intent_version": c.integer(0, 0),
     "keep_with_next": c.nullable(c.boolean),
     "line_spacing_pct": c.nullable(c.integer(1, 4294967295)),
@@ -427,7 +428,7 @@ export const validators: Record<string, c.Check> = {
     "para": c.nullable(c.integer(0, 4294967295)),
     "precondition": c.nullable(checkPrecondition),
     "widow_orphan": c.nullable(c.boolean)
-  }, ["block","intent","section"], ["align","keep_with_next","line_spacing_pct","page_break_before","widow_orphan"]),
+  }, ["block","intent","section"], ["align","checked","keep_with_next","line_spacing_pct","page_break_before","widow_orphan"]),
   SetParagraphRuns: c.object({
     "intent": c.oneOf(["SetParagraphRuns"]),
     "section": c.integer(0, 4294967295),

@@ -1091,6 +1091,21 @@ fn check_shape_patch(patch: &ParaShapePatch) -> Result<()> {
     Ok(())
 }
 
+/// `checked` needs a tick box to turn on or off (확인란 글머리표).
+fn check_tick_box(doc: &SemanticDoc, shape: usize, patch: &ParaShapePatch) -> Result<()> {
+    let has_box = doc
+        .para_shapes
+        .get(shape)
+        .and_then(|s| s.bullet.as_deref())
+        .is_some_and(ParaBullet::is_tick_box);
+    if patch.checked.is_some() && !has_box {
+        return Err(Error::Other(
+            "invalid target: SetParagraphShape checked: the paragraph has no tick box".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Paragraph shape `cur` with `patch` on it. A second edit of an already-derived shape overlays onto the
 /// SAME original base.
 fn patched_para_shape(doc: &mut SemanticDoc, cur: usize, patch: &ParaShapePatch) -> usize {
@@ -2930,6 +2945,7 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
         Op::SetParagraphShape { section, block, patch } => {
             check_shape_patch(patch)?;
             let cur = para_shape_of(doc, *section, *block, "SetParagraphShape")?;
+            check_tick_box(doc, cur, patch)?;
             let idx = patched_para_shape(doc, cur, patch);
             let sec = section_mut(doc, *section)?;
             if let Some(Block::Paragraph(p)) = sec.blocks.get_mut(*block) {
@@ -3122,6 +3138,7 @@ fn apply_op(doc: &mut SemanticDoc, op: &Op) -> Result<()> {
                     )))
                 }
             };
+            check_tick_box(doc, cur, patch)?;
             let idx = patched_para_shape(doc, cur, patch);
             let cell = resolve_cell_mut(doc, *section, path)
                 .ok_or_else(|| Error::Other(format!("{VERB}: cell path out of range")))?;

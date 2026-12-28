@@ -54,9 +54,12 @@ pub fn parse_header_pools(header: &str) -> HeaderPools {
             pools.char.insert(id, cs);
         }
     });
+    let bullets = parse_bullets(header);
     each_element(header, "<hh:paraPr ", "</hh:paraPr>", |elem| {
         if let Some(id) = first_attr(elem, "id").and_then(|v| v.parse().ok()) {
-            pools.para.insert(id, parse_para_pr(elem));
+            let mut shape = parse_para_pr(elem);
+            shape.bullet = parse_para_bullet(elem, &bullets).map(Box::new);
+            pools.para.insert(id, shape);
         }
     });
     // C2 (#196): the borderFill pool — every table/cell's `borderFillIDRef` resolves here to its
@@ -68,6 +71,146 @@ pub fn parse_header_pools(header: &str) -> HeaderPools {
         }
     });
     pools
+}
+
+/// The `<hh:bullet>` pool (글머리표), keyed by id.
+pub fn parse_bullets(header: &str) -> std::collections::BTreeMap<u64, Bullet> {
+    let mut map = std::collections::BTreeMap::new();
+    each_element(header, "<hh:bullet ", "</hh:bullet>", |elem| {
+        let Some((a0, a1)) = tag_range(elem, "<hh:bullet") else {
+            return;
+        };
+        let open = &elem[a0..a1];
+        let Some(id) = tag_attr(open, "id").and_then(|v| v.parse().ok()) else {
+            return;
+        };
+        let head = tag_range(elem, "<hh:paraHead").map_or("", |(b0, b1)| &elem[b0..b1]);
+        let text = |name| {
+            tag_attr(open, name)
+                .and_then(|v| quick_xml::escape::unescape(v).ok())
+                .unwrap_or_default()
+                .into_owned()
+        };
+        let on = |name| matches!(tag_attr(head, name), Some("1") | Some("true"));
+        let number = |name| tag_attr(head, name).and_then(|v| v.parse::<i32>().ok());
+        map.insert(
+            id,
+            Bullet {
+                mark: text("char"),
+                checked_mark: text("checkedChar"),
+                checkable: on("checkable"),
+                picture: matches!(tag_attr(open, "useImage"), Some("1") | Some("true")),
+                align: match tag_attr(head, "align") {
+                    Some("CENTER") => HorizontalAlign::Center,
+                    Some("RIGHT") => HorizontalAlign::Right,
+                    _ => HorizontalAlign::Left,
+                },
+                use_inst_width: on("useInstWidth"),
+                auto_indent: on("autoIndent"),
+                width_adjust: number("widthAdjust").unwrap_or(0),
+                text_offset: number("textOffset").unwrap_or(0),
+                text_offset_percent: tag_attr(head, "textOffsetType") != Some("HWPUNIT"),
+                char_pr: tag_attr(head, "charPrIDRef")
+                    .and_then(|v| v.parse().ok())
+                    .filter(|id| *id != u32::MAX),
+            },
+        );
+    });
+    map
+}
+
+/// The 글머리표 a `<hh:paraPr>` names (`<hh:heading type="BULLET" idRef level>`).
+fn parse_para_bullet(
+    elem: &str,
+    bullets: &std::collections::BTreeMap<u64, Bullet>,
+) -> Option<ParaBullet> {
+    let (a0, a1) = tag_range(elem, "<hh:heading")?;
+    let heading = &elem[a0..a1];
+    if tag_attr(heading, "type") != Some("BULLET") {
+        return None;
+    }
+    let id: u64 = tag_attr(heading, "idRef")?.parse().ok()?;
+    let open = &elem[..elem.find('>')?];
+    Some(ParaBullet {
+        def: bullets.get(&id)?.clone(),
+        level: tag_attr(heading, "level")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0),
+        checked: matches!(tag_attr(open, "checked"), Some("1") | Some("true")),
+    })
+}
+
+/// A `<hh:bullet>` element for `bullet`. A mark with its own char shape falls back to the paragraph's:
+/// `char_pr` is an id of the document it came from.
+pub fn synthesize_bullet(id: u64, bullet: &Bullet) -> String {
+    let bit = |v: bool| u8::from(v);
+    let checked = if bullet.checked_mark.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " checkedChar=\"{}\"",
+            quick_xml::escape::escape(&bullet.checked_mark)
+        )
+    };
+    format!(
+        "<hh:bullet id=\"{id}\" char=\"{}\" useImage=\"0\"{checked}><hh:paraHead level=\"0\" align=\"{}\" useInstWidth=\"{}\" autoIndent=\"{}\" widthAdjust=\"{}\" textOffsetType=\"{}\" textOffset=\"{}\" numFormat=\"DIGIT\" charPrIDRef=\"{}\" checkable=\"{}\"/></hh:bullet>",
+        quick_xml::escape::escape(&bullet.mark),
+        align_token(bullet.align).unwrap_or("LEFT"),
+        bit(bullet.use_inst_width),
+        bit(bullet.auto_indent),
+        bullet.width_adjust,
+        if bullet.text_offset_percent { "PERCENT" } else { "HWPUNIT" },
+        bullet.text_offset,
+        u32::MAX,
+        bit(bullet.checkable),
+    )
+}
+
+/// `para_pr` with the 글머리표 `id` on it.
+pub fn set_para_bullet(para_pr: &str, id: &str, bullet: &ParaBullet) -> String {
+    let heading = format!(
+        "<hh:heading type=\"BULLET\" idRef=\"{id}\" level=\"{}\"/>",
+        bullet.level
+    );
+    let s = match tag_range(para_pr, "<hh:heading") {
+        Some((a0, a1)) => splice_tag(para_pr, a0, a1, &heading),
+        None => match tag_range(para_pr, "<hh:align") {
+            Some((_, end)) => format!("{}{heading}{}", &para_pr[..end], &para_pr[end..]),
+            None => insert_after_open(para_pr, &heading),
+        },
+    };
+    set_checked(&s, bullet.checked)
+}
+
+/// `<hh:paraPr checked>` — whether a 확인란 글머리표 is ticked.
+fn set_checked(para_pr: &str, checked: bool) -> String {
+    let end = para_pr.find('>').map_or(para_pr.len(), |i| i + 1);
+    let open = set_tag_attr(&para_pr[..end], "checked", if checked { "1" } else { "0" });
+    format!("{open}{}", &para_pr[end..])
+}
+
+/// Add `fragments` to the bullet pool, making the pool (before `<hh:paraProperties>`, its OWPML place) in
+/// a header without one.
+pub fn add_bullets(header: &str, fragments: &str, added: usize) -> String {
+    if added == 0 || header.contains("</hh:bullets>") {
+        return patch_pool(header, "bullets", fragments, added);
+    }
+    let Some(at) = header.find("<hh:paraProperties") else {
+        return header.to_string();
+    };
+    format!(
+        "{}<hh:bullets itemCnt=\"{added}\">{fragments}</hh:bullets>{}",
+        &header[..at],
+        &header[at..]
+    )
+}
+
+/// Attribute `name` of ONE start tag — the whole name only (`char` is not the end of `checkedChar`).
+fn tag_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let pat = format!(" {name}=\"");
+    let start = tag.find(&pat)? + pat.len();
+    let rest = &tag[start..];
+    rest.find('"').map(|end| &rest[..end])
 }
 
 /// Parse one `<hh:fontface lang="{lang}">` pool into `id → face name`. Reads each `<hh:font>`'s open
@@ -130,6 +273,7 @@ pub fn parse_border_fill(elem: &str) -> BorderFillDef {
     }
     def.shade = parse_fill_shade(elem);
     def.diagonal = parse_diagonal(elem);
+    def.image = parse_fill_image(elem);
     def
 }
 
@@ -173,13 +317,19 @@ fn parse_fill_shade(elem: &str) -> Option<Color> {
     Some(Color { a: 255, ..c })
 }
 
+/// The picture fill of a borderFill: its `binaryItemIDRef` and the whole `<hc:imgBrush>` element.
+fn parse_fill_image(elem: &str) -> Option<(String, String)> {
+    let brush = element(elem, "<hc:imgBrush", "</hc:imgBrush>")?;
+    let bin_ref = first_attr(brush, "binaryItemIDRef").filter(|r| !r.is_empty())?;
+    Some((bin_ref.to_string(), brush.to_string()))
+}
+
 /// The cell diagonal from the `<hh:slash>` / `<hh:backSlash>` directions + the `<hh:diagonal>` line
 /// style. A diagonal draws only when a direction is set AND the diagonal line type is non-NONE
 /// (mirrors the .hwp lift's `diagonal_kind` two-stage gate). Both directions → the X (`Cross`).
 fn parse_diagonal(elem: &str) -> Option<CellDiagonal> {
-    let slash = tag_type_non_none(elem, "<hh:slash");
-    let backslash = tag_type_non_none(elem, "<hh:backSlash");
-    if !slash && !backslash {
+    let rays = ["<hh:slash", "<hh:backSlash"].map(|open| diagonal_rays(elem, open));
+    if rays == [0, 0] {
         return None;
     }
     let p = elem.find("<hh:diagonal")?;
@@ -193,7 +343,8 @@ fn parse_diagonal(elem: &str) -> Option<CellDiagonal> {
         .and_then(Color::from_hex)
         .unwrap_or_default();
     Some(CellDiagonal {
-        kind: match (slash, backslash) {
+        rays,
+        kind: match (rays[0] != 0, rays[1] != 0) {
             (true, true) => DiagonalKind::Cross,
             (false, true) => DiagonalKind::BackSlash,
             _ => DiagonalKind::Slash,
@@ -203,15 +354,33 @@ fn parse_diagonal(elem: &str) -> Option<CellDiagonal> {
     })
 }
 
-/// True if the `<hh:{child} type=..>` element exists with a non-`NONE` type (a set diagonal direction).
-fn tag_type_non_none(elem: &str, open: &str) -> bool {
+/// [`CellDiagonal::rays`] of one direction, from the `type` of its `<hh:slash>` / `<hh:backSlash>` (0 when the element
+/// is absent or `NONE`).
+fn diagonal_rays(elem: &str, open: &str) -> u8 {
     let Some(p) = elem.find(open) else {
-        return false;
+        return 0;
     };
     let Some(rel) = elem[p..].find('>') else {
-        return false;
+        return 0;
     };
-    first_attr(&elem[p..p + rel], "type").is_some_and(|t| t != "NONE")
+    match first_attr(&elem[p..p + rel], "type") {
+        None | Some("NONE") => 0,
+        Some("CENTER_BELOW") => 3,
+        Some("CENTER_ABOVE") => 6,
+        Some("ALL") => 7,
+        Some(_) => 2,
+    }
+}
+
+/// Inverse of [`diagonal_rays`].
+fn diagonal_rays_token(rays: u8) -> &'static str {
+    match rays {
+        0 => "NONE",
+        3 => "CENTER_BELOW",
+        6 => "CENTER_ABOVE",
+        7 => "ALL",
+        _ => "CENTER",
+    }
 }
 
 /// OWPML border `type` token → renderable [`LineStyle`] (inverse of [`border_type_token`], widened to
@@ -413,8 +582,11 @@ pub fn parse_para_pr(elem: &str) -> ParaShape {
     // 속성 없음 · 모르는 값은 기본값(`KeepWord`)으로 둔다.
     if let Some((b0, b1)) = tag_range(elem, "<hh:breakSetting") {
         let tag = &elem[b0..b1];
-        ps.page_break_before =
-            matches!(first_attr(tag, "pageBreakBefore"), Some("1") | Some("true"));
+        let on = |name| matches!(first_attr(tag, name), Some("1") | Some("true"));
+        ps.widow_orphan = on("widowOrphan");
+        ps.keep_with_next = on("keepWithNext");
+        ps.keep_lines = on("keepLines");
+        ps.page_break_before = on("pageBreakBefore");
         ps.break_latin = match first_attr(tag, "breakLatinWord") {
             Some("KEEP_WORD") => LineBreakLatin::KeepWord,
             Some("HYPHENATION") => LineBreakLatin::Hyphenation,
@@ -543,7 +715,7 @@ pub fn border_fill_by_id(header: &str, id: &str) -> Option<String> {
 /// Synthesize a shaded `<hh:borderFill>` by cloning `base` (a bordered cell fill) and inserting a
 /// `<hc:fillBrush>` with the requested face color — so a cell can have both borders and a background.
 pub fn synthesize_border_fill(base: &str, new_id: u64, shade: Color) -> String {
-    synthesize_border_fill_full(base, new_id, &[None; 4], Some(shade))
+    synthesize_border_fill_full(base, new_id, &[None; 4], None, Some(shade), None)
 }
 
 /// OWPML border `type` token for a renderable [`LineStyle`] — the inverse of the .hwp lift's
@@ -605,9 +777,35 @@ pub fn synthesize_border_fill_full(
     base: &str,
     new_id: u64,
     edges: &[Option<CellEdge>; 4],
+    diagonal: Option<&CellDiagonal>,
     shade: Option<Color>,
+    image: Option<&str>,
 ) -> String {
     let mut s = set_attr(base, "id", &new_id.to_string());
+    // The base is some other cell's fill: its own diagonal must not come along.
+    let rays = diagonal.map_or([0, 0], |d| d.rays);
+    for (child, rays) in ["slash", "backSlash"].into_iter().zip(rays) {
+        s = set_diagonal_direction(&s, child, diagonal_rays_token(rays));
+    }
+    if let Some(d) = diagonal {
+        if !s.contains("<hh:diagonal") {
+            let at = s
+                .find("<hc:fillBrush")
+                .or_else(|| s.rfind("</hh:borderFill>"))
+                .unwrap_or(s.len());
+            s.insert_str(
+                at,
+                "<hh:diagonal type=\"SOLID\" width=\"0.1 mm\" color=\"#000000\"/>",
+            );
+        }
+        s = set_border_child(
+            &s,
+            "diagonal",
+            "SOLID",
+            border_width_token(d.width_px),
+            &d.color.to_hex(),
+        );
+    }
     const CHILD: [&str; 4] = ["leftBorder", "rightBorder", "topBorder", "bottomBorder"];
     for (i, edge) in edges.iter().enumerate() {
         let Some(e) = edge else { continue };
@@ -619,10 +817,16 @@ pub fn synthesize_border_fill_full(
             &e.color.to_hex(),
         );
     }
-    if let Some(shade) = shade {
+    if shade.is_some() || image.is_some() {
+        let color = shade.map_or_else(String::new, |shade| {
+            format!(
+                "<hc:winBrush faceColor=\"{}\" hatchColor=\"#FF000000\" alpha=\"0\"/>",
+                shade.to_hex()
+            )
+        });
         let brush = format!(
-            "<hc:fillBrush><hc:winBrush faceColor=\"{}\" hatchColor=\"#FF000000\" alpha=\"0\"/></hc:fillBrush>",
-            shade.to_hex()
+            "<hc:fillBrush>{color}{}</hc:fillBrush>",
+            image.unwrap_or_default()
         );
         // Replace an existing fillBrush (never emit two), else insert before the close tag.
         if let (Some(a), Some(b)) = (s.find("<hc:fillBrush"), s.find("</hc:fillBrush>")) {
@@ -656,6 +860,34 @@ fn set_per_script_child(s: &str, child: &str, vals: &[String; 7]) -> String {
 /// Set `type`/`width`/`color` on the `<hh:{child} …/>` element inside a borderFill clone. No-op if
 /// the child is absent (a malformed base — we then inherit whatever the base carries).
 fn set_border_child(s: &str, child: &str, ty: &str, width: &str, color: &str) -> String {
+    patch_border_child(s, child, |tag| {
+        let tag = set_attr(tag, "type", ty);
+        let tag = set_attr(&tag, "width", width);
+        set_attr(&tag, "color", color)
+    })
+}
+
+/// Set the `type` of `<hh:slash>` / `<hh:backSlash>`, adding the element where a base has none and one is asked for.
+fn set_diagonal_direction(s: &str, child: &str, ty: &str) -> String {
+    if s.contains(&format!("<hh:{child} ")) {
+        return patch_border_child(s, child, |tag| set_attr(tag, "type", ty));
+    }
+    let Some(open_end) = s.find('>').filter(|_| ty != "NONE") else {
+        return s.to_string();
+    };
+    // `slash` comes first in a borderFill, `backSlash` next to it.
+    let at = match (child, s.find("<hh:slash ")) {
+        ("backSlash", Some(p)) => s[p..].find("/>").map_or(open_end + 1, |rel| p + rel + 2),
+        _ => open_end + 1,
+    };
+    format!(
+        "{}<hh:{child} type=\"{ty}\" Crooked=\"0\" isCounter=\"0\"/>{}",
+        &s[..at],
+        &s[at..]
+    )
+}
+
+fn patch_border_child(s: &str, child: &str, patch: impl Fn(&str) -> String) -> String {
     let open = format!("<hh:{child}");
     let Some(p) = s.find(&open) else {
         return s.to_string();
@@ -664,11 +896,7 @@ fn set_border_child(s: &str, child: &str, ty: &str, width: &str, color: &str) ->
         return s.to_string();
     };
     let end = p + rel + 2;
-    let mut tag = s[p..end].to_string();
-    tag = set_attr(&tag, "type", ty);
-    tag = set_attr(&tag, "width", width);
-    tag = set_attr(&tag, "color", color);
-    format!("{}{}{}", &s[..p], tag, &s[end..])
+    format!("{}{}{}", &s[..p], patch(&s[p..end]), &s[end..])
 }
 
 fn element<'a>(s: &'a str, open: &str, close: &str) -> Option<&'a str> {
@@ -921,16 +1149,30 @@ pub fn synthesize_para_pr(base: &str, new_id: u64, shape: &ParaShape) -> String 
     }
     let latin_tok = break_latin_token(shape.break_latin);
     let non_latin_tok = break_non_latin_token(shape.break_non_latin);
+    let page_flags = [
+        ("widowOrphan", shape.widow_orphan),
+        ("keepWithNext", shape.keep_with_next),
+        ("keepLines", shape.keep_lines),
+        ("pageBreakBefore", shape.page_break_before),
+    ];
     if let Some((b0, b1)) = tag_range(&s, "<hh:breakSetting") {
         let mut tag = set_tag_attr(&s[b0..b1], "breakLatinWord", latin_tok);
         tag = set_tag_attr(&tag, "breakNonLatinWord", non_latin_tok);
+        for (name, on) in page_flags {
+            tag = set_tag_attr(&tag, name, if on { "1" } else { "0" });
+        }
         s = splice_tag(&s, b0, b1, &tag);
     } else if shape.break_latin != LineBreakLatin::KeepWord
         || shape.break_non_latin != LineBreakNonLatin::KeepWord
+        || page_flags.iter().any(|(_, on)| *on)
     {
         // OWPML 순서: <hh:heading/> (없으면 <hh:align/>, 없으면 여는 태그) 바로 뒤.
+        let flags: String = page_flags
+            .iter()
+            .map(|(name, on)| format!(" {name}=\"{}\"", u8::from(*on)))
+            .collect();
         let el = format!(
-            "<hh:breakSetting breakLatinWord=\"{latin_tok}\" breakNonLatinWord=\"{non_latin_tok}\" widowOrphan=\"0\" keepWithNext=\"0\" keepLines=\"0\" pageBreakBefore=\"0\" lineWrap=\"BREAK\"/>"
+            "<hh:breakSetting breakLatinWord=\"{latin_tok}\" breakNonLatinWord=\"{non_latin_tok}\"{flags} lineWrap=\"BREAK\"/>"
         );
         let at = tag_range(&s, "<hh:heading")
             .or_else(|| tag_range(&s, "<hh:align"))
@@ -1037,7 +1279,10 @@ pub fn derive_para_pr(original: &str, new_id: u64, patch: &ParaShapePatch) -> St
             s.insert_str(at, &el);
         }
     }
-    s
+    match patch.checked {
+        Some(checked) => set_checked(&s, checked),
+        None => s,
+    }
 }
 
 /// OWPML `hh:align@horizontal` token, JUSTIFY included (a derived paraPr states every value it sets).
@@ -1910,6 +2155,50 @@ mod tests {
         assert_eq!(d.color, Color::from_hex("#FF0000").unwrap());
     }
 
+    /// A diagonal written into a borderFill reads back the same, extra rays included — and a fill made from that one
+    /// for a cell without a diagonal does not get it.
+    #[test]
+    fn a_diagonal_is_written_for_its_own_cell_only() {
+        let edges = r##"<hh:leftBorder type="NONE" width="0.1 mm" color="#000000"/><hh:rightBorder type="NONE" width="0.1 mm" color="#000000"/><hh:topBorder type="NONE" width="0.1 mm" color="#000000"/><hh:bottomBorder type="NONE" width="0.1 mm" color="#000000"/>"##;
+        let bare = format!(r##"<hh:borderFill id="1" threeD="0">{edges}</hh:borderFill>"##);
+        let full = format!(
+            r##"<hh:borderFill id="1" threeD="0"><hh:slash type="NONE" Crooked="0" isCounter="0"/><hh:backSlash type="NONE" Crooked="0" isCounter="0"/>{edges}<hh:diagonal type="SOLID" width="0.1 mm" color="#000000"/><hc:fillBrush><hc:winBrush faceColor="#D8D8D8" hatchColor="#999999" alpha="0"/></hc:fillBrush></hh:borderFill>"##
+        );
+        for base in [&bare, &full] {
+            for (kind, rays) in [
+                (DiagonalKind::Slash, [2, 0]),
+                (DiagonalKind::BackSlash, [0, 2]),
+                (DiagonalKind::BackSlash, [0, 3]),
+                (DiagonalKind::Cross, [7, 6]),
+            ] {
+                let want = CellDiagonal {
+                    kind,
+                    rays,
+                    color: Color::from_hex("#41C7F4").unwrap(),
+                    width_px: 2.3,
+                };
+                let made =
+                    synthesize_border_fill_full(base, 9, &[None; 4], Some(&want), None, None);
+                assert_eq!(parse_border_fill(&made).diagonal, Some(want), "{made}");
+                let order: Vec<usize> = [
+                    "<hh:slash",
+                    "<hh:backSlash",
+                    "<hh:leftBorder",
+                    "<hh:diagonal",
+                ]
+                .iter()
+                .filter_map(|t| made.find(t))
+                .collect();
+                assert!(order.is_sorted(), "OWPML child order: {made}");
+
+                let other = synthesize_border_fill_full(&made, 10, &[None; 4], None, None, None);
+                assert_eq!(parse_border_fill(&other).diagonal, None, "{other}");
+            }
+        }
+        let same = synthesize_border_fill_full(&full, 1, &[None; 4], None, None, None);
+        assert_eq!(same, full, "a fill without a diagonal is left as it was");
+    }
+
     /// Batch D (#196): a charPr's `<hh:fontRef hangul>` resolves to the Hangul fontface's face name,
     /// so `CharShape::font_family` carries the real family (serif 명조 vs gothic).
     #[test]
@@ -2038,6 +2327,37 @@ mod tests {
             ),
             ("PERCENT".to_string(), 160)
         );
+    }
+
+    /// 문단 모양의 쪽 나눔 표시 넷은 저마다 제 속성으로 쓰고 다시 읽는다 — `breakSetting` 이 있는 바탕에도 없는 바탕에도.
+    #[test]
+    fn page_flags_of_a_paragraph_shape_survive_the_header() {
+        let without =
+            r#"<hh:paraPr id="0"><hh:align horizontal="JUSTIFY" vertical="BASELINE"/></hh:paraPr>"#;
+        let with = r#"<hh:paraPr id="0"><hh:align horizontal="JUSTIFY" vertical="BASELINE"/><hh:breakSetting breakLatinWord="KEEP_WORD" breakNonLatinWord="BREAK_WORD" widowOrphan="1" keepWithNext="1" keepLines="1" pageBreakBefore="1" lineWrap="BREAK"/></hh:paraPr>"#;
+        for base in [without, with] {
+            for bits in 0u8..16 {
+                let on = |bit: u8| (bits >> bit) & 1 == 1;
+                let shape = ParaShape {
+                    widow_orphan: on(0),
+                    keep_with_next: on(1),
+                    keep_lines: on(2),
+                    page_break_before: on(3),
+                    ..Default::default()
+                };
+                let back = parse_para_pr(&synthesize_para_pr(base, 7, &shape));
+                assert_eq!(
+                    [
+                        back.widow_orphan,
+                        back.keep_with_next,
+                        back.keep_lines,
+                        back.page_break_before
+                    ],
+                    [on(0), on(1), on(2), on(3)],
+                    "{base}"
+                );
+            }
+        }
     }
 
     /// #610: `<hh:breakSetting>` 의 라틴 3종 · 한글 2종(한컴 OWPML 역전: BREAK_WORD=어절, KEEP_WORD=글자)과

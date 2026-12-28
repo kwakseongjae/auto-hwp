@@ -612,9 +612,15 @@ pub fn place_doc(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDo
         let mut hider = crate::EmptyLineHider::of(sec);
         // 쪽 아래를 넘은 떠 있는 표의 나머지 행 — 구역을 다 놓은 뒤 다음 쪽들 맨 위에 그린다.
         let mut float_rest: Vec<FloatTableRest> = Vec::new();
+        // 「다음 문단과 함께」 묶음(세 걸음이 같은 판정, LOCKSTEP).
+        let keep = crate::KeepWithNext::of(sec, doc, fonts, body_w, &floats, &flow_plan, &brk);
 
         for (flow_pos, &blk_idx) in flow_plan.order().iter().enumerate() {
             let block = &sec.blocks[blk_idx];
+            if keep.moves(blk_idx, vert, body_h) {
+                new_page(&mut pages, page);
+                vert = 0.0;
+            }
             match block {
                 Block::Paragraph(p) => {
                     let ps = doc.para_shapes.get(p.para_shape);
@@ -930,13 +936,7 @@ pub fn place_doc(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDo
                     // vert>body_h and resolved by the NEXT block's page reserve — IDENTICAL to
                     // NaiveLayout, keeping the two page counts in lockstep (a `while vert>body_h` here
                     // would re-fragment an over-tall row that NaiveLayout leaves whole → page drift).
-                    let after = crate::table_after_advance(
-                        t,
-                        &sec.blocks,
-                        blk_idx,
-                        doc,
-                        line_tables.stores(),
-                    );
+                    let after = crate::table_after_advance(t, &sec.blocks, blk_idx, doc);
                     vert = line_tables.end(t, blk_idx, entry, pages.len() - 1, vert, after);
                     if let Some((host, _)) = flow_plan.deferred(blk_idx) {
                         crate::AnchorOrigin::advance_deferred(
@@ -973,7 +973,6 @@ pub fn place_doc(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDo
 /// unchanged and remains the path for every document without a column-zone/break signal.
 fn place_doc_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDoc {
     // #647 — 문서에 저장된 호스트 줄이 있는가(표마다 다시 훑지 않게 한 번).
-    let stores = crate::stores_host_lines(doc);
     let mut pages = vec![PlacedPage::default()];
     let mut page_number_off = Vec::new();
     let mut started = false;
@@ -1289,13 +1288,7 @@ fn place_doc_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Plac
                     }
                     flow.add(crate::table_flow_advance(
                         flow.vert(),
-                        crate::table_after_advance(
-                            table,
-                            &section.blocks,
-                            block_index,
-                            doc,
-                            stores,
-                        ),
+                        crate::table_after_advance(table, &section.blocks, block_index, doc),
                     ));
                     if let Some((host, _)) = flow_plan.deferred(block_index) {
                         crate::AnchorOrigin::advance_deferred(
@@ -1443,8 +1436,14 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
         let mut line_tables = crate::LineTables::of(&sec.blocks, body_w, doc, fonts);
         // #541 — 빈 줄 감추기(NaiveLayout · place_doc 과 같은 판정).
         let mut hider = crate::EmptyLineHider::of(sec);
+        // 「다음 문단과 함께」 묶음(세 걸음이 같은 판정, LOCKSTEP).
+        let keep = crate::KeepWithNext::of(sec, doc, fonts, body_w, &floats, &flow_plan, &brk);
         for (flow_pos, &blk_idx) in flow_plan.order().iter().enumerate() {
             let block = &sec.blocks[blk_idx];
+            if keep.moves(blk_idx, vert, body_h) {
+                page_idx += 1;
+                vert = 0.0;
+            }
             match block {
                 Block::Paragraph(p) => {
                     let ps = doc.para_shapes.get(p.para_shape);
@@ -1468,7 +1467,7 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
                         vert += ps.map(|s| s.space_before).unwrap_or(0).max(0) as f64;
                     }
                     let ratio = line_spacing_ratio(p, doc);
-                    let ind = indent_of(p, doc, body_w);
+                    let ind = indent_of(p, doc, body_w, fonts);
                     let lines = layout_paragraph(p, doc, ind.wrap_w, fonts);
                     let mut line_pages = Vec::with_capacity(lines.len().max(1));
                     // #542 — 떠 있는 「자리 차지」 도형의 띠. NaiveLayout · place_doc 과 같은 계획.
@@ -1656,6 +1655,7 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
                         );
                         vert += t.caption.as_ref().unwrap().spacing.max(0) as f64;
                     }
+                    crate::lower_row_to_page_foot(t, &mut row_h, vert, body_h, body_w, doc, fonts);
                     // `rh <= body_h` on both checks: an over-tall row (taller than the whole body) never
                     // forces a page bump — mirrors place_table + NaiveLayout so the start pages stay aligned.
                     if vert > 0.0
@@ -1733,13 +1733,7 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
                             vert + t.outer_margin_bottom.max(0) as f64,
                         );
                     }
-                    let after = crate::table_after_advance(
-                        t,
-                        &sec.blocks,
-                        blk_idx,
-                        doc,
-                        line_tables.stores(),
-                    );
+                    let after = crate::table_after_advance(t, &sec.blocks, blk_idx, doc);
                     vert = line_tables.end(t, blk_idx, entry, page_idx, vert, after);
                     if let Some((host, _)) = flow_plan.deferred(blk_idx) {
                         crate::AnchorOrigin::advance_deferred(
@@ -1861,7 +1855,6 @@ fn advance_caption_columns_pages(
 
 fn block_pages_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<Vec<usize>> {
     // #647 — 문서에 저장된 호스트 줄이 있는가(표마다 다시 훑지 않게 한 번).
-    let stores = crate::stores_host_lines(doc);
     let mut output = Vec::with_capacity(doc.sections.len());
     let mut page_index = 0usize;
     let mut started = false;
@@ -1905,7 +1898,7 @@ fn block_pages_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Ve
                         flow.add(shape.map(|value| value.space_before).unwrap_or(0).max(0) as f64);
                     }
                     let ratio = line_spacing_ratio(paragraph, doc);
-                    let indent = indent_of(paragraph, doc, flow.min_width());
+                    let indent = indent_of(paragraph, doc, flow.min_width(), fonts);
                     let lines = layout_paragraph(paragraph, doc, indent.wrap_w, fonts);
                     let mut recorded = false;
                     // #542 — 떠 있는 「자리 차지」 도형의 띠(layout_columns 와 같은 계획).
@@ -2124,13 +2117,7 @@ fn block_pages_columns(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Ve
                     }
                     flow.add(crate::table_flow_advance(
                         flow.vert(),
-                        crate::table_after_advance(
-                            table,
-                            &section.blocks,
-                            block_index,
-                            doc,
-                            stores,
-                        ),
+                        crate::table_after_advance(table, &section.blocks, block_index, doc),
                     ));
                     if let Some((host, _)) = flow_plan.deferred(block_index) {
                         crate::AnchorOrigin::advance_deferred(
@@ -2161,10 +2148,17 @@ struct Indent {
     left: f64,
     first_extra: f64,
     wrap_w: f64,
+    /// 글머리표 — how far before the first line's text its mark starts (0 = none).
+    mark: f64,
 }
 
 /// Resolve indent geometry for a paragraph against an available width (body width or cell text width).
-fn indent_of(p: &Paragraph, doc: &SemanticDoc, avail_w: f64) -> Indent {
+fn indent_of(
+    p: &Paragraph,
+    doc: &SemanticDoc,
+    avail_w: f64,
+    fonts: &dyn FontMetricsProvider,
+) -> Indent {
     let ps = doc.para_shapes.get(p.para_shape);
     let left = ps.map(|s| s.left_margin).unwrap_or(0).max(0) as f64;
     let indent = ps.map(|s| s.indent).unwrap_or(0) as f64;
@@ -2175,11 +2169,49 @@ fn indent_of(p: &Paragraph, doc: &SemanticDoc, avail_w: f64) -> Indent {
     // not going past the page/body left). Hanging text simply starts back at the block left edge.
     let first_extra = indent.max(-left);
     // Wrap width shrinks by left+right block margins so line breaking respects the inset. Keep ≥1.
-    let wrap_w = crate::paragraph_wrap_width(p, doc, avail_w);
+    let wrap_w = crate::paragraph_wrap_width(p, doc, avail_w, fonts);
+    // A 글머리표 moves the first line's text past the mark, and the lines after it too when it hangs.
+    let head = crate::paragraph_head(p, doc, fonts);
     Indent {
-        left,
-        first_extra,
+        left: left + head.hang,
+        first_extra: first_extra + head.width - head.hang,
         wrap_w,
+        mark: head.width,
+    }
+}
+
+/// Draw the 글머리표 of `p` before its first line's text, which starts at `x`.
+fn place_mark(
+    page: &mut PlacedPage,
+    p: &Paragraph,
+    x: f64,
+    baseline: f64,
+    doc: &SemanticDoc,
+    fonts: &dyn FontMetricsProvider,
+) {
+    let Some((bullet, cs, size)) = crate::paragraph_mark(p, doc) else {
+        return;
+    };
+    let mut x = x;
+    for ch in bullet.mark().unwrap_or_default().chars() {
+        let ch = crate::mark_glyph(ch);
+        let slot = crate::script_slot(ch);
+        page.glyphs.push(PlacedGlyph {
+            x,
+            baseline,
+            ch,
+            size: f64::from(size),
+            color: cs.map(|c| c.text_color).unwrap_or_default(),
+            underline: false,
+            bold: cs.is_some_and(|c| c.bold),
+            italic: cs.is_some_and(|c| c.italic),
+            font: display_font(cs, slot, fonts),
+            cluster: None,
+            origin: PlacedGlyphOrigin::GeneratedMarker,
+            scale_x: 1.0,
+            ink_dx: 0.0,
+        });
+        x += crate::mark_advance(ch, cs, size, fonts);
     }
 }
 
@@ -2219,7 +2251,7 @@ fn place_paragraph(
         .unwrap_or_default();
     let ratio = line_spacing_ratio(p, doc);
     // Paragraph indent: block left/right margins shrink the wrap width; first-line indent shifts line 0.
-    let ind = indent_of(p, doc, body_w);
+    let ind = indent_of(p, doc, body_w, fonts);
     let lines = layout_paragraph(p, doc, ind.wrap_w, fonts);
     // 첫 줄이 놓인 쪽 — 쪽 번호 표지가 효력을 내는 쪽이다(줄이 없으면 지금 쪽).
     let mut first_line_page = None;
@@ -2287,6 +2319,9 @@ fn place_paragraph(
                 _ => 0.0,
             };
         let baseline = line_top + ls.baseline;
+        if li == 0 && ind.mark > 0.0 && !hide {
+            place_mark(pg, p, x0 - ind.mark, baseline, doc, fonts);
+        }
 
         // Walk this line's glyphs, accumulating x by real advances.
         let start = ls.text_pos as usize;
@@ -2402,7 +2437,7 @@ fn place_paragraph_columns(
         .map(|cap| flow.min_width().min(cap))
         .unwrap_or_else(|| flow.min_width())
         .max(1.0);
-    let ind = indent_of(p, doc, layout_width);
+    let ind = indent_of(p, doc, layout_width, fonts);
     let lines = layout_paragraph(p, doc, ind.wrap_w, fonts);
     let mut first_line_page = None;
     // #542 — 떠 있는 「자리 차지」 도형의 띠(layout_columns · block_pages_columns 와 같은 계획).
@@ -2490,6 +2525,9 @@ fn place_paragraph_columns(
             .unwrap_or(atoms.len());
         let mut x = x0;
         let page_out = pages.last_mut().expect("placed document always has a page");
+        if line_index == 0 && ind.mark > 0.0 {
+            place_mark(page_out, p, x0 - ind.mark, baseline, doc, fonts);
+        }
         for atom in atoms.get(start..end.min(atoms.len())).unwrap_or(&[]) {
             x += place_atom(
                 page_out, atom, x, line_top, baseline, doc, fonts, section, block, 1.0,
@@ -2714,6 +2752,7 @@ fn place_table(
         new_page(pages, page);
         vert = 0.0;
     }
+    crate::lower_row_to_page_foot(t, &mut row_h, vert, body_h, avail_w, doc, fonts);
     // First-row reserve: if not at page top and even the first row won't fit the remaining body, start
     // the table on a fresh page (a table that fits stays put; one that doesn't begins on a clean page).
     // EXCEPT a row taller than the whole body (e.g. the 자가진단표 wrapped in one 1×1 cell): bumping it to
@@ -3505,7 +3544,7 @@ fn cell_hides_ink_measured_with_policy(
         }
         let atoms = paragraph_atoms(p, doc, fonts);
         let ratio = line_spacing_ratio(p, doc);
-        let ind = indent_of(p, doc, textw);
+        let ind = indent_of(p, doc, textw, fonts);
         let lines = layout_paragraph(p, doc, ind.wrap_w, fonts);
         for (li, ls) in lines.iter().enumerate() {
             let start = ls.text_pos as usize;
@@ -3514,9 +3553,10 @@ fn cell_hides_ink_measured_with_policy(
                 .map(|n| n.text_pos as usize)
                 .unwrap_or(atoms.len());
             let line_atoms = atoms.get(start..end.min(atoms.len())).unwrap_or(&[]);
-            let text_ink = line_atoms
-                .iter()
-                .any(|atom| matches!(atom, ParagraphAtom::Glyph(_)) && atom.paints());
+            let text_ink = (li == 0 && ind.mark > 0.0)
+                || line_atoms
+                    .iter()
+                    .any(|atom| matches!(atom, ParagraphAtom::Glyph(_)) && atom.paints());
             let box_ink = line_atoms
                 .iter()
                 .any(|atom| !matches!(atom, ParagraphAtom::Glyph(_)) && atom.paints());
@@ -3636,7 +3676,7 @@ fn place_cell_content(
             .unwrap_or_default();
         let ratio = line_spacing_ratio(p, doc);
         // Same paragraph indent as the body: block left/right margins shrink wrap; first line shifts.
-        let ind = indent_of(p, doc, textw);
+        let ind = indent_of(p, doc, textw, fonts);
         let lines = layout_paragraph(p, doc, ind.wrap_w, fonts);
         for (li, ls) in lines.iter().enumerate() {
             let line_indent = ind.left + if li == 0 { ind.first_extra } else { 0.0 };
@@ -3663,13 +3703,17 @@ fn place_cell_content(
                 .map(|n| n.text_pos as usize)
                 .unwrap_or(atoms.len());
             let line_atoms = atoms.get(start..end.min(atoms.len())).unwrap_or(&[]);
+            let marked = li == 0 && ind.mark > 0.0;
             if baseline > clip_y {
                 // A blank line below the box loses nothing; only a line that would have put ink counts.
-                if line_atoms.iter().any(ParagraphAtom::paints) {
+                if marked || line_atoms.iter().any(ParagraphAtom::paints) {
                     hidden_lines += 1;
                 }
                 vy += crate::line_advance(ls, ratio);
                 continue;
+            }
+            if marked {
+                place_mark(pg, p, x0 - ind.mark, baseline, doc, fonts);
             }
             let mut x = x0;
             for atom in line_atoms {
@@ -3877,7 +3921,7 @@ fn walk_cell_lines(
             .map(|s| s.align)
             .unwrap_or_default();
         let ratio = line_spacing_ratio(p, doc);
-        let ind = indent_of(p, doc, textw);
+        let ind = indent_of(p, doc, textw, fonts);
         let lines = layout_paragraph(p, doc, ind.wrap_w, fonts);
         for (li, ls) in lines.iter().enumerate() {
             let line_indent = ind.left + if li == 0 { ind.first_extra } else { 0.0 };
@@ -4915,9 +4959,8 @@ fn place_atom(
     }
 }
 
-/// Draw a 글자처럼 취급 도형 in its line slot at `(x, line_top)` (#542 PR-2). A `rect` paints its fill,
-/// outline and 글상자 body; any other kind (a 묶음 개체, an ellipse, …) keeps its line space but is not
-/// drawn yet, and the page records that (`text-box` notice) instead of dropping it silently.
+/// Draw a 글자처럼 취급 도형 in its line slot at `(x, line_top)` (#542 PR-2). What [`draw_shape`] cannot draw keeps
+/// its line space, and the page records it (`text-box` notice) instead of dropping it silently.
 #[allow(clippy::too_many_arguments)]
 fn place_shape(
     pg: &mut PlacedPage,
@@ -4929,22 +4972,9 @@ fn place_shape(
     section: usize,
     block: usize,
 ) {
-    let undrawn = match shape.kind {
-        ShapeKind::Rect => None,
-        ShapeKind::Container => Some(UndrawnShape::Group),
-        ShapeKind::Other(_) => Some(UndrawnShape::Shape),
-    };
-    if let Some(reason) = undrawn {
-        pg.undrawn_shapes.push(PlacedUndrawnShape {
-            section,
-            block,
-            reason,
-        });
-        return;
-    }
     // ⚠️ Unconfirmed, like `crate::shape_box`: no public sample has a non-zero outer margin here.
     let [left, _, top, _] = shape.out_margin.map(|m| m.max(0) as f64);
-    draw_rect_shape(
+    draw_shape(
         pg,
         shape,
         x + left,
@@ -4956,9 +4986,10 @@ fn place_shape(
     );
 }
 
-/// Draw a `rect` 도형 with its box's top-left at `(bx, by)`: its fill, outline and 글상자 body.
+/// Draw a 도형 with its box's top-left at `(bx, by)`: a `rect`, or the `rect` members of a group in their order. Other
+/// kinds and turned members are not drawn yet; the page records them.
 #[allow(clippy::too_many_arguments)]
-fn draw_rect_shape(
+fn draw_shape(
     pg: &mut PlacedPage,
     shape: &ShapeRef,
     bx: f64,
@@ -4968,7 +4999,49 @@ fn draw_rect_shape(
     section: usize,
     block: usize,
 ) {
-    let (bw, bh) = (shape.width.max(0) as f64, shape.height.max(0) as f64);
+    let own = [0, 0, shape.width, shape.height];
+    let (parts, reason) = match shape.kind {
+        ShapeKind::Rect => (vec![(shape, Some(own))], UndrawnShape::Shape),
+        ShapeKind::Container => {
+            let members = shape.members().into_iter();
+            (
+                members.map(|m| (m, m.group_box)).collect(),
+                UndrawnShape::Group,
+            )
+        }
+        ShapeKind::Other(_) => (Vec::new(), UndrawnShape::Shape),
+    };
+    let mut all = !parts.is_empty();
+    for (part, at) in parts {
+        match at {
+            Some([x, y, w, h]) if part.kind == ShapeKind::Rect => {
+                let at = [bx + x as f64, by + y as f64, w as f64, h as f64];
+                draw_rect(pg, part, at, doc, fonts, section, block);
+            }
+            _ => all = false,
+        }
+    }
+    if !all {
+        pg.undrawn_shapes.push(PlacedUndrawnShape {
+            section,
+            block,
+            reason,
+        });
+    }
+}
+
+/// Draw a `rect` in the box `(x, y, w, h)`: its fill, outline and 글상자 body.
+#[allow(clippy::too_many_arguments)]
+fn draw_rect(
+    pg: &mut PlacedPage,
+    shape: &ShapeRef,
+    [bx, by, bw, bh]: [f64; 4],
+    doc: &SemanticDoc,
+    fonts: &dyn FontMetricsProvider,
+    section: usize,
+    block: usize,
+) {
+    let (bw, bh) = (bw.max(0.0), bh.max(0.0));
     if let Some(fill) = shape.fill {
         pg.rects.push(PlacedRect {
             x: bx,
@@ -5393,7 +5466,7 @@ fn floating_box(
 /// 「자리 차지」 paragraph-relative shape is drawn there — that column's box, its offset dropped.
 ///
 /// What is not drawn is recorded on the anchor page (`floating-shape-not-drawn`): another kind than
-/// `rect` (a group, an ellipse, …), a placement token not handled, or a wrap whose text flow is not laid
+/// `rect` or a group (an ellipse, …), a placement token not handled, or a wrap whose text flow is not laid
 /// out yet (어울림 · paper/page-relative 「자리 차지」). The drawing order cannot follow
 /// 글 앞 / 글 뒤 yet: a fill always paints under the text.
 #[allow(clippy::too_many_arguments)]
@@ -5434,7 +5507,8 @@ fn place_floating_shapes(
         // stays undrawn and reported until that flow exists.
         let wrap_honoured =
             matches!(shape.text_wrap.as_str(), "IN_FRONT_OF_TEXT" | "BEHIND_TEXT") || pushes_flow;
-        let at = (shape.kind == ShapeKind::Rect && wrap_honoured)
+        let drawn = matches!(shape.kind, ShapeKind::Rect | ShapeKind::Container);
+        let at = (drawn && wrap_honoured)
             .then(|| {
                 floating_box(
                     &FloatPos::of_shape(shape),
@@ -5445,7 +5519,7 @@ fn place_floating_shapes(
             })
             .flatten();
         match at {
-            Some((x, y)) => draw_rect_shape(
+            Some((x, y)) => draw_shape(
                 &mut pages[page_idx],
                 shape,
                 x,
@@ -7937,6 +8011,71 @@ mod tests {
         );
     }
 
+    /// 쪽 끝에 남은 자리보다 조금 큰 한 행 표: 한글이 그 자리에서 낮춰 그렸으면(`page_foot_height`) 옮기지 않고 낮춘다.
+    /// 글이 다 들어가지 않거나 그런 기록이 없으면 다음 쪽으로 간다.
+    #[test]
+    fn a_one_row_table_hangul_lowered_stays_at_the_page_foot() {
+        use crate::LayoutEngine;
+        let pages = |drawn: Option<HwpUnit>, lines: usize| {
+            let mut t = fixed_height_table(1, 9_000, false);
+            t.page_foot_height = drawn;
+            mark_clean_hwpx(&mut t);
+            t.cells[0].blocks = vec![Block::Paragraph(para(&vec!["가"; lines].join("\n")))];
+            let doc = doc_with_page(
+                vec![Block::Paragraph(para("앞 문단")), Block::Table(t)],
+                10_000,
+            );
+            let placed = place_doc(&doc, &ApproxFontMetrics);
+            let on = placed
+                .pages
+                .iter()
+                .position(|p| !p.tables.is_empty())
+                .unwrap();
+            assert_eq!(block_pages(&doc, &ApproxFontMetrics)[0], vec![0, on]);
+            assert_eq!(
+                crate::NaiveLayout
+                    .layout(&doc, &ApproxFontMetrics)
+                    .unwrap()
+                    .pages
+                    .len(),
+                placed.pages.len()
+            );
+            (on, placed.pages[on].tables[0].h)
+        };
+        assert_eq!(pages(None, 2), (1, 9_000.0));
+        assert_eq!(pages(Some(7_000), 2), (0, 7_000.0));
+        assert_eq!(pages(Some(7_000), 5), (1, 9_000.0), "글이 넘친다");
+    }
+
+    /// 표와 글이 한 문단에 있으면(표 옆 · 아래에 글) 쪽은 그 문단 **앞**에서 넘어간다 — 표와 글 사이가 아니다.
+    #[test]
+    fn a_break_before_a_paragraph_with_a_table_and_text_moves_both() {
+        let mut t = n_row_table(2);
+        t.src_span = Some((200, 800));
+        let mut host = para("표 옆의 글");
+        host.page_break_before = true;
+        host.source = Some(ParaSource {
+            span: (100, 900),
+            ..Default::default()
+        });
+        let doc = doc_with_page(
+            vec![
+                Block::Paragraph(para("앞 문단")),
+                Block::Table(t),
+                Block::Paragraph(host),
+            ],
+            800_000,
+        );
+        assert_eq!(
+            crate::section_page_breaks(&doc.sections[0], &doc),
+            vec![false, true, false]
+        );
+        assert_eq!(block_pages(&doc, &ApproxFontMetrics)[0], vec![0, 1, 1]);
+        let placed = place_doc(&doc, &ApproxFontMetrics);
+        assert_eq!(placed.pages.len(), 2);
+        assert!(placed.pages[0].tables.is_empty());
+    }
+
     /// 같은 플래그라도 **.hwp lift 순서**(`[앵커, Table]`)에서는 끌어올릴 것이 없다 — 앵커가
     /// 이미 표 앞이라 제자리에서 실행해야 한다. 소스 스팬이 없으면(lift/합성) 판정은 그대로 false.
     #[test]
@@ -9096,6 +9235,86 @@ mod tests {
         assert_eq!(placed.pages[0].tables[0].last_row, 1);
     }
 
+    /// 한 단 문서의 블록마다 시작하는 쪽. place_doc 과 NaiveLayout 의 쪽 수가 같은지도 본다.
+    fn block_pages_in_lockstep(doc: &SemanticDoc) -> Vec<usize> {
+        use crate::LayoutEngine;
+        let pages = block_pages(doc, &ApproxFontMetrics).remove(0);
+        // A block that ends on a later page counts where it starts.
+        let count = place_doc(doc, &ApproxFontMetrics).pages.len();
+        assert!(pages.iter().all(|&page| page < count));
+        let naive = crate::NaiveLayout.layout(doc, &ApproxFontMetrics);
+        assert_eq!(naive.unwrap().pages.len(), count);
+        pages
+    }
+
+    /// 「다음 문단과 함께」 — 제목 둘과 본문. 한 줄은 1,600 을 쓰고 줄 높이는 1,000 이다: 본문 첫 줄은 5,800 에서 끝난다.
+    #[test]
+    fn a_heading_goes_to_the_next_page_with_the_paragraph_it_is_kept_with() {
+        let doc = |keep: bool, next: Block, height: i32| {
+            let heading = |text: &str| {
+                let mut p = para(text);
+                p.para_shape = usize::from(keep);
+                Block::Paragraph(p)
+            };
+            let first = Block::Paragraph(para("앞"));
+            let blocks = vec![first, heading("제목"), heading("소제목"), next];
+            let mut doc = doc_with_page(blocks, height);
+            for (keep_with_next, keep_lines) in [(true, false), (false, true)] {
+                doc.para_shapes.push(ParaShape {
+                    keep_with_next,
+                    keep_lines,
+                    ..Default::default()
+                });
+            }
+            doc
+        };
+        let pages =
+            |keep, next: &Block, height| block_pages_in_lockstep(&doc(keep, next.clone(), height));
+        let body = Block::Paragraph(para("본문\n둘째 줄"));
+        // 첫 줄이 들어가면 그대로, 안 들어가면 제목 둘이 함께 넘어간다.
+        assert_eq!(pages(true, &body, 5_800), [0, 0, 0, 0]);
+        assert_eq!(pages(true, &body, 5_799), [0, 1, 1, 1]);
+        assert_eq!(pages(false, &body, 5_799), [0, 0, 0, 1]);
+        // 묶음이 한 쪽보다 크면 묶지 않는다.
+        assert_eq!(pages(true, &body, 4_199), [0, 0, 1, 1]);
+
+        // 다음 문단이 「문단 보호」 면 두 줄이 다 들어가야 한다.
+        let Block::Paragraph(mut protected) = body.clone() else {
+            unreachable!()
+        };
+        protected.para_shape = 2;
+        assert_eq!(
+            pages(true, &Block::Paragraph(protected), 5_800),
+            [0, 1, 1, 1]
+        );
+
+        // 문서가 스스로 나눈 자리는 묶지 않는다.
+        let Block::Paragraph(mut parted) = body else {
+            unreachable!()
+        };
+        parted.page_break_before = true;
+        assert_eq!(pages(true, &Block::Paragraph(parted), 5_799), [0, 0, 0, 1]);
+
+        // 표: 나뉘는 표는 첫 행, 글자처럼 취급한 표(1×1 틀에 든 표도)는 전체가 들어가야 한다. 묶음이 아니면 행마다 나뉜다.
+        let mut table = fixed_height_table(2, 1_500, false);
+        table.holder_para_shape = Some(0);
+        assert_eq!(
+            pages(true, &Block::Table(table.clone()), 7_000),
+            [0, 1, 1, 1]
+        );
+        assert_eq!(
+            pages(false, &Block::Table(table.clone()), 7_000),
+            [0, 0, 0, 0]
+        );
+        let mut frame = n_row_table(1);
+        frame.holder_para_shape = Some(0);
+        frame.cells[0].blocks = vec![Block::Table(table.clone())];
+        assert!(crate::unwrap_frame_table(&frame).is_some());
+        assert_eq!(pages(true, &Block::Table(frame), 7_000), [0, 1, 1, 1]);
+        table.treat_as_char = Some(false);
+        assert_eq!(pages(true, &Block::Table(table), 7_000), [0, 0, 0, 0]);
+    }
+
     /// #659 — a clean HWPX table may use the remaining page-foot box for its LAST row when shortening
     /// only removes blank reserve. The following forced break then advances once, not once for a false
     /// one-row tail and once again for the authored break. A one-row table is never eligible, so the real
@@ -10087,7 +10306,7 @@ mod tests {
     }
 
     /// #647 — 저장 줄 없는 호스트 줄(구역 정의 문단 등)의 간격은 문단 모양으로 셈한다: 비율 60 % · 글자 1,500 이면
-    /// −600. 문서에 저장된 호스트 줄이 하나도 없으면(변환 · 합성) 셈하지 않는다(0).
+    /// −600.
     #[test]
     fn an_unstored_host_line_derives_its_spacing_from_the_paragraph_shape() {
         let host = |para_shape: usize| {
@@ -10143,18 +10362,18 @@ mod tests {
             let Block::Table(t) = &mixed.sections[0].blocks[i] else {
                 unreachable!()
             };
-            crate::table_after_advance(t, &mixed.sections[0].blocks, i, &mixed, true)
+            crate::table_after_advance(t, &mixed.sections[0].blocks, i, &mixed)
         };
         assert_eq!(after(0), -600.0);
         assert_eq!(after(2), 300.0, "저장 줄이 있으면 저장 간격");
-        // 저장 호스트 줄이 하나도 없는 문서는 셈하지 않는다
+        // 저장 줄이 하나도 없는 문서(변환 · 합성)도 같다
         let unstored = doc_of(vec![
             Block::Table(table(false, 0)),
             host(1),
             Block::Table(table(false, 0)),
             host(1),
         ]);
-        assert_eq!(gap(&unstored), 0.0);
+        assert_eq!(gap(&unstored), -600.0);
     }
 
     /// #647 — 한 줄에 나란히 놓인 표들이 쪽 경계 어디에 걸려도 세 조판 걸음(place_doc · NaiveLayout · block_pages)의 쪽 수가
@@ -10357,7 +10576,7 @@ mod tests {
             unreachable!()
         };
         assert_eq!(
-            crate::table_after_advance(t, &doc.sections[0].blocks, 2, &doc, true),
+            crate::table_after_advance(t, &doc.sections[0].blocks, 2, &doc),
             1_500.0,
             "제 문단 모양(200 %): 글자 1,500 × 1.0 — 이웃 앵커 모양(60 %)이 아니다"
         );
@@ -11282,6 +11501,7 @@ mod tests {
             [None; 4],
             Some(CellDiagonal {
                 kind: DiagonalKind::BackSlash,
+                rays: DiagonalKind::BackSlash.rays(),
                 color: red,
                 width_px: 1.0,
             }),
@@ -11317,6 +11537,7 @@ mod tests {
                 [None; 4],
                 Some(CellDiagonal {
                     kind,
+                    rays: kind.rays(),
                     color: red,
                     width_px: 1.0,
                 }),
@@ -11355,6 +11576,7 @@ mod tests {
             [None; 4],
             Some(CellDiagonal {
                 kind: DiagonalKind::Cross,
+                rays: DiagonalKind::Cross.rays(),
                 color: red,
                 width_px: 1.0,
             }),
@@ -11905,6 +12127,58 @@ mod tests {
         );
     }
 
+    /// 묶음은 rect 멤버를 묶음 안 제 자리 · 제 크기로 그린다(안쪽 묶음의 멤버도). 그리지 못하는 멤버(타원 · 돌린 것)가 있을 때만
+    /// 쪽 기록이 남는다.
+    #[test]
+    fn a_group_draws_its_rects_at_their_boxes() {
+        let member = |kind: ShapeKind, group_box: Option<[i32; 4]>| ShapeRef {
+            kind,
+            fill: Some(Color {
+                a: 255,
+                ..Default::default()
+            }),
+            group_box,
+            ..Default::default()
+        };
+        let rect = |at| member(ShapeKind::Rect, at);
+        let laid = |children: Vec<ShapeRef>| {
+            let group = ShapeRef {
+                kind: ShapeKind::Container,
+                width: 10_000,
+                height: 4_000,
+                treat_as_char: true,
+                children,
+                ..Default::default()
+            };
+            let doc = shape_doc(vec![Block::Paragraph(shape_para(group))]);
+            place_doc(&doc, &ApproxFontMetrics).pages.remove(0)
+        };
+        let inner = ShapeRef {
+            children: vec![rect(Some([500, 300, 9_500, 3_700]))],
+            ..member(ShapeKind::Container, None)
+        };
+        let page = laid(vec![rect(Some([0, 0, 9_000, 3_000])), inner]);
+        let boxes: Vec<_> = page.rects.iter().map(|r| (r.x, r.y, r.w, r.h)).collect();
+        let (x, y, ..) = boxes[0];
+        assert_eq!(
+            boxes,
+            [
+                (x, y, 9_000.0, 3_000.0),
+                (x + 500.0, y + 300.0, 9_500.0, 3_700.0)
+            ]
+        );
+        assert!(page.undrawn_shapes.is_empty());
+        for undrawn in [
+            member(ShapeKind::Other("ellipse".into()), Some([0, 0, 100, 100])),
+            rect(None),
+        ] {
+            let page = laid(vec![rect(Some([0, 0, 9_000, 3_000])), undrawn]);
+            assert_eq!(page.rects.len(), 1);
+            let reasons: Vec<_> = page.undrawn_shapes.iter().map(|u| u.reason).collect();
+            assert_eq!(reasons, [UndrawnShape::Group]);
+        }
+    }
+
     /// #542 PR-3 — 떠 있는 도형(위아래 배치 시험용): 폭 10,000, 문단 기준 가로.
     fn floating_shape(
         wrap: &str,
@@ -12192,7 +12466,7 @@ mod tests {
         }
     }
 
-    /// #542 PR-3 — 그리지 못하는 떠 있는 도형(묶음 · 다른 종류 · 모르는 자리 기준)은 그리지 않고 쪽에 알린다.
+    /// #542 PR-3 — 그리지 못하는 떠 있는 도형(그릴 멤버가 없는 묶음 · 다른 종류 · 모르는 자리 기준)은 그리지 않고 쪽에 알린다.
     /// 문단 기준 위아래는 그리지 못해도 자리는 잡는다.
     #[test]
     fn floating_shapes_not_drawn_are_recorded_and_still_take_their_band() {
@@ -12223,7 +12497,7 @@ mod tests {
         assert_eq!(
             reasons,
             vec![
-                (0, UndrawnShape::Floating),
+                (0, UndrawnShape::Group),
                 (1, UndrawnShape::Floating),
                 (2, UndrawnShape::Floating),
                 (3, UndrawnShape::Floating),

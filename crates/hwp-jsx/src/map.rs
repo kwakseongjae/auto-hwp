@@ -253,7 +253,7 @@ pub fn shape_from_blob_para(blob: &str) -> hwp_model::error::Result<ParaShape> {
 // (exhaustive — every field carried, so the inverse is total).
 mod shape_serde {
     use super::*;
-    use hwp_model::style::PerScript;
+    use hwp_model::style::{Bullet, ParaBullet, PerScript};
     use hwp_model::types::Color;
     use serde::{Deserialize, Serialize};
 
@@ -405,6 +405,74 @@ mod shape_serde {
         /// #557 — an explicit 0% line spacing. Absent in older projects → `false` ("not set").
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         zero_line_spacing: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bullet: Option<ParaBulletSerde>,
+    }
+
+    /// 글머리표. Absent in older projects → none.
+    #[derive(Serialize, Deserialize)]
+    struct ParaBulletSerde {
+        mark: String,
+        checked_mark: String,
+        checkable: bool,
+        picture: bool,
+        align: u8,
+        use_inst_width: bool,
+        auto_indent: bool,
+        width_adjust: i32,
+        text_offset: i32,
+        text_offset_percent: bool,
+        char_pr: Option<u32>,
+        level: u8,
+        checked: bool,
+    }
+
+    impl From<&ParaBullet> for ParaBulletSerde {
+        fn from(b: &ParaBullet) -> Self {
+            let def = b.def.clone();
+            ParaBulletSerde {
+                mark: def.mark,
+                checked_mark: def.checked_mark,
+                checkable: def.checkable,
+                picture: def.picture,
+                align: def.align as u8,
+                use_inst_width: def.use_inst_width,
+                auto_indent: def.auto_indent,
+                width_adjust: def.width_adjust,
+                text_offset: def.text_offset,
+                text_offset_percent: def.text_offset_percent,
+                char_pr: def.char_pr,
+                level: b.level,
+                checked: b.checked,
+            }
+        }
+    }
+
+    impl From<ParaBulletSerde> for ParaBullet {
+        fn from(b: ParaBulletSerde) -> Self {
+            use hwp_model::style::HorizontalAlign;
+            ParaBullet {
+                def: Bullet {
+                    mark: b.mark,
+                    checked_mark: b.checked_mark,
+                    checkable: b.checkable,
+                    picture: b.picture,
+                    align: match b.align {
+                        2 => HorizontalAlign::Right,
+                        3 => HorizontalAlign::Center,
+                        _ => HorizontalAlign::Left,
+                    },
+                    use_inst_width: b.use_inst_width,
+                    auto_indent: b.auto_indent,
+                    width_adjust: b.width_adjust,
+                    text_offset: b.text_offset,
+                    text_offset_percent: b.text_offset_percent,
+                    char_pr: b.char_pr,
+                },
+                level: b.level,
+                checked: b.checked,
+            }
+        }
     }
 
     impl From<&ParaShape> for ParaShapeSerde {
@@ -428,6 +496,7 @@ mod shape_serde {
                 numbering_id: s.numbering_id,
                 border_fill_id: s.border_fill_id,
                 zero_line_spacing: s.zero_line_spacing,
+                bullet: s.bullet.as_deref().map(Into::into),
             }
         }
     }
@@ -485,6 +554,7 @@ mod shape_serde {
                 numbering_id: s.numbering_id,
                 border_fill_id: s.border_fill_id,
                 zero_line_spacing: s.zero_line_spacing,
+                bullet: s.bullet.map(|b| Box::new(b.into())),
             }
         }
     }

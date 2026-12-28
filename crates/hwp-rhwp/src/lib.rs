@@ -25,7 +25,13 @@ mod chart_render;
 #[cfg(feature = "rhwp")]
 mod eq_render;
 #[cfg(feature = "rhwp")]
+mod inventory;
+#[cfg(feature = "rhwp")]
 mod lift;
+#[cfg(feature = "rhwp")]
+pub use inventory::Loss;
+#[cfg(feature = "rhwp")]
+mod shape_markup;
 #[cfg(feature = "rhwp")]
 mod source_tags;
 #[cfg(feature = "rhwp")]
@@ -102,6 +108,15 @@ pub fn page_count(bytes: &[u8]) -> Result<u32> {
         let core =
             rhwp::DocumentCore::from_bytes(bytes).map_err(|e| Error::Parse(e.to_string()))?;
         Ok(core.page_count())
+    })
+}
+
+/// The kinds of object `converted` has fewer of than `original`: what a `.hwp` → HWPX conversion dropped. Both are whole
+/// files. Reads only; nothing here is shown or saved.
+#[cfg(feature = "rhwp")]
+pub fn conversion_losses(original: &[u8], converted: &[u8]) -> Result<Vec<Loss>> {
+    guarded("conversion_losses", || {
+        inventory::conversion_losses(original, converted)
     })
 }
 
@@ -1411,8 +1426,10 @@ mod caret_rhwp_tests {
 /// inventing a one-line reference.
 #[derive(Clone, Debug, Default)]
 pub struct LayoutFidelity {
-    /// Pages Hancom laid out (rhwp `page_count`).
-    pub oracle_pages: u32,
+    /// Pages rhwp lays the document out to (`page_count`) — another engine's number, NOT Hangul's. It is close to
+    /// Hangul's where the file stores Hangul's lines, and means nothing for a file without them. For what Hangul
+    /// did, compare where its stored lines start a page (`layout-check --page-starts`).
+    pub rhwp_pages: u32,
     /// Pages our `NaiveLayout` produced.
     pub our_pages: usize,
     /// Top-level body paragraphs compared (rhwp ↔ our, 1:1 in document order).
@@ -1755,7 +1772,7 @@ fn layout_fidelity_inner(
     let fonts = hwp_typeset::ApproxFontMetrics;
 
     let mut f = LayoutFidelity {
-        oracle_pages: page_count(bytes).unwrap_or(0),
+        rhwp_pages: page_count(bytes).unwrap_or(0),
         our_pages: NaiveLayout.layout(our, &fonts)?.pages.len(),
         ..Default::default()
     };
