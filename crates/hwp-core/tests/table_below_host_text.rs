@@ -273,7 +273,7 @@ fn cell_text_before_a_nested_table_is_laid_above_it() {
             .iter()
             .find(|t| !t.ancestors.is_empty())
             .expect("nested");
-        let pad = hwp_model::document::CELL_PAD_DEFAULT / 2.0; // 칸 위쪽 여백
+        let pad = 0.0; // 위 정렬 칸(`vertAlign="TOP"`)은 제 위 여백(`<hp:cellMargin top="0">`) 바로 아래에서 시작한다
         let title = page.glyphs.iter().find(|g| g.ch == '제').expect("title");
         assert!(
             title.baseline < nested.y,

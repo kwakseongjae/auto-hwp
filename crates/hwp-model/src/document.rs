@@ -2019,7 +2019,8 @@ pub struct Cell {
     /// OWPML 제목 셀 (`<hp:tc header="1">`, 셀 속성 「제목 셀」) as parsed — the rows a table's
     /// `repeatHeader` repeats ([`Table::repeats_first_row`]). Re-emitted as written.
     pub header: bool,
-    /// EXPORT ONLY: what the cell says about itself beyond the fields above. `None` = the values of a new cell.
+    /// What the cell says about itself beyond the fields above: re-emitted as written, and the typesetter reads
+    /// `vert_align`. `None` = the values of a new cell.
     pub attrs: Option<Box<CellAttrs>>,
     pub dirty: Dirty,
 }

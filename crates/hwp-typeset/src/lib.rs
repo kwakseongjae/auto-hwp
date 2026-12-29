@@ -908,13 +908,12 @@ impl LayoutEngine for NaiveLayout {
             // "쪽 나누기 앞에서" — 블록별 강제 개쪽 플래그. place_doc/block_pages 와 **같은 함수**를
             // 거쳐야 LOCKSTEP 이 유지된다(이슈 080).
             let brk = crate::section_page_breaks(sec, doc);
-            // 이슈 314 — 이 뒤의 빈 줄은 쪽을 못 만든다. 구역마다 한 번만 센다.
-            let last_draw = crate::section_last_drawing_block(sec);
             // #544 — 글 앞 · 글 뒤 표의 자리. place_doc · block_pages 와 같은 판정(LOCKSTEP).
             let floats = SectionFloatTables::of(sec);
             // 문단 기준 위아래 표의 시각적 흐름 순서(place_doc · block_pages 와 같은 판정, LOCKSTEP).
             let flow_plan = SectionFlowPlan::of(sec);
-            let last_draw_flow = last_draw.map(|last| flow_plan.flow_pos(last));
+            let after_blank = AfterBlank::of(sec, &flow_plan, &brk);
+            let mut behind_table = false; // the last block laid out is a table that ends above the page end
             let mut anchor_origin: Option<AnchorOrigin> = None;
             // #647 — 한 호스트 줄에 나란히 놓이는 표(place_doc · block_pages 와 같은 판정).
             let mut line_tables = LineTables::of(&sec.blocks, body_w, doc, fonts);
@@ -926,7 +925,7 @@ impl LayoutEngine for NaiveLayout {
             // 「다음 문단과 함께」 묶음이 남은 자리에 안 들어가면 묶음째 다음 쪽으로(place_doc · block_pages 와 같은 판정).
             let keep = KeepWithNext::of(sec, doc, fonts, body_w, &floats, &flow_plan, &brk);
 
-            for (flow_pos, &blk_idx) in flow_plan.order().iter().enumerate() {
+            for &blk_idx in flow_plan.order() {
                 let block = &sec.blocks[blk_idx];
                 if keep.moves(blk_idx, vert, body_h) {
                     break_page(
@@ -985,6 +984,7 @@ impl LayoutEngine for NaiveLayout {
                         let mut anchor_page = band_page;
                         let mut anchor_para_top = band_top;
                         let first_line_pushed = band.is_some_and(|plan| plan.pushes_line(0));
+                        let blank = after_blank[blk_idx].only(std::mem::take(&mut behind_table));
                         let n_lines = lines.len();
                         let mut last_line_leading = 0.0f64;
                         for (li, ls) in lines.into_iter().enumerate() {
@@ -1007,12 +1007,7 @@ impl LayoutEngine for NaiveLayout {
                             if !hide
                                 && vert + ls.vert_size > body_h
                                 && vert > 0.0
-                                && line_forces_break(
-                                    &ls,
-                                    vert,
-                                    body_h,
-                                    last_draw_flow.is_some_and(|last| flow_pos > last),
-                                )
+                                && line_forces_break(&ls, vert, body_h, blank)
                             {
                                 break_page(
                                     &mut pages,
@@ -1154,9 +1149,17 @@ impl LayoutEngine for NaiveLayout {
                         });
                         let entry = (entry_page, vert);
                         let body_w = line_tables.width(blk_idx, body_w);
-                        if vert > 0.0 {
-                            vert += t.outer_margin_top.max(0) as f64;
-                        }
+                        vert += block_table_top_margin(
+                            &line_tables,
+                            &sec.blocks,
+                            blk_idx,
+                            t,
+                            vert,
+                            body_w,
+                            body_h,
+                            doc,
+                            fonts,
+                        );
                         let mut rows = table_page_flow_row_heights(t, body_w, body_h, doc, fonts);
                         let caption_metrics = table_caption_metrics(t, body_w, doc, fonts);
                         if let Some((_, caption_height)) = caption_metrics {
@@ -1284,6 +1287,7 @@ impl LayoutEngine for NaiveLayout {
                         }
                         let table_bottom_page = pages.len() - 1;
                         let table_bottom = vert;
+                        behind_table = AfterBlank::is_behind(table_bottom, body_h);
                         if let Some(host) = flow_plan.inline_host(blk_idx) {
                             AnchorOrigin::record_inline_table(
                                 &mut anchor_origin,
@@ -1725,6 +1729,47 @@ fn flow_caption_columns_naive(
         }
     }
     flow.add(-caption_trailing_leading(caption, doc, fonts, width));
+}
+
+/// The outer top margin table `t` takes when the flow stands at `vert`, `height` being the table's own height.
+///
+/// Below the top of the page every table keeps it. At the top a 글자처럼 취급 table keeps it as well: it is a
+/// character of its paragraph's line, and Hangul's line box is `표 높이 + 바깥 위 · 아래 여백` ([`Table::in_host_line`]).
+/// Not when the table would then not fit the page it fits without — it would be cut, or moved off an empty page.
+///
+/// ⚠️ Not done: a table that moves to a new page by itself, sections with columns, and `.hwp` (its lift does not say
+/// which tables stand in a line).
+fn table_top_margin(t: &Table, in_host_line: bool, vert: f64, height: f64, body_h: f64) -> f64 {
+    let margin = t.outer_margin_top.max(0) as f64;
+    if vert > 0.0 || (in_host_line && margin + height <= body_h) {
+        margin
+    } else {
+        0.0
+    }
+}
+
+/// [`table_top_margin`] of the table drawn for `blocks[i]` (`t`: the inner one of a frame), measured with its caption.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn block_table_top_margin(
+    line_tables: &LineTables,
+    blocks: &[Block],
+    i: usize,
+    t: &Table,
+    vert: f64,
+    body_w: f64,
+    body_h: f64,
+    doc: &SemanticDoc,
+    fonts: &dyn FontMetricsProvider,
+) -> f64 {
+    let in_host_line = matches!(&blocks[i], Block::Table(outer) if outer.in_host_line)
+        && !line_tables.beside_one_that_went_over(i);
+    if vert > 0.0 || !in_host_line || t.outer_margin_top <= 0 {
+        return table_top_margin(t, false, vert, 0.0, body_h);
+    }
+    let rows = table_page_flow_row_heights(t, body_w, body_h, doc, fonts);
+    let caption = table_caption_metrics(t, body_w, doc, fonts).map_or(0.0, |(_, height)| height)
+        + t.caption.as_ref().map_or(0, |c| c.spacing).max(0) as f64;
+    table_top_margin(t, true, vert, rows.iter().sum::<f64>() + caption, body_h)
 }
 
 /// Vertical cell padding (HWPUNIT) — HWP's default top+bottom cell insets (~141 HWPUNIT ≈ 0.49 mm each
@@ -2257,6 +2302,9 @@ pub(crate) struct LineTable {
 struct LineGroup {
     page: usize,
     top: f64,
+    /// The line's first table went over to this page by itself and stands at its very top, without its margin
+    /// ([`table_top_margin`]): the ones beside it do too.
+    went_over: bool,
     end: f64,
 }
 
@@ -2405,6 +2453,11 @@ impl LineTables {
         }
     }
 
+    /// Whether `begin` put `blk` beside a table that went over to this page by itself ([`LineGroup::went_over`]).
+    fn beside_one_that_went_over(&self, blk: usize) -> bool {
+        self.joined == Some(blk) && self.group.is_some_and(|g| g.went_over)
+    }
+
     pub(crate) fn slot(&self, blk: usize) -> Option<LineTable> {
         self.slots.get(blk).copied().flatten()
     }
@@ -2436,12 +2489,10 @@ impl LineTables {
         }
         match self.group {
             Some(g) if g.page == page => {
-                let top = if g.top > 0.0 {
-                    g.top + t.outer_margin_top.max(0) as f64
-                } else {
-                    g.top
-                };
-                if top + rows(s.width) <= body_h {
+                let rows = rows(s.width);
+                let in_line = t.in_host_line && !g.went_over;
+                let top = g.top + table_top_margin(t, in_line, g.top, rows, body_h);
+                if top + rows <= body_h {
                     self.joined = Some(blk);
                     g.top
                 } else {
@@ -2487,6 +2538,7 @@ impl LineTables {
             self.group = top.map(|top| LineGroup {
                 page,
                 top,
+                went_over: page != entry.0,
                 end: bottom,
             });
         } else if let Some(g) = self.group.as_mut() {
@@ -2558,6 +2610,11 @@ pub(crate) fn host_line_spacing(t: &Table, blocks: &[Block], i: usize, doc: &Sem
         {
             derived_host_line_spacing(host, doc)
         }
+        // A table with another of the same paragraph below it ends a line of that paragraph too, so the paragraph's
+        // line spacing follows it as well (side by side they are one line: [`LineTables::end`] asks the last only).
+        Some(Block::Table(next)) if outer.in_host_line && next.shares_host_line => {
+            host_line_spacing_of_the_last(blocks, i + 1, doc)
+        }
         _ => t.source_anchor_spacing_after as f64,
     };
     // 아래 캡션이 있는 표는 음수 간격으로 캡션 위까지 끌어올리지 않는다(캡션 붙은 호스트 줄의 한컴 근거가 없다).
@@ -2566,6 +2623,25 @@ pub(crate) fn host_line_spacing(t: &Table, blocks: &[Block], i: usize, doc: &Sem
     } else {
         spacing
     }
+}
+
+/// The line spacing of the paragraph that holds the run of tables `blocks[from..]` (all [`Table::shares_host_line`]):
+/// what its last table has, stored or derived. 0 when the host holds more than tables.
+fn host_line_spacing_of_the_last(blocks: &[Block], from: usize, doc: &SemanticDoc) -> f64 {
+    let mut last = None;
+    for block in &blocks[from..] {
+        match block {
+            Block::Table(t) if t.shares_host_line => last = Some(t),
+            Block::Paragraph(host) if is_bare_hwpx_host(host) => {
+                return match last {
+                    Some(t) if t.host_line_stored => t.source_anchor_spacing_after as f64,
+                    _ => derived_host_line_spacing(host, doc),
+                };
+            }
+            _ => break,
+        }
+    }
+    0.0
 }
 
 /// 저장 줄 없는 호스트 줄 간격 — 비율 줄 간격 `글자 크기 × (비율 − 1)`. 글자 크기는 호스트 런들 가운데 가장 큰 것(한 줄의
@@ -2921,6 +2997,7 @@ fn floor_row_heights(
             widths[i],
             fonts,
             box_h,
+            crate::place::CellVert::of(t, &t.cells[i]),
         )
     };
     for (i, c) in t.cells.iter().enumerate() {
@@ -3326,8 +3403,14 @@ pub(crate) fn page_end_last_row_height(
             .min(table.rows);
         let span_height: f64 = row_heights[cell.row..end].iter().sum::<f64>() - trim;
         let text_width = table_cell_text_width(table, avail_w, cell_index);
-        if crate::place::cell_hides_page_end_ink(&cell.blocks, doc, text_width, fonts, span_height)
-        {
+        if crate::place::cell_hides_page_end_ink(
+            &cell.blocks,
+            doc,
+            text_width,
+            fonts,
+            span_height,
+            crate::place::CellVert::of(table, cell),
+        ) {
             return original;
         }
     }
@@ -3364,6 +3447,7 @@ pub(crate) fn lower_row_to_page_foot(
                     text_width,
                     fonts,
                     lowered,
+                    crate::place::CellVert::of(table, cell),
                 )
         })
     {
@@ -4580,18 +4664,79 @@ pub(crate) fn is_empty_paragraph(p: &Paragraph) -> bool {
         })
 }
 
-pub(crate) fn line_forces_break(ls: &LineSeg, vert: f64, body_h: f64, trailing: bool) -> bool {
+pub(crate) fn line_forces_break(ls: &LineSeg, vert: f64, body_h: f64, next: AfterBlank) -> bool {
     // 그리는 줄은 언제나 끊는다 — 어딘가에는 그려져야 한다.
     if ls.horz_size > 0.0 {
         return true;
     }
-    // 이슈 314 — 마지막으로 그리는 블록 **뒤**의 빈 줄. 쪽을 만들어 봐야 그 쪽은 빈다.
-    if trailing {
-        return false;
+    match next {
+        // 이슈 314 — 마지막으로 그리는 블록 **뒤**의 빈 줄. 쪽을 만들어 봐야 그 쪽은 빈다.
+        AfterBlank::Nothing => false,
+        // 이슈 302 — 이미 넘친 쪽에 도착한 빈 줄만 흡수한다. 여유가 남은 쪽에서는 끊어야
+        // 캐럿이 그 줄에 앉는다.
+        AfterBlank::NewPage => vert < body_h,
+        // The page it opens is not blank — the next block draws there, one line lower, as Hangul has it.
+        AfterBlank::Ink => true,
     }
-    // 이슈 302 — 이미 넘친 쪽에 도착한 빈 줄만 흡수한다. 여유가 남은 쪽에서는 끊어야
-    // 캐럿이 그 줄에 앉는다.
-    vert < body_h
+}
+
+/// What follows a blank line that does not fit its page, before anything else is drawn — whether the page it would
+/// open stays blank ([`line_forces_break`]).
+///
+/// Evidence, the stored lines of 312 HWPX files (one-column sections): of the empty paragraphs that come when the page
+/// is already full and are not followed by a page break, 20 of 22 are the first line of the next page. (In sections that
+/// hide empty lines all 22 stay — [`EmptyLineHider`] decides first.)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum AfterBlank {
+    /// Nothing more is drawn in the section (#314).
+    Nothing,
+    /// A forced page break — or not known: a blank line inside a paragraph that draws, a caption (#302).
+    NewPage,
+    /// A block that draws, on the page the line stands on.
+    Ink,
+}
+
+impl AfterBlank {
+    /// The line goes over only from right behind a table that ends above the page's end (`behind_table`,
+    /// [`Self::is_behind`]): then what filled the page is the table's own margin and line spacing. Behind anything
+    /// else — more empty lines, a table that runs to the end or past it — it is as likely this engine measuring
+    /// something taller than Hangul did, and the page keeps the line as before.
+    pub(crate) fn only(self, behind_table: bool) -> Self {
+        match self {
+            Self::Ink if !behind_table => Self::NewPage,
+            next => next,
+        }
+    }
+
+    /// Whether a table that ends at `bottom` ends above the end of its page. One shortened to the page's foot
+    /// ([`page_end_last_row_height`]) ends exactly there, so it does not.
+    pub(crate) fn is_behind(bottom: f64, body_h: f64) -> bool {
+        bottom < body_h - 0.5
+    }
+
+    /// Per block of `sec`. `forced` = [`section_page_breaks`]. The three walks ask this one place (LOCKSTEP).
+    pub(crate) fn of(sec: &Section, plan: &SectionFlowPlan, forced: &[bool]) -> Vec<Self> {
+        // 이슈 314 — 이 뒤의 빈 줄은 쪽을 못 만든다.
+        let last = section_last_drawing_block(sec).map(|block| plan.flow_pos(block));
+        let mut out = vec![Self::NewPage; sec.blocks.len()];
+        let mut next = Self::NewPage;
+        for (pos, &i) in plan.order().iter().enumerate().rev() {
+            let block = &sec.blocks[i];
+            let draws = block_draws_something(block);
+            if last.is_some_and(|last| pos > last) {
+                out[i] = Self::Nothing;
+            } else if !draws {
+                out[i] = next;
+            }
+            // A table over the text takes no room in the flow, so it says nothing about the page.
+            if forced[i] {
+                next = Self::NewPage;
+            } else if draws && !matches!(block, Block::Table(t) if table_floats_over_text(t)) {
+                next = Self::Ink;
+            }
+        }
+        out
+    }
 }
 
 /// The line space a 글자처럼 취급 도형 takes: its box (`<hp:sz>`) plus its outer margins — `(advance,

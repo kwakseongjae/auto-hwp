@@ -593,8 +593,6 @@ pub fn place_doc(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDo
         let section_first_page = pages.len() - 1;
         // "쪽 나누기 앞에서" — NaiveLayout/block_pages 와 공유하는 단일 판정(이슈 080, LOCKSTEP).
         let brk = crate::section_page_breaks(sec, doc);
-        // 이슈 314 — 이 뒤의 빈 줄은 쪽을 못 만든다. 구역마다 한 번만 센다.
-        let last_draw = crate::section_last_drawing_block(sec);
         let mut vert = 0.0f64; // page-relative vertical cursor (within the body box)
                                // 이슈 307 — 마지막으로 **뭔가 그린** 쪽. 강제 개쪽은 이 쪽에서만 실행된다.
         let mut last_drawn = NOTHING_DRAWN;
@@ -604,7 +602,8 @@ pub fn place_doc(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDo
         let floats = crate::SectionFloatTables::of(sec);
         // 문단 기준 위아래 표의 시각적 흐름 순서(NaiveLayout · block_pages 와 같은 판정, LOCKSTEP).
         let flow_plan = crate::SectionFlowPlan::of(sec);
-        let last_draw_flow = last_draw.map(|last| flow_plan.flow_pos(last));
+        let after_blank = crate::AfterBlank::of(sec, &flow_plan, &brk);
+        let mut behind_table = false; // the last block laid out is a table that ends above the page end
         let mut anchor_origin: Option<crate::AnchorOrigin> = None;
         // #647 — 한 호스트 줄에 나란히 놓이는 표(NaiveLayout · block_pages 와 같은 판정).
         let mut line_tables = crate::LineTables::of(&sec.blocks, body_w, doc, fonts);
@@ -615,7 +614,7 @@ pub fn place_doc(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDo
         // 「다음 문단과 함께」 묶음(세 걸음이 같은 판정, LOCKSTEP).
         let keep = crate::KeepWithNext::of(sec, doc, fonts, body_w, &floats, &flow_plan, &brk);
 
-        for (flow_pos, &blk_idx) in flow_plan.order().iter().enumerate() {
+        for &blk_idx in flow_plan.order() {
             let block = &sec.blocks[blk_idx];
             if keep.moves(blk_idx, vert, body_h) {
                 new_page(&mut pages, page);
@@ -644,6 +643,7 @@ pub fn place_doc(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDo
                     }
                     let bstart_page = pages.len() - 1;
                     let bstart_y = mt + vert;
+                    let blank = after_blank[blk_idx].only(std::mem::take(&mut behind_table));
                     let placed_para = place_paragraph(
                         p,
                         doc,
@@ -658,7 +658,7 @@ pub fn place_doc(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDo
                         sec_idx,
                         blk_idx,
                         &mut last_drawn,
-                        last_draw_flow.is_some_and(|last| flow_pos > last),
+                        blank,
                         true,
                         &mut hider,
                     );
@@ -796,11 +796,19 @@ pub fn place_doc(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDo
                     let entry = (entry_page, vert);
                     let body_w = line_tables.width(blk_idx, body_w);
                     let ml = ml + line_tables.x(blk_idx);
-                    // Outer top margin (바깥 여백): the gap HWP keeps above the table, but only when it
-                    // isn't the first block on the page (mirrors paragraph space_before).
-                    if vert > 0.0 {
-                        vert += t.outer_margin_top.max(0) as f64;
-                    }
+                    // Outer top margin (바깥 여백): the gap HWP keeps above the table — at the top of a page
+                    // only above one that stands in its paragraph's line.
+                    vert += crate::block_table_top_margin(
+                        &line_tables,
+                        &sec.blocks,
+                        blk_idx,
+                        t,
+                        vert,
+                        body_w,
+                        body_h,
+                        doc,
+                        fonts,
+                    );
                     let rows = crate::table_row_heights(t, body_w, doc, fonts);
                     if let Some((_, caption_height)) =
                         crate::table_caption_metrics(t, body_w, doc, fonts)
@@ -877,6 +885,7 @@ pub fn place_doc(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> PlacedDo
                         );
                     }
                     let end_page = pages.len() - 1;
+                    behind_table = crate::AfterBlank::is_behind(vert, body_h);
                     if let Some(host) = flow_plan.inline_host(blk_idx) {
                         let first_frag_page = (entry.0..=end_page)
                             .find(|&p| {
@@ -1421,8 +1430,6 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
         let mut sec_pages: Vec<Vec<usize>> = vec![Vec::new(); sec.blocks.len()];
         // "쪽 나누기 앞에서" — NaiveLayout/place_doc 와 공유하는 단일 판정(이슈 080, LOCKSTEP).
         let brk = crate::section_page_breaks(sec, doc);
-        // 이슈 314 — 이 뒤의 빈 줄은 쪽을 못 만든다. 구역마다 한 번만 센다.
-        let last_draw = crate::section_last_drawing_block(sec);
         // 이슈 307 — 마지막으로 **뭔가 그린** 쪽. 강제 개쪽은 이 쪽에서만 실행된다.
         let mut last_drawn = NOTHING_DRAWN;
         // #544 — 글 앞 · 글 뒤 표의 자리(NaiveLayout · place_doc 과 같은 판정). 호스트가 뒤에 오는 표(HWPX
@@ -1430,7 +1437,8 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
         let floats = crate::SectionFloatTables::of(sec);
         let mut float_page: Vec<Option<usize>> = vec![None; sec.blocks.len()];
         let flow_plan = crate::SectionFlowPlan::of(sec);
-        let last_draw_flow = last_draw.map(|last| flow_plan.flow_pos(last));
+        let after_blank = crate::AfterBlank::of(sec, &flow_plan, &brk);
+        let mut behind_table = false; // the last block laid out is a table that ends above the page end
         let mut anchor_origin: Option<crate::AnchorOrigin> = None;
         // #647 — 한 호스트 줄에 나란히 놓이는 표(NaiveLayout · place_doc 과 같은 판정).
         let mut line_tables = crate::LineTables::of(&sec.blocks, body_w, doc, fonts);
@@ -1438,7 +1446,7 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
         let mut hider = crate::EmptyLineHider::of(sec);
         // 「다음 문단과 함께」 묶음(세 걸음이 같은 판정, LOCKSTEP).
         let keep = crate::KeepWithNext::of(sec, doc, fonts, body_w, &floats, &flow_plan, &brk);
-        for (flow_pos, &blk_idx) in flow_plan.order().iter().enumerate() {
+        for &blk_idx in flow_plan.order() {
             let block = &sec.blocks[blk_idx];
             if keep.moves(blk_idx, vert, body_h) {
                 page_idx += 1;
@@ -1476,6 +1484,7 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
                     // 문단 위가 놓인 쪽(place_paragraph 의 `para_anchor` 와 같은 규칙) — 떠 있는 표의 쪽.
                     let mut anchor_page = band_page;
                     let mut anchor_para_top = band_top;
+                    let blank = after_blank[blk_idx].only(std::mem::take(&mut behind_table));
                     let first_line_pushed = band.is_some_and(|plan| plan.pushes_line(0));
                     let mut last_line_leading = 0.0f64;
                     for (li, ls) in lines.iter().enumerate() {
@@ -1498,12 +1507,7 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
                         if !hide
                             && vert + ls.vert_size > body_h
                             && vert > 0.0
-                            && line_forces_break(
-                                ls,
-                                vert,
-                                body_h,
-                                last_draw_flow.is_some_and(|last| flow_pos > last),
-                            )
+                            && line_forces_break(ls, vert, body_h, blank)
                         {
                             page_idx += 1;
                             vert = 0.0;
@@ -1616,9 +1620,17 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
                     });
                     let entry = (page_idx, vert);
                     let body_w = line_tables.width(blk_idx, body_w);
-                    if vert > 0.0 {
-                        vert += t.outer_margin_top.max(0) as f64;
-                    }
+                    vert += crate::block_table_top_margin(
+                        &line_tables,
+                        &sec.blocks,
+                        blk_idx,
+                        t,
+                        vert,
+                        body_w,
+                        body_h,
+                        doc,
+                        fonts,
+                    );
                     // Row-level split accounting, matching place_doc/place_table: a row that doesn't fit
                     // the remaining body flows to the next page. Record the page where the FIRST row
                     // lands as the table's start page (outline/page-nav only needs the start).
@@ -1719,6 +1731,7 @@ fn walk_block_pages(doc: &SemanticDoc, fonts: &dyn FontMetricsProvider) -> Vec<V
                             &mut vert,
                         );
                     }
+                    behind_table = crate::AfterBlank::is_behind(vert, body_h);
                     if let Some(host) = flow_plan.inline_host(blk_idx) {
                         crate::AnchorOrigin::record_inline_table(
                             &mut anchor_origin,
@@ -2233,8 +2246,8 @@ fn place_paragraph(
     block: usize,
     // 이슈 307 — 마지막으로 **뭔가 그린** 쪽. 여기서 폭이 있는 줄을 놓을 때만 갱신한다.
     last_drawn: &mut usize,
-    // 이슈 314 — 이 문단이 구역의 「마지막으로 그리는 블록」보다 뒤에 있는가.
-    trailing: bool,
+    // 이슈 302 · 314 — 이 문단의 빈 줄 뒤에 무엇이 오는가(그 줄이 여는 쪽이 비는가).
+    after_blank: crate::AfterBlank,
     // #542 — 떠 있는 「자리 차지」 도형의 띠를 적용하는가. 본문 흐름만 그렇다: 캡션 · 머리말 경로의 줄
     // 걸음(flow_caption_naive · advance_caption_block_pages …)은 띠를 모르므로 LOCKSTEP 을 위해 끈다.
     float_band: bool,
@@ -2285,7 +2298,7 @@ fn place_paragraph(
         if !hide
             && *vert + ls.vert_size > body_h
             && *vert > 0.0
-            && line_forces_break(ls, *vert, body_h, trailing)
+            && line_forces_break(ls, *vert, body_h, after_blank)
         {
             new_page(pages, page);
             *vert = 0.0;
@@ -2643,7 +2656,7 @@ fn place_caption(
                     section,
                     block,
                     &mut ignored,
-                    false,
+                    crate::AfterBlank::NewPage,
                     false,
                     &mut crate::EmptyLineHider::off(),
                 );
@@ -3166,8 +3179,8 @@ fn flush_fragment(
             }
         }
         // Cell TEXT: only in the fragment that OWNS the cell's TOP row (c.row >= first) so a cell whose
-        // span crosses the page break doesn't draw its text twice. Vertically centered (gov-doc
-        // vertAlign=CENTER), honoring each paragraph's horizontal align. The top-level `NestCtx` has NO
+        // span crosses the page break doesn't draw its text twice. Starts where the cell's
+        // vertAlign says ([`CellVert`]), honoring each paragraph's horizontal align. The top-level `NestCtx` has NO
         // ancestors and `self_block == block` (the section block index) → a nested table found inside this
         // cell records a length-2 CellPath `[{block, c.row, c.col}, {bi, r, c}]` (issue 064 Tier-2).
         if c.row >= first {
@@ -3187,7 +3200,20 @@ fn flush_fragment(
             let clip =
                 crate::exact_fixed_row_heights(t) && r1 == c.row.saturating_add(c.row_span.max(1));
             place_cell_content(
-                pg, &c.blocks, cx, cy, cw, ch, pad_left, pad_right, doc, fonts, &ctx, c.row, c.col,
+                pg,
+                &c.blocks,
+                cx,
+                cy,
+                cw,
+                ch,
+                pad_left,
+                pad_right,
+                doc,
+                fonts,
+                &ctx,
+                c.row,
+                c.col,
+                CellVert::of(t, c),
                 clip,
             );
         }
@@ -3449,6 +3475,7 @@ fn place_nested_table(
             ctx,
             c.row,
             c.col,
+            CellVert::of(t, c),
             // Same rule as `flush_fragment`: only an exact-height table clips (#613).
             crate::exact_fixed_row_heights(t),
         );
@@ -3456,6 +3483,38 @@ fn place_nested_table(
     // Attach the per-cell rects to the nested fragment we pushed (by its pinned index — the recursion may
     // have appended deeper nested `PlacedTable`s after it).
     pg.tables[table_idx].cells = placed_cells;
+}
+
+/// Where a cell's content starts in its box (OWPML `<hp:subList vertAlign>`). The painter, the caret and hit-test
+/// walk ([`walk_cell_lines`]) and the ink predicate below ask this one place, so they agree.
+///
+/// ⚠️ `BOTTOM` is still laid out like `CENTER`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum CellVert {
+    Center,
+    /// The content starts this far below the top of the box — the cell's own top padding, else its table's.
+    Top(f64),
+}
+
+impl CellVert {
+    pub(crate) fn of(t: &Table, c: &Cell) -> Self {
+        if c.attrs.as_ref().is_some_and(|a| a.vert_align == "TOP") {
+            let padding = c.padding.as_ref().or(t.padding.as_ref());
+            Self::Top(padding.map_or(crate::CELL_PAD / 2.0, |p| p[2].max(0) as f64))
+        } else {
+            Self::Center
+        }
+    }
+
+    /// From the top of a box `box_h` tall to content `content_h` tall. Never below the centred place: a box with
+    /// less room than its padding keeps every line where it was, so no row grows for it.
+    fn start(self, box_h: f64, content_h: f64) -> f64 {
+        let centered = ((box_h - content_h) / 2.0).max(0.0);
+        match self {
+            Self::Center => centered,
+            Self::Top(padding) => padding.min(centered),
+        }
+    }
 }
 
 /// #613 — whether a cell box `box_h` tall would hide ink of `blocks` (the cell's stack at text width
@@ -3473,9 +3532,10 @@ pub(crate) fn cell_hides_ink(
     textw: f64,
     fonts: &dyn FontMetricsProvider,
     box_h: f64,
+    vert: CellVert,
 ) -> bool {
     let (steps, content_h) = crate::cell_layout_steps(blocks, doc, textw, fonts);
-    cell_hides_ink_measured(blocks, &steps, content_h, doc, textw, fonts, box_h)
+    cell_hides_ink_measured(blocks, &steps, content_h, doc, textw, fonts, box_h, vert)
 }
 
 /// Stricter #659 page-foot predicate: shortening a row must retain the WHOLE painting line box
@@ -3487,15 +3547,19 @@ pub(crate) fn cell_hides_page_end_ink(
     textw: f64,
     fonts: &dyn FontMetricsProvider,
     box_h: f64,
+    vert: CellVert,
 ) -> bool {
     let (steps, content_h) = crate::cell_layout_steps(blocks, doc, textw, fonts);
-    cell_hides_ink_measured_with_policy(blocks, &steps, content_h, doc, textw, fonts, box_h, true)
+    cell_hides_ink_measured_with_policy(
+        blocks, &steps, content_h, doc, textw, fonts, box_h, vert, true,
+    )
 }
 
 /// [`cell_hides_ink`] over the visual steps [`crate::cell_layout_steps`] already measured. The stack
-/// starts where [`place_cell_content`] starts it (vertically centered when it is shorter than the box
-/// — a line under tight spacing can still reach past the box), and ink is a painting text line's
+/// starts where [`place_cell_content`] starts it ([`CellVert`]) when it is shorter than the box
+/// (a line under tight spacing can still reach past the box), and ink is a painting text line's
 /// baseline or the bottom of an object / rectangle line or of a nested table.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn cell_hides_ink_measured(
     blocks: &[Block],
     steps: &[crate::CellBlockPlacement],
@@ -3504,8 +3568,11 @@ pub(crate) fn cell_hides_ink_measured(
     textw: f64,
     fonts: &dyn FontMetricsProvider,
     box_h: f64,
+    vert: CellVert,
 ) -> bool {
-    cell_hides_ink_measured_with_policy(blocks, steps, content_h, doc, textw, fonts, box_h, false)
+    cell_hides_ink_measured_with_policy(
+        blocks, steps, content_h, doc, textw, fonts, box_h, vert, false,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3517,10 +3584,11 @@ fn cell_hides_ink_measured_with_policy(
     textw: f64,
     fonts: &dyn FontMetricsProvider,
     box_h: f64,
+    vert: CellVert,
     preserve_text_line_box: bool,
 ) -> bool {
     let clip_y = box_h + 0.5;
-    let base_y = ((box_h - content_h) / 2.0).max(0.0);
+    let base_y = vert.start(box_h, content_h);
     let mut vy = base_y;
     for step in steps {
         let bi = step.index;
@@ -3588,7 +3656,7 @@ fn cell_hides_ink_measured_with_policy(
 }
 
 /// Place a cell's block content (paragraph glyphs + nested tables) inside its box `(cx,cy,cw,ch)`,
-/// vertically centered. A nested table is drawn in place (see `place_nested_table`). `ctx` + `(cell_row,
+/// starting where `vert` says. A nested table is drawn in place (see `place_nested_table`). `ctx` + `(cell_row,
 /// cell_col)` identify WHICH cell (of which container table) these blocks belong to, so a nested table
 /// found here can record its descending `CellPath` (issue 064 Tier-2) — provenance only, no geometry.
 #[allow(clippy::too_many_arguments)]
@@ -3606,6 +3674,7 @@ fn place_cell_content(
     ctx: &NestCtx,
     cell_row: usize,
     cell_col: usize,
+    vert: CellVert,
     clip: bool,
 ) {
     let textw = (cw - pad_left - pad_right).max(1.0);
@@ -3615,9 +3684,9 @@ fn place_cell_content(
     // caret geometry are untouched (LOCKSTEP).
     let clip_y = if clip { cy + ch + 0.5 } else { f64::INFINITY };
     let (mut hidden_lines, mut hidden_tables) = (0usize, 0usize);
-    // Total content height → start offset for vertical centering within the cell box.
+    // Total content height → where the content starts within the cell box.
     let (steps, content_h) = crate::cell_layout_steps(blocks, doc, textw, fonts);
-    let base_y = cy + ((ch - content_h) / 2.0).max(0.0);
+    let base_y = cy + vert.start(ch, content_h);
     let mut vy = base_y;
     for step in &steps {
         let bi = step.index;
@@ -3848,7 +3917,7 @@ fn stored_line_fit(ls: &LineSeg, avail: f64) -> f64 {
 }
 
 /// Re-drive `place_cell_content`'s EXACT vertical/horizontal accounting over a cell's blocks —
-/// same vertical centering, same indent/align/slack, same per-glyph advances, same trailing-leading
+/// same start ([`CellVert`]), same indent/align/slack, same per-glyph advances, same trailing-leading
 /// trim — but instead of pushing `PlacedGlyph`s, hand each LINE's geometry to `on_line`. Return
 /// `true` from the callback to stop early. Nested tables advance the cursor (walk the LEAF cell
 /// separately via its `CellPath` — issue #48).
@@ -3861,13 +3930,14 @@ fn walk_cell_lines(
     ch: f64,
     pad_left: f64,
     pad_right: f64,
+    vert: CellVert,
     doc: &SemanticDoc,
     fonts: &dyn FontMetricsProvider,
     on_line: &mut dyn FnMut(&CellLineGeom) -> bool,
 ) {
     let textw = (cw - pad_left - pad_right).max(1.0);
     let (steps, content_h) = crate::cell_layout_steps(blocks, doc, textw, fonts);
-    let base_y = cy + ((ch - content_h) / 2.0).max(0.0);
+    let base_y = cy + vert.start(ch, content_h);
     let mut vy = base_y;
     let mut seg_base = 0usize; // cell-global ordinal of this model paragraph's FIRST "\n"-segment
     let mut tables_top: Option<f64> = None; // of the tables listed since the last paragraph
@@ -4140,6 +4210,7 @@ fn caret_rect_in_cell(
         pc.h,
         pad_left,
         pad_right,
+        CellVert::of(table, cell),
         doc,
         fonts,
         &mut |lg| {
@@ -4338,7 +4409,7 @@ pub fn table_cell_fits(
             // #613: a declared-floor row grows exactly where ink would be dropped, so its overflow is the
             // placer's clip test at the placed box, not the padded content height.
             overflow: if crate::declared_floor_rows(t) {
-                cell_hides_ink(&c.blocks, doc, text_width, fonts, pc.h)
+                cell_hides_ink(&c.blocks, doc, text_width, fonts, pc.h, CellVert::of(t, c))
             } else {
                 content_height > available_height + 0.5
             },
@@ -4489,6 +4560,7 @@ pub fn cell_text_hit(
         chh,
         pad_left,
         pad_right,
+        CellVert::of(table, cell),
         doc,
         fonts,
         &mut |lg| {
@@ -5125,6 +5197,7 @@ fn place_text_box(
         &ctx,
         0,
         0,
+        CellVert::Center,
         false,
     );
 }
@@ -6157,7 +6230,7 @@ fn place_deco_blocks(
                     0,
                     bi,
                     &mut ignored,
-                    false,
+                    crate::AfterBlank::NewPage,
                     false,
                     &mut crate::EmptyLineHider::off(),
                 );
@@ -8435,6 +8508,272 @@ mod tests {
         assert!(crate::table_height(&inked, 60_000.0, &doc, &ApproxFontMetrics) > 1_500.0);
     }
 
+    /// A cell's 세로 정렬 「위」 (`vertAlign="TOP"`) starts its text below its top padding; 「가운데」 and a cell that says
+    /// nothing stay centred. The caret and a click use the same place as the painter, and nothing changes the row's height.
+    #[test]
+    fn a_top_aligned_cell_starts_at_its_top_padding_for_painter_caret_and_click() {
+        let place = |align: Option<&str>, own: Option<[i32; 4]>, row: i32| {
+            let mut table = fixed_height_table(1, row, false);
+            let cell = &mut table.cells[0];
+            cell.blocks = vec![Block::Paragraph(para("가")), Block::Paragraph(para("나"))];
+            cell.padding = own;
+            cell.attrs = align.and_then(|a| {
+                hwp_model::document::CellAttrs {
+                    vert_align: a.into(),
+                    ..Default::default()
+                }
+                .boxed()
+            });
+            let doc = doc_with_page(vec![Block::Table(table)], 800_000);
+            let placed = place_doc(&doc, &ApproxFontMetrics);
+            (doc, placed)
+        };
+        // Where the first line stands below the top of its cell, and the row's height.
+        let first = |placed: &PlacedDoc| {
+            let cell = &placed.pages[0].tables[0].cells[0];
+            (placed.pages[0].glyphs[0].baseline - cell.y, cell.h)
+        };
+        let (_, centered) = place(None, None, 12_000);
+        let (from_center, row) = first(&centered);
+        for align in ["CENTER", "BOTTOM"] {
+            assert_eq!(
+                first(&place(Some(align), None, 12_000).1).0,
+                from_center,
+                "{align}"
+            );
+        }
+        for (own, padding) in [
+            (None, crate::CELL_PAD / 2.0),
+            (Some([500, 500, 700, 100]), 700.0),
+        ] {
+            let (doc, placed) = place(Some("TOP"), own, 12_000);
+            let (baseline, height) = first(&placed);
+            let line =
+                layout_paragraph(&para("가"), &doc, 40_000.0, &ApproxFontMetrics)[0].baseline;
+            assert!(
+                (baseline - padding - line).abs() < 1e-6,
+                "{baseline} ≠ {padding} + {line}"
+            );
+            assert_eq!(height, row, "the row is as tall as before");
+            for (at, glyph) in placed.pages[0].glyphs.iter().enumerate() {
+                let caret = cell_caret_rect(&doc, &placed, &ApproxFontMetrics, 0, 0, 0, 0, at, 0)
+                    .expect("caret");
+                assert!(
+                    caret.top < glyph.baseline && glyph.baseline < caret.top + caret.height,
+                    "caret {} + {} does not hold line {at} at {}",
+                    caret.top,
+                    caret.height,
+                    glyph.baseline
+                );
+                let (x, y) = (glyph.x + 10.0, glyph.baseline - 200.0);
+                let hit = cell_text_hit(&doc, &placed, &ApproxFontMetrics, 0, x, y).expect("hit");
+                assert_eq!((hit.para, hit.offset), (at, 0), "a click on line {at}");
+            }
+        }
+        // A cell with less room than its padding keeps its lines where they were.
+        let tight = |align| first(&place(align, Some([0, 0, 900, 900]), 2_700).1);
+        assert_eq!(tight(Some("TOP")), tight(None));
+    }
+
+    /// Two 글자처럼 취급 tables of one paragraph that do not fit side by side stand on two lines of it, so the
+    /// paragraph's line spacing is between them as it is after the last one — derived from the paragraph's shape,
+    /// or as Hangul stored it. Tables on one line get none.
+    #[test]
+    fn two_tables_of_one_paragraph_keep_its_line_spacing_between_them() {
+        use crate::LayoutEngine;
+        let blocks = |width: i32, stored: Option<i32>| {
+            let table = |shares: bool| {
+                let mut t = one_cell_table(300);
+                t.col_widths = vec![width];
+                t.in_host_line = true;
+                t.shares_host_line = shares;
+                t
+            };
+            let mut last = table(true);
+            last.host_line_stored = stored.is_some();
+            last.source_anchor_spacing_after = stored.unwrap_or(0);
+            vec![
+                Block::Paragraph(para("앞")),
+                Block::Table(table(false)),
+                Block::Table(last),
+                Block::Paragraph(hwpx_host_anchor(vec![])),
+                Block::Paragraph(para("뒤")),
+            ]
+        };
+        let doc_of = |blocks| {
+            let mut doc = doc_with(blocks);
+            doc.char_shapes[0].height = 1_100;
+            doc.para_shapes[0].line_spacing_type = LineSpacingType::Percent;
+            doc.para_shapes[0].line_spacing_value = 160;
+            doc
+        };
+        let gap = |doc: &SemanticDoc| {
+            let tops = top_level_table_tops(doc);
+            tops[1].0 - (tops[0].0 + tops[0].1)
+        };
+        let wide = doc_of(blocks(40_000, None));
+        assert_eq!(gap(&wide), 300.0 + 300.0 + 660.0, "margins + 1,100 × 60 %");
+        assert_eq!(
+            gap(&doc_of(blocks(40_000, Some(552)))),
+            300.0 + 300.0 + 552.0
+        );
+        let narrow = top_level_table_tops(&doc_of(blocks(9_000, None)));
+        assert_eq!(narrow[0].0, narrow[1].0, "one line");
+        // The three walks count the same pages wherever the page ends.
+        for height in (4_000..16_000).step_by(250) {
+            let mut doc = wide.clone();
+            doc.sections[0].page = doc_with_page(vec![], height).sections[0].page;
+            let placed = place_doc(&doc, &ApproxFontMetrics).pages.len();
+            let naive = crate::NaiveLayout
+                .layout(&doc, &ApproxFontMetrics)
+                .unwrap()
+                .pages
+                .len();
+            let walked = block_pages(&doc, &ApproxFontMetrics)[0]
+                .iter()
+                .max()
+                .unwrap()
+                + 1;
+            assert_eq!((placed, placed), (naive, walked), "page height {height}");
+        }
+    }
+
+    /// A 글자처럼 취급 table at the top of a page stands its outer top margin below it, as Hangul's line box holds the
+    /// margin; one that is not in a line starts at the top. A table that fits the page only without the margin
+    /// goes without: no walk opens another page for it.
+    #[test]
+    fn a_table_in_its_paragraphs_line_keeps_its_top_margin_at_the_top_of_a_page() {
+        use crate::LayoutEngine;
+        let table = |in_line: bool, height: i32| {
+            let mut t = fixed_height_table(1, height, false);
+            t.outer_margin_top = 283;
+            t.outer_margin_bottom = 283;
+            t.in_host_line = in_line;
+            t
+        };
+        let doc_of = |t: Table| {
+            let host = Block::Paragraph(hwpx_host_anchor(vec![]));
+            doc_with_page(vec![Block::Table(t), host], 20_000)
+        };
+        let pages = |doc: &SemanticDoc| {
+            let placed = place_doc(doc, &ApproxFontMetrics).pages.len();
+            let naive = crate::NaiveLayout
+                .layout(doc, &ApproxFontMetrics)
+                .unwrap()
+                .pages
+                .len();
+            let walked = block_pages(doc, &ApproxFontMetrics)[0]
+                .iter()
+                .max()
+                .unwrap()
+                + 1;
+            assert_eq!((placed, placed), (naive, walked));
+            placed
+        };
+        for (in_line, height, top) in [
+            (true, 3_000, 283.0),
+            (false, 3_000, 0.0),
+            (true, 19_717, 283.0), // just fits with the margin
+            (true, 19_800, 0.0),   // fits only without it
+            (true, 20_000, 0.0),
+            (true, 26_000, 0.0),
+        ] {
+            let doc = doc_of(table(in_line, height));
+            assert_eq!(
+                top_level_table_tops(&doc)[0].0,
+                top,
+                "in line {in_line}, {height} tall"
+            );
+            assert_eq!(pages(&doc), 1, "in line {in_line}, {height} tall");
+        }
+        // Side by side at the top of a page: both stand below their margins.
+        let mut left = table(true, 3_000);
+        left.col_widths = vec![9_000];
+        let mut right = left.clone();
+        right.shares_host_line = true;
+        let host = Block::Paragraph(hwpx_host_anchor(vec![]));
+        let doc = doc_with_page(vec![Block::Table(left), Block::Table(right), host], 20_000);
+        let tops = top_level_table_tops(&doc);
+        assert_eq!((tops[0].0, tops[1].0), (283.0, 283.0));
+        pages(&doc);
+    }
+
+    /// An empty paragraph that comes when the page is already full — a table's bottom margin and line spacing took the
+    /// rest — is the first line of the next page when text follows it. When only a page break or nothing follows, it
+    /// stays: the page it opened would be blank.
+    #[test]
+    fn an_empty_paragraph_after_a_full_page_goes_to_the_next_page_with_its_text() {
+        use crate::LayoutEngine;
+        let full = |below: i32| {
+            let mut t = fixed_height_table(1, 9_000, false);
+            t.outer_margin_bottom = below;
+            Block::Table(t)
+        };
+        let blank = || Block::Paragraph(para(""));
+        let text = |breaks: bool| {
+            let mut p = para("가");
+            p.page_break_before = breaks;
+            Block::Paragraph(p)
+        };
+        let lay = |blocks: Vec<Block>| {
+            let doc = doc_with_page(blocks, 10_000);
+            let placed = place_doc(&doc, &ApproxFontMetrics);
+            let naive = crate::NaiveLayout.layout(&doc, &ApproxFontMetrics).unwrap();
+            let walked = block_pages(&doc, &ApproxFontMetrics)[0]
+                .iter()
+                .max()
+                .unwrap()
+                + 1;
+            assert_eq!(
+                (placed.pages.len(), placed.pages.len()),
+                (naive.pages.len(), walked)
+            );
+            let last = placed.pages.last().unwrap();
+            let y = last.glyphs.last().map(|g| g.baseline);
+            (placed.pages.len(), y)
+        };
+        let line = layout_paragraph(&para("가"), &doc_with(vec![]), 40_000.0, &ApproxFontMetrics)
+            .remove(0);
+        let ratio = line_spacing_ratio(&para(""), &doc_with(vec![]));
+        let blank_line = crate::line_advance(&line, ratio);
+        // The margin ends past the page, exactly at its end, or leaves too little for the line.
+        for below in [1_500, 1_000, 500] {
+            let got = lay(vec![full(below), blank(), text(false)]);
+            assert_eq!(got, (2, Some(blank_line + line.baseline)), "margin {below}");
+            let two = lay(vec![full(below), blank(), blank(), text(false)]);
+            assert_eq!(
+                two,
+                (2, Some(2.0 * blank_line + line.baseline)),
+                "margin {below}"
+            );
+        }
+        assert_eq!(
+            lay(vec![full(1_500), blank(), text(true)]),
+            (2, Some(line.baseline))
+        );
+        for below in [1_500, 500] {
+            assert_eq!(
+                lay(vec![full(below), blank(), blank()]).0,
+                1,
+                "margin {below}"
+            );
+        }
+        // A table that itself runs to the end of the page or past it: the page keeps the line.
+        for height in [10_000, 10_400] {
+            let taller = Block::Table(fixed_height_table(1, height, false));
+            assert_eq!(
+                lay(vec![taller, blank(), text(false)]),
+                (2, Some(line.baseline)),
+                "{height} tall"
+            );
+        }
+        // Nor does a second empty line go over when the first one still fitted: 9,000 + 1,600 > 10,000.
+        assert_eq!(
+            lay(vec![full(0), blank(), blank(), text(false)]),
+            (2, Some(line.baseline))
+        );
+    }
+
     /// #613 검수 — HWPX 칸 안 표 호스트 문단(`[표, 호스트]` 순서, HWPX 출처)의 꼴.
     fn hwpx_host_anchor(content: Vec<Inline>) -> Paragraph {
         Paragraph {
@@ -9676,6 +10015,7 @@ mod tests {
                 60_000.0,
                 &ApproxFontMetrics,
                 1_800.0,
+                CellVert::Center,
             ),
             "the nested-table scope guard, not the ink predicate, must reject this trim"
         );
@@ -9687,14 +10027,21 @@ mod tests {
         let doc = doc_with_page(Vec::new(), 15_900);
         let blocks = vec![Block::Paragraph(para("가"))];
         assert!(
-            !cell_hides_ink(&blocks, &doc, 60_000.0, &ApproxFontMetrics, 900.0)
-                && cell_hides_page_end_ink(
-                    &blocks,
-                    &doc,
-                    60_000.0,
-                    &ApproxFontMetrics,
-                    900.0,
-                ),
+            !cell_hides_ink(
+                &blocks,
+                &doc,
+                60_000.0,
+                &ApproxFontMetrics,
+                900.0,
+                CellVert::Center,
+            ) && cell_hides_page_end_ink(
+                &blocks,
+                &doc,
+                60_000.0,
+                &ApproxFontMetrics,
+                900.0,
+                CellVert::Center,
+            ),
             "the ordinary clip predicate stops at the baseline; page-end trim keeps the full line box"
         );
 
