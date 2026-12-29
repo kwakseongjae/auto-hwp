@@ -8622,7 +8622,7 @@ mod tests {
         // The three walks count the same pages wherever the page ends.
         for height in (4_000..16_000).step_by(250) {
             let mut doc = wide.clone();
-            doc.sections[0].page = doc_with_page(vec![], height).sections[0].page.clone();
+            doc.sections[0].page = doc_with_page(vec![], height).sections[0].page;
             let placed = place_doc(&doc, &ApproxFontMetrics).pages.len();
             let naive = crate::NaiveLayout
                 .layout(&doc, &ApproxFontMetrics)
