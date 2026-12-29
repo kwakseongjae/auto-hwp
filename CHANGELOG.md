@@ -38,6 +38,10 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ## [Unreleased]
 
+## [0.0.39] — 2026-12-29
+
+4패키지(`@auto-hwp/engine` · `editor-core` · `ai-protocol` · `react`) lockstep. 쪽을 넘겨 쓸 때 커서를 잃지 않게 한다. 조판 · 쪽 수 · 파일은 0.0.38 과 같다. / The caret is kept when writing runs over a page break. Layout, page counts and files are the same as 0.0.38.
+
 ### 고침 (Fixed)
 
 - **쪽을 넘겨 써도 커서가 남는다.** 이어 치거나 긴 글을 붙여 한 문단이 다음 쪽으로 나뉘면 커서가 사라져, 그 뒤에 친 글이 들어가지 않았다. 이제 글자마다 제 쪽을 알아 커서가 다음 쪽의 맞는 자리에 선다. 나뉜 문단을 눌러 서기 · 끌어 고르기 · ↑↓ 도 된다. / The caret
