@@ -42,6 +42,8 @@ const FALLBACK_ADV_WIDE = 1.0;
 const FALLBACK_ADV_NARROW = 0.5;
 /** 폴백 공백 advance 비율 — hwp-typeset의 `SPACE` 상수와 같은 값(EM의 0.3). */
 const FALLBACK_SPACE = 0.3;
+/** 쪽에 글리프가 하나도 없을 때의 줄 높이(px) — 한글 기본 글자 10pt. */
+const FALLBACK_LINE = 40 / 3;
 /** 같은 줄로 묶는 baseline 허용 오차(px). SVG는 소수 2자리로 반올림되므로 여유를 조금 준다. */
 const BASELINE_EPS = 0.05;
 
@@ -249,6 +251,20 @@ export function emptyParaBoxes(band: { x: number; y: number; h: number }, count 
   // 모델 글자 수만큼(공백만 있는 문단) 같은 자리를 복제한다 — 오프셋 클램프와 커밋 좌표가 모델과 어긋나지
   // 않게. 어차피 폭이 0이라 캐럿은 한 자리에 머문다(보이지 않는 공백 위에서 정직한 동작).
   return Array.from({ length: Math.max(1, count) }, () => ({ ...box }));
+}
+
+/** 띠의 높이가 이보다 작으면 줄이 없는 것이다 — 엔진이 쪽 끝에 감춘 빈 문단은 높이 0 으로 온다. */
+const MIN_LINE = 1;
+
+/** The band to stand in for a blank paragraph the engine keeps hidden at the foot of a page (구역 설정 「빈 줄 감추기」):
+ *  it has a place but no height, so it borrows the size of the last glyph above it. The page's layout is untouched, and
+ *  the first typed character moves the paragraph to the next page. */
+function hiddenLineBand(band: BlockHit, glyphs: PageGlyph[]): { x: number; y: number; h: number } {
+  let above: PageGlyph | null = null;
+  for (const g of glyphs) {
+    if (g.size > 0 && g.baseline <= band.y + BASELINE_EPS && (!above || g.baseline >= above.baseline)) above = g;
+  }
+  return { x: band.x, y: band.y, h: above?.size ?? FALLBACK_LINE };
 }
 
 /** 오프셋 → 캐럿 사각형. `offset == 길이`(문단 끝)는 마지막 글자의 오른쪽 끝. 셀 캐럿과 동일 규약:
@@ -504,23 +520,25 @@ export class BodyCaretController {
       const version = this.focusVersion;
       const target = { kind: "paragraph" as const, section: addr.section, block: addr.block, intent: "SetParagraphRuns" };
       if (!this.session.canEdit(target)) return null;
+      // 쪽 끝에서 밀린 문단은 앞 쪽에도 빈 띠 조각을 남긴다 — 잇달은 쪽의 띠를 모아 큰 것부터 맞춘다.
+      const bands: { page: number; hit: BlockHit }[] = [];
       for (let page = 0; page < this.session.pages; page++) {
-        const bands = await this.adapter.blocksInRect!(page, 0, 0, 1e6, 1e6);
-        const band = bands.find((b) => b.section === addr.section && b.block === addr.block && b.kind === "paragraph" && b.editable && b.h > 1);
-        if (!band) continue;
-        const geo = await this.resolve(page, band);
-        if (!geo) continue;
-        const at = offset === "end" ? geo.text.length : clampOffset(offset, geo.text.length);
-        const rect = bodyCaretRectAt(geo.boxes, at, page);
-        if (!rect || (prepare && !(await prepare(rect))) || version !== this.focusVersion || !this.session.canEdit(target)) return null;
-        this.endDrag();
-        this.typing.reset();
-        this.boxes = geo.boxes;
-        this.page = page;
-        this.emit({ section: addr.section, block: addr.block, offset: at, selAnchor: at, paraLen: geo.text.length });
-        return this.state;
+        const hits = await this.adapter.blocksInRect!(page, 0, 0, 1e6, 1e6);
+        const own = hits.filter((b) => b.section === addr.section && b.block === addr.block && b.kind === "paragraph" && b.editable);
+        if (own.length === 0 && bands.length > 0) break;
+        bands.push(...own.map((hit) => ({ page, hit })));
       }
-      return null;
+      const geo = await this.resolveAny(bands);
+      if (!geo) return null;
+      const at = offset === "end" ? geo.text.length : clampOffset(offset, geo.text.length);
+      const rect = bodyCaretRectAt(geo.boxes, at, geo.page);
+      if (!rect || (prepare && !(await prepare(rect))) || version !== this.focusVersion || !this.session.canEdit(target)) return null;
+      this.endDrag();
+      this.typing.reset();
+      this.boxes = geo.boxes;
+      this.page = geo.page;
+      this.emit({ section: addr.section, block: addr.block, offset: at, selAnchor: at, paraLen: geo.text.length });
+      return this.state;
     });
   }
 
@@ -531,14 +549,18 @@ export class BodyCaretController {
     const runs = await this.adapter.blockRuns!(band.section, band.block);
     const text = runsText(runs);
     if (text.trim().length === 0) {
-      const boxes = emptyParaBoxes(band, text.length);
-      return boxes.length ? { boxes, runs, text } : null;
+      const line = band.h > MIN_LINE ? band : hiddenLineBand(band, await this.glyphsOf(page));
+      return { boxes: emptyParaBoxes(line, text.length), runs, text };
     }
-    let glyphs = this.glyphMemo.get(page);
-    if (!glyphs) this.glyphMemo.set(page, (glyphs = parsePageGlyphs(await this.adapter.pageSvg(page))));
-    const boxes = alignCharBoxes(text, glyphsInBand(glyphs, band));
+    const boxes = alignCharBoxes(text, glyphsInBand(await this.glyphsOf(page), band));
     if (!boxes) return null;
     return { boxes, runs, text };
+  }
+
+  private async glyphsOf(page: number): Promise<PageGlyph[]> {
+    let glyphs = this.glyphMemo.get(page);
+    if (!glyphs) this.glyphMemo.set(page, (glyphs = parsePageGlyphs(await this.adapter.pageSvg(page))));
+    return glyphs;
   }
 
   /** 한 문단의 띠들 가운데 글이 온전히 놓인 것. 쪽 끝에서 다음 쪽으로 밀린 문단은 앞 쪽에 빈 띠 한 조각을 남기므로

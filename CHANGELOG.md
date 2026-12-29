@@ -38,6 +38,11 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ## [Unreleased]
 
+### 고침 (Fixed)
+
+- **쪽의 마지막 줄에서 Enter 를 눌러도 커서가 남는다.** 「빈 줄 감추기」 가 켜진 문서는 쪽 끝에 안 들어가는 빈 문단을 한글처럼 높이 없이 그 쪽에 둔다. 커서가 그 문단에 서지 못해, 이어 친 글이 들어가지 않았다. 이제 바로 위 글자 크기의 커서가 서고, 글자를 치면 문단이 다음
+  쪽 첫 줄로 간다. `focusParagraph` 도 그 문단에 선다. 쪽 수와 그림은 그대로다. / The caret stays after Enter on the last line of a page. In sections that hide empty lines, the new blank paragraph has no height there and the caret was lost, so what was typed next was dropped.
+
 ## [0.0.38] — 2026-12-29
 
 4패키지(`@auto-hwp/engine` · `editor-core` · `ai-protocol` · `react`) lockstep. 셀의 세로 「위 정렬」 과, 표 둘레의 세로 자리 셋을 한글에 맞춘다. 줄 나눔 · 글자 폭은 0.0.37 과 같다. / Cells aligned to the top
