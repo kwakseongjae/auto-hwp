@@ -14,8 +14,8 @@
 //   · `blockRuns(section, block)` → 모델 텍스트/스타일,
 //   · `SetParagraphRuns` → 런 보존 커밋(평문 variant 금지 — 불변식 5).
 // 렌더러는 글리프 1개당 `<text>` 1개를 쓰고 **공백만 건너뛴다**(hwp-render `ch.is_whitespace()`), 그래서
-// "밴드 안 글리프 수 == 모델 텍스트의 비공백 문자 수"가 성립하면 정렬은 1:1로 확정된다. 이 등식이
-// 깨지면(문단이 페이지 경계에서 쪼개진 경우 등) 캐럿을 **주지 않는다**(018 null 정책 — 틀린 캐럿 금지).
+// "밴드 안 글리프 수 == 모델 텍스트의 비공백 문자 수"가 성립하면 정렬은 1:1로 확정된다. 여러 쪽에 나뉜 문단은
+// 쪽마다의 밴드를 이어서 센다. 이 등식이 깨지면 캐럿을 **주지 않는다**(018 null 정책 — 틀린 캐럿 금지).
 // 벤치마크 4종 실측: 텍스트 있는 본문 문단 밴드 382개 중 379개(99.2%) 정렬 성공, 오정렬 0.
 //
 // ## 좌표/규약 (셀 캐럿과 동일하게 맞춘 것 — 실측으로 확인)
@@ -57,6 +57,8 @@ export interface PageGlyph {
   size: number;
   /** 그려진 문자열(보통 1글자; 옛한글은 첫가끝 클러스터 — 어느 쪽이든 모델 문자 1개에 대응). */
   text: string;
+  /** 놓인 쪽. 두 쪽에 나뉜 문단을 맞출 때만 적는다. */
+  page?: number;
 }
 
 /** 모델 문자 1개의 화면 위 자리 — 캐럿 기하의 최소 단위. */
@@ -69,8 +71,10 @@ export interface CharBox {
   baseline: number;
   /** 이 글자가 놓인 줄의 높이(그 줄 최대 글리프 size) — 캐럿 높이. */
   lineHeight: number;
-  /** 0부터 매긴 줄 번호(같은 baseline = 같은 줄). */
+  /** 0부터 매긴 줄 번호(같은 baseline = 같은 줄). 쪽이 바뀌면 줄도 바뀐다. */
   line: number;
+  /** 놓인 쪽. 없으면 부르는 쪽이 준 쪽이다. */
+  page?: number;
 }
 
 // ── 순수 헬퍼 ────────────────────────────────────────────────────────────────────────────────────
@@ -178,11 +182,14 @@ export function alignCharBoxes(text: string, glyphs: PageGlyph[]): CharBox[] | n
   const lineOf: number[] = [];
   const lineBaseline: number[] = [];
   const lineHeight: number[] = [];
+  const linePage: (number | undefined)[] = [];
   for (let k = 0; k < glyphs.length; k++) {
     const g = glyphs[k];
-    if (k === 0 || Math.abs(g.baseline - lineBaseline[lineBaseline.length - 1]) > BASELINE_EPS) {
+    const last = lineBaseline.length - 1;
+    if (k === 0 || g.page !== linePage[last] || Math.abs(g.baseline - lineBaseline[last]) > BASELINE_EPS) {
       lineBaseline.push(g.baseline);
       lineHeight.push(g.size);
+      linePage.push(g.page);
     } else if (g.size > lineHeight[lineHeight.length - 1]) {
       lineHeight[lineHeight.length - 1] = g.size;
     }
@@ -193,6 +200,7 @@ export function alignCharBoxes(text: string, glyphs: PageGlyph[]): CharBox[] | n
   const boxes: CharBox[] = new Array(text.length);
   const put = (i: number, x: number, adv: number, line: number) => {
     boxes[i] = { x, adv, baseline: lineBaseline[line], lineHeight: lineHeight[line], line };
+    if (linePage[line] !== undefined) boxes[i].page = linePage[line];
   };
 
   // 글리프를 따라가며 커서를 전진시킨다. 비공백은 글리프 x로 **스냅**(정확), 공백은 보정 advance로 채운다.
@@ -274,7 +282,15 @@ export function bodyCaretRectAt(boxes: CharBox[], offset: number, page: number):
   const o = clampOffset(offset, boxes.length);
   const b = o < boxes.length ? boxes[o] : boxes[boxes.length - 1];
   const x = o < boxes.length ? b.x : b.x + b.adv;
-  return { page, x, top: b.baseline - b.lineHeight * BASELINE_RATIO, height: b.lineHeight };
+  return { page: b.page ?? page, x, top: b.baseline - b.lineHeight * BASELINE_RATIO, height: b.lineHeight };
+}
+
+/** 문단 위의 점 → 오프셋. 두 쪽에 나뉜 문단이면 그 쪽에 놓인 글자만 본다. 문단이 없는 쪽이면 가까운 끝.
+ *  `own` = 쪽을 적지 않은 상자의 쪽. */
+function offsetOnPage(boxes: CharBox[], own: number, page: number, x: number, y: number): number {
+  const at = boxes.findIndex((b) => (b.page ?? own) === page);
+  if (at < 0) return page < (boxes[0]?.page ?? own) ? 0 : boxes.length;
+  return at + bodyOffsetAtPoint(boxes.filter((b) => (b.page ?? own) === page), x, y);
 }
 
 /** 줄 하나 안에서 x에 가장 가까운 글자 경계. 글자 중앙보다 왼쪽이면 그 앞, 아니면 뒤. */
@@ -355,15 +371,28 @@ interface BodyPoint {
   offset: number;
 }
 
+/** 문단이 한 쪽에 남긴 띠. */
+interface PageBand {
+  page: number;
+  hit: BlockHit;
+}
+
+/** 문단 하나의 글자 자리. `page` 는 첫 글자(빈 문단이면 그 줄)의 쪽이고, 글자마다의 쪽은 상자에 있다. */
+interface ParaGeometry {
+  page: number;
+  boxes: CharBox[];
+  text: string;
+}
+
 /** 범위가 지나는 문단 하나. */
 interface RangePara {
   block: number;
   page: number;
   len: number;
-  /** 글자 자리. 쪽을 걸친 문단은 `null` 이다 — 범위가 지나갈 수는 있어도 끝이 설 수는 없다. */
+  /** 글자 자리. 글자를 맞추지 못한 문단은 `null` 이다 — 범위가 지나갈 수는 있어도 끝이 설 수는 없다. */
   boxes: CharBox[] | null;
   /** 이 문단의 띠(쪽마다 하나). */
-  bands: { page: number; hit: BlockHit }[];
+  bands: PageBand[];
 }
 
 const isRanged = (a: BodyCaretAnchor): boolean => a.selBlock !== undefined || a.selAnchor !== a.offset;
@@ -520,15 +549,15 @@ export class BodyCaretController {
       const version = this.focusVersion;
       const target = { kind: "paragraph" as const, section: addr.section, block: addr.block, intent: "SetParagraphRuns" };
       if (!this.session.canEdit(target)) return null;
-      // 쪽 끝에서 밀린 문단은 앞 쪽에도 빈 띠 조각을 남긴다 — 잇달은 쪽의 띠를 모아 큰 것부터 맞춘다.
-      const bands: { page: number; hit: BlockHit }[] = [];
+      // 문단은 여러 쪽에 띠를 남길 수 있다 — 잇달은 쪽의 띠를 모두 모아 맞춘다.
+      const bands: PageBand[] = [];
       for (let page = 0; page < this.session.pages; page++) {
         const hits = await this.adapter.blocksInRect!(page, 0, 0, 1e6, 1e6);
         const own = hits.filter((b) => b.section === addr.section && b.block === addr.block && b.kind === "paragraph" && b.editable);
         if (own.length === 0 && bands.length > 0) break;
         bands.push(...own.map((hit) => ({ page, hit })));
       }
-      const geo = await this.resolveAny(bands);
+      const geo = await this.resolve(bands);
       if (!geo) return null;
       const at = offset === "end" ? geo.text.length : clampOffset(offset, geo.text.length);
       const rect = bodyCaretRectAt(geo.boxes, at, geo.page);
@@ -542,19 +571,26 @@ export class BodyCaretController {
     });
   }
 
-  /** 문단 밴드 + 모델 텍스트 + 페이지 SVG를 읽어 문자 박스를 만든다. 정렬 실패 = null(018).
-   *  **글리프가 없는 문단**(빈 문단 / Enter 로 갓 생긴 문단)은 밴드 하나로 빈 줄 박스를 만든다 — 그래야
-   *  Enter 뒤에도 캐럿이 남는다(글자가 생기는 순간 글리프 정렬로 승격). */
-  private async resolve(page: number, band: BlockHit): Promise<{ boxes: CharBox[]; runs: RunSpec[]; text: string } | null> {
-    const runs = await this.adapter.blockRuns!(band.section, band.block);
-    const text = runsText(runs);
+  /** 한 문단의 띠(쪽마다 하나) + 모델 텍스트 + 페이지 SVG를 읽어 문자 박스를 만든다. 여러 쪽에 나뉜 문단은 띠마다의
+   *  글리프를 쪽 차례로 이어 맞춘다. 정렬 실패 = null(018).
+   *  **글리프가 없는 문단**(빈 문단 / Enter 로 갓 생긴 문단)은 띠 하나로 빈 줄 박스를 만든다 — 그래야 Enter 뒤에도
+   *  캐럿이 남는다(글자가 생기는 순간 글리프 정렬로 승격). 다음 쪽으로 밀린 빈 문단은 앞 쪽에 빈 띠 한 조각을
+   *  남기므로 가장 큰 띠를 쓴다. */
+  private async resolve(bands: PageBand[]): Promise<ParaGeometry | null> {
+    if (bands.length === 0) return null;
+    const { section, block } = bands[0].hit;
+    const text = runsText(await this.adapter.blockRuns!(section, block));
     if (text.trim().length === 0) {
-      const line = band.h > MIN_LINE ? band : hiddenLineBand(band, await this.glyphsOf(page));
-      return { boxes: emptyParaBoxes(line, text.length), runs, text };
+      const { page, hit } = bands.reduce((a, b) => (b.hit.h > a.hit.h ? b : a));
+      const line = hit.h > MIN_LINE ? hit : hiddenLineBand(hit, await this.glyphsOf(page));
+      return { page, boxes: emptyParaBoxes(line, text.length), text };
     }
-    const boxes = alignCharBoxes(text, glyphsInBand(await this.glyphsOf(page), band));
-    if (!boxes) return null;
-    return { boxes, runs, text };
+    const glyphs: PageGlyph[] = [];
+    for (const { page, hit } of [...bands].sort((a, b) => a.page - b.page)) {
+      for (const g of glyphsInBand(await this.glyphsOf(page), hit)) glyphs.push({ ...g, page });
+    }
+    const boxes = alignCharBoxes(text, glyphs);
+    return boxes && { page: boxes[0].page!, boxes, text };
   }
 
   private async glyphsOf(page: number): Promise<PageGlyph[]> {
@@ -563,14 +599,20 @@ export class BodyCaretController {
     return glyphs;
   }
 
-  /** 한 문단의 띠들 가운데 글이 온전히 놓인 것. 쪽 끝에서 다음 쪽으로 밀린 문단은 앞 쪽에 빈 띠 한 조각을 남기므로
-   *  첫 띠만 보면 안 된다 — 큰 띠부터 맞춰 본다. 글이 정말 두 쪽에 나뉘었으면 `null`. */
-  private async resolveAny(bands: { page: number; hit: BlockHit }[]): Promise<{ page: number; boxes: CharBox[]; text: string } | null> {
-    for (const { page, hit } of [...bands].sort((a, b) => b.hit.h - a.hit.h)) {
-      const geo = await this.resolve(page, hit);
-      if (geo) return { page, ...geo };
+  /** 찾은 띠에, 그 문단이 앞뒤 쪽에 이어 남긴 띠를 더한다(긴 문단은 세 쪽을 넘기도 한다). */
+  private async spread(found: PageBand[]): Promise<PageBand[]> {
+    if (!this.adapter.blocksInRect || found.length === 0) return found;
+    const { section, block } = found[0].hit;
+    const out = [...found];
+    const pages = found.map((b) => b.page);
+    for (const [start, step] of [[Math.min(...pages), -1], [Math.max(...pages), 1]]) {
+      for (let page = start + step; page >= 0 && page < this.session.pages; page += step) {
+        const more = (await this.bandsOf(page)).filter((h) => h.section === section && h.block === block && h.kind === "paragraph");
+        if (more.length === 0) break;
+        out.push(...more.map((hit) => ({ page, hit })));
+      }
     }
-    return null;
+    return out;
   }
 
   /** 편집 가능한 **본문 문단** 밴드만 통과시킨다. 표/그림/구조 문단은 이 캐럿의 대상이 아니다.
@@ -599,20 +641,20 @@ export class BodyCaretController {
         this.clear();
         return null;
       }
-      const geo = await this.resolve(page, band);
+      const geo = await this.resolve(await this.spread([{ page, hit: band }]));
       if (!geo) {
         this.clear();
         return null;
       }
       const prev = extend && this.state?.anchor.section === band.section ? this.state.anchor : undefined;
-      const offset = bodyOffsetAtPoint(geo.boxes, x, y);
+      const offset = offsetOnPage(geo.boxes, geo.page, page, x, y);
       const fixed = prev && { block: prev.selBlock ?? prev.block, offset: prev.selAnchor };
       if (fixed && fixed.block !== band.block && (await this.stretch(band.section, fixed, band.block, () => offset, page, true))) {
         return this.state;
       }
       const same = fixed?.block === band.block;
       this.boxes = geo.boxes;
-      this.page = page;
+      this.page = geo.page;
       this.emit({
         section: band.section,
         block: band.block,
@@ -636,22 +678,22 @@ export class BodyCaretController {
       const band = this.bandFor((await this.adapter.hitTest(page, x, y)) ?? null, y);
       if (generation !== this.dragGeneration || !band) return false;
       const a = this.state?.anchor;
-      if (!a || !this.boxes || page !== this.page || band.section !== a.section || band.block !== a.block) {
+      if (!a || !this.boxes?.some((b) => (b.page ?? this.page) === page) || band.section !== a.section || band.block !== a.block) {
         const { section, block } = band;
         if (!this.session.canEdit({ kind: "paragraph", section, block, intent: "SetParagraphRuns" })) return false;
-        const geo = await this.resolve(page, band);
+        const geo = await this.resolve(await this.spread([{ page, hit: band }]));
         if (generation !== this.dragGeneration || !geo) return false;
         // 밴드의 가로가 글보다 좁게 오는 백엔드도 있다 — 글자 상자까지 합쳐 잰다.
         const left = Math.min(band.x, ...geo.boxes.map((b) => b.x));
         const right = Math.max(band.x + band.w, ...geo.boxes.map((b) => b.x + b.adv));
         if (x < left || x > right) return false;
-        const at = bodyOffsetAtPoint(geo.boxes, x, y);
-        this.pressed = { anchor: { section, block, offset: at, selAnchor: at, paraLen: geo.text.length }, boxes: geo.boxes, page };
+        const at = offsetOnPage(geo.boxes, geo.page, page, x, y);
+        this.pressed = { anchor: { section, block, offset: at, selAnchor: at, paraLen: geo.text.length }, boxes: geo.boxes, page: geo.page };
         this.dragging = true;
         return true;
       }
       this.dragging = true;
-      this.emit(collapsed(a, bodyOffsetAtPoint(this.boxes, x, y)));
+      this.emit(collapsed(a, offsetOnPage(this.boxes, this.page, page, x, y)));
       return true;
     });
   }
@@ -674,14 +716,12 @@ export class BodyCaretController {
       if (!this.dragging) return false; // 그 사이 끝난 드래그
       const fixed = { block: a.selBlock ?? a.block, offset: a.selAnchor };
       if (hit && hit.section === a.section && (hit.block !== a.block || a.selBlock !== undefined)) {
-        const at = (p: RangePara) => (page === p.page ? bodyOffsetAtPoint(p.boxes!, x, y) : page < p.page ? 0 : p.len);
+        const at = (p: RangePara) => offsetOnPage(p.boxes!, p.page, page, x, y);
         if (a !== this.state?.anchor) this.emit(a); // 막 끌리기 시작한 드래그 — 고정단의 기하가 먼저 선다
         await this.stretch(a.section, fixed, hit.block, at, page);
         return true;
       }
-      const offset =
-        page === this.page ? bodyOffsetAtPoint(this.boxes, x, y) : page < this.page ? 0 : a.paraLen;
-      this.emit({ ...a, offset: clampOffset(offset, a.paraLen) });
+      this.emit({ ...a, offset: clampOffset(offsetOnPage(this.boxes, this.page, page, x, y), a.paraLen) });
       return true;
     });
   }
@@ -903,17 +943,18 @@ export class BodyCaretController {
   private async paraAt(section: number, block: number, from: number, to: number): Promise<RangePara | null> {
     const key = `${section}/${block}`;
     if (this.paraMemo.has(key)) return this.paraMemo.get(key)!;
-    const bands: RangePara["bands"] = [];
+    let bands: PageBand[] = [];
     for (let page = Math.max(0, from); page <= Math.min(this.session.pages - 1, to); page++) {
       for (const hit of await this.bandsOf(page)) if (hit.section === section && hit.block === block) bands.push({ page, hit });
     }
     if (bands.length === 0) return null; // 이 쪽들에 없을 뿐일 수 있다 — 적어 두지 않는다
+    bands = await this.spread(bands);
     let para: RangePara | null = null;
     if (
       bands.every(({ hit }) => hit.kind === "paragraph" && hit.editable) &&
       this.session.canEdit({ kind: "paragraph", section, block, intent: "SetParagraphRuns" })
     ) {
-      const geo = await this.resolveAny(bands);
+      const geo = await this.resolve(bands);
       const len = geo ? geo.text.length : runsText(await this.adapter.blockRuns!(section, block)).length;
       para = { block, page: geo?.page ?? bands[0].page, len, boxes: geo?.boxes ?? null, bands };
     }
@@ -925,7 +966,7 @@ export class BodyCaretController {
    *  멈춘다. `exact` 면 닿지 못할 때 아무것도 바꾸지 않고 `false`. */
   private async stretch(section: number, fixed: BodyPoint, block: number, at: (p: RangePara) => number, page: number, exact = false, stale?: () => boolean): Promise<boolean> {
     if (!this.adapter.blocksInRect) return false;
-    const known = [page, this.page, this.paras.get(fixed.block)?.page ?? this.page];
+    const known = [page, this.page, ...[this.boxes, this.paras.get(fixed.block)?.boxes].flatMap((b) => [b?.[0]?.page, b?.[b.length - 1]?.page])].filter((p) => p !== undefined);
     const [from, to] = [Math.min(...known) - 1, Math.max(...known) + 1];
     const step = block < fixed.block ? -1 : 1;
     const paras: RangePara[] = [];
@@ -1019,7 +1060,7 @@ export class BodyCaretController {
    *  `offset`(고정단은 `selAnchor` ?? offset)에 세운다. 못 찾으면 **편집은 서고 캐럿만 사라진다**(018). */
   private async reanchor(section: number, block: number, offset: number, selAnchor?: number, stale?: () => boolean): Promise<void> {
     const from = this.state?.rect ?? { page: this.page, x: 0, top: 0, height: 1 };
-    const geo = await this.resolveAny(await this.reband(section, block, this.page, from));
+    const geo = await this.resolve(await this.reband(section, block, from));
     if (stale?.()) return;
     if (!geo) {
       this.clear(true);
@@ -1054,17 +1095,19 @@ export class BodyCaretController {
     return true;
   }
 
-  /** 편집 후 문단 밴드를 다시 찾는다: 커밋으로 문단이 밀려 페이지를 옮겼거나 두 쪽에 걸쳤을 수 있다(현재/다음/이전).
+  /** 편집 후 문단 밴드를 다시 찾는다: 커밋으로 문단이 밀려 페이지를 옮겼거나 여러 쪽에 걸쳤을 수 있다(현재/다음/이전).
    *  `blocksInRect`가 있으면 그걸로(정확), 없으면 캐럿 자리 재-히트테스트로 근사. */
-  private async reband(section: number, block: number, from: number, rect: CellCaretRect): Promise<{ page: number; hit: BlockHit }[]> {
+  private async reband(section: number, block: number, rect: CellCaretRect): Promise<PageBand[]> {
+    const from = rect.page;
     const pages = this.session.pages || from + 1;
     const order = [from, from + 1, from - 1].filter((p) => p >= 0 && p < Math.max(pages, from + 1));
     const own = (h: BlockHit | null) => !!h && h.section === section && h.block === block && h.kind === "paragraph";
-    const found: { page: number; hit: BlockHit }[] = [];
     if (this.adapter.blocksInRect) {
-      for (const page of order) found.push(...(await this.bandsOf(page)).filter(own).map((hit) => ({ page, hit })));
+      for (const page of order) {
+        const found = (await this.bandsOf(page)).filter(own).map((hit) => ({ page, hit }));
+        if (found.length > 0) return this.spread(found);
+      }
     }
-    if (found.length > 0) return found;
     // blocksInRect가 없거나 아무것도 못 주면 캐럿 자리를 다시 찍어본다(같은 블록이면 채택).
     for (const page of order) {
       const hit = await this.adapter.hitTest(page, rect.x + 1, rect.top + rect.height / 2);

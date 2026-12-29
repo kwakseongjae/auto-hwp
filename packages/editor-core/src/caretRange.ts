@@ -61,7 +61,7 @@ function box(page: number, x0: number, x1: number, top: number, height: number):
  *  `boxes` 는 `CharBox`(x/adv/baseline/lineHeight/line)만 요구하는 구조적 타입이라 이 모듈은
  *  bodyCaret 에 의존하지 않는다(순환 import 방지). */
 export function rectsFromCharBoxes(
-  boxes: { x: number; adv: number; baseline: number; lineHeight: number; line: number }[],
+  boxes: { x: number; adv: number; baseline: number; lineHeight: number; line: number; page?: number }[],
   start: number,
   end: number,
   page: number,
@@ -78,7 +78,7 @@ export function rectsFromCharBoxes(
     const first = boxes[i];
     const last = boxes[j];
     const top = first.baseline - first.lineHeight * 0.85; // BASELINE_RATIO — 캐럿 막대와 같은 수식
-    const r = box(page, first.x, last.x + last.adv, top, first.lineHeight);
+    const r = box(first.page ?? page, first.x, last.x + last.adv, top, first.lineHeight);
     if (r) out.push(r);
     i = j + 1;
   }
