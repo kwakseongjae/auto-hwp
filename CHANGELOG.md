@@ -38,10 +38,12 @@ what an omitted RunSpec field means was logged under Breaking without an `intent
 
 ## [Unreleased]
 
-셀의 세로 「위 정렬」 과, 표 둘레의 세로 자리 셋을 한글에 맞춘다. 줄 나눔 · 글자 폭은 0.0.37 과 같다. / Cells aligned to the top
+## [0.0.38] — 2026-12-29
+
+4패키지(`@auto-hwp/engine` · `editor-core` · `ai-protocol` · `react`) lockstep. 셀의 세로 「위 정렬」 과, 표 둘레의 세로 자리 셋을 한글에 맞춘다. 줄 나눔 · 글자 폭은 0.0.37 과 같다. / Cells aligned to the top
 start at the top, and three vertical gaps around tables follow Hangul. Line breaks and glyph widths are the same as 0.0.37.
 
-### 수정
+### 고침 (Fixed)
 
 - **셀의 세로 「위 정렬」** — 파일에 위 정렬로 적힌 셀의 글이 늘 가운데에 놓였다. 셀의 위 여백 바로 아래에서 시작하고, 커서와
   눌러서 잡히는 자리도 같다. 아래 정렬은 아직 가운데로 그린다. / Top-aligned cells start below their top padding (text,
